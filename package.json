@@ -1,0 +1,18 @@
+{
+  "name": "r-lawdesk-dev",
+  "version": "0.0.0",
+  "private": true,
+  "description": "律所工作台 ZCode 插件的开发工程：构建面板页（ui/ → dist/）与自检。安装给 ZCode 的只有 r-lawdesk/ 目录。",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/selftest.mjs",
+    "preview": "node scripts/preview.mjs",
+    "e2e": "node scripts/e2e-pro.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/core": "2.0.0",
+    "@modelcontextprotocol/ext-apps": "2.0.0",
+    "esbuild": "0.25.12"
+  }
+}

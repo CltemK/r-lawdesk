@@ -1,0 +1,156 @@
+{
+  "id": "counsel",
+  "name": "常年法律顾问",
+  "directories": [
+    {
+      "dir": "00_委托与日程",
+      "role": "schedule",
+      "match": "委托",
+      "readonly": false,
+      "desc": "常法合同与续签协议（放 委托合同/ 子文件夹，视为只读原件）＋ 工时记录、期限、服务台账"
+    },
+    {
+      "dir": "01_合同审核",
+      "role": "contract_review",
+      "match": "合同审核",
+      "readonly": false,
+      "items": true,
+      "desc": "每个审核事项一个子目录 YYMMDD_事项名/，内部结构见 item_structure"
+    },
+    {
+      "dir": "02_制度审核",
+      "role": "policy_review",
+      "match": "制度审核",
+      "readonly": false,
+      "items": true,
+      "desc": "每个审核事项一个子目录 YYMMDD_事项名/"
+    },
+    {
+      "dir": "03_日常咨询",
+      "role": "consultation",
+      "match": "日常咨询",
+      "readonly": false,
+      "items": true,
+      "desc": "每个咨询事项一个子目录 YYMMDD_事项名/（琐碎快问快答可按月合并为一个事项）"
+    },
+    {
+      "dir": "04_专项意见",
+      "role": "drafting",
+      "match": "专项意见",
+      "readonly": false,
+      "items": true,
+      "desc": "专项法律意见等，每个专项一个子目录 YYMMDD_事项名/，lawdesk-drafting 文书任务目录落 02_律师工作/ 内；无独立研究目录，检索分析成果（RA/AA）服务于具体事项的放该事项 02_律师工作/，其余落本目录"
+    },
+    {
+      "dir": "05_律师函",
+      "role": "lawyer_letter",
+      "match": "律师函",
+      "readonly": false,
+      "items": true,
+      "desc": "律师函（催告函、告知函、交涉函等），每个函件事项一个子目录 YYMMDD_事项名/，结构同其他业务目录；文书任务目录落 02_律师工作/"
+    },
+    {
+      "dir": "06_工作报告",
+      "role": "reports",
+      "match": "工作报告",
+      "readonly": false,
+      "desc": "月报/季报/年报，文件名 YYYYMMDD_报告名，不建事项子目录"
+    }
+  ],
+  "item_structure": {
+    "dirs": ["01_客户文件", "02_律师工作", "90_转换件"],
+    "readonly": ["01_客户文件"]
+  },
+  "detection": {
+    "path_patterns": [
+      "常法",
+      "法律顾问",
+      "顾问"
+    ],
+    "material_hints": [
+      "常年法律顾问",
+      "法律顾问合同",
+      "顾问单位",
+      "服务月报",
+      "合同审查"
+    ],
+    "negative_hints": [
+      "传票",
+      "应诉通知书",
+      "判决书"
+    ]
+  },
+  "classification": [
+    {
+      "match": [
+        "常年法律顾问",
+        "法律顾问合同",
+        "顾问合同",
+        "委托",
+        "授权",
+        "营业执照",
+        "身份证",
+        "工时",
+        "台账"
+      ],
+      "target": "00_委托与日程"
+    },
+    {
+      "match": [
+        "合同审查",
+        "合同审核",
+        "送审",
+        "审查意见"
+      ],
+      "target": "01_合同审核"
+    },
+    {
+      "match": [
+        "制度",
+        "章程",
+        "规章",
+        "管理办法"
+      ],
+      "target": "02_制度审核"
+    },
+    {
+      "match": [
+        "咨询",
+        "问答",
+        "微信",
+        "电话",
+        "通话记录"
+      ],
+      "target": "03_日常咨询"
+    },
+    {
+      "match": [
+        "专项",
+        "法律意见",
+        "意见书"
+      ],
+      "target": "04_专项意见"
+    },
+    {
+      "match": [
+        "律师函",
+        "催告函",
+        "告知函",
+        "交涉函"
+      ],
+      "target": "05_律师函"
+    },
+    {
+      "match": [
+        "月报",
+        "季报",
+        "年报",
+        "工作报告",
+        "服务报告",
+        "总结"
+      ],
+      "target": "06_工作报告"
+    }
+  ],
+  "info_template": "templates/project-info.md"
+}

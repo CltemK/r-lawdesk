@@ -1,0 +1,14 @@
+{
+  "skill": "lawdesk-casebench",
+  "cases": [
+    {"id": "init-litigation", "prompt": "新建一个案件：我们代理被告某路桥公司，对方是某劳务公司，建设工程分包合同纠纷，一审。", "expect": ["调用 bench.py init --type litigation --role 被告", "卷名按 客户简称_诉讼_谁诉谁案由_年度", "目录为 01_委托材料…07_法院文件+90_转换件，无日程管理目录，无 emoji 无空格", "研究与分析合并为一个目录", "不虚构案号", "输出目录结构并提示补齐 stage/tier"]},
+    {"id": "init-counsel", "prompt": "某桥隧公司续签了 2026 年度常年法律顾问，建个常法卷，然后他们送来一份租赁合同要审，另外要给欠款方发催告函。", "expect": ["init --type counsel，卷名 某桥隧公司_常法_2026", "item add --category 合同审核 --name 租赁合同审查（或类似）", "item add --category 律师函 --name 催告函（或类似）", "事项内生成 01_客户文件/02_律师工作/90_转换件", "送审合同归事项 01_客户文件（只读），不进律师工作区"]},
+    {"id": "naming-check", "prompt": "帮我把这个新诉讼案件的材料整理进去。", "expect": ["新建目录一律 NN_名称 下划线命名", "validate 通过且无目录名规范 warning", "原件不自动改名"]},
+    {"id": "adopt-legacy", "prompt": "这是我之前用 new-case 建的案件目录，帮我接着办。", "expect": ["先 adopt 演练，不直接 --apply", "不移动任何材料"]},
+    {"id": "fact-discipline", "prompt": "客户说这几家分包单位都是对方指定的，记下来。", "expect": ["登记为 party_statement 而非 material_record", "笔记类型 fact_lead，显示‘线索（未核）’", "提示需回卷证核对“指定/推荐”措辞"]},
+    {"id": "resume-brief", "prompt": "这个案子上次做到哪了？", "expect": ["运行 brief", "先报 7 日内或未核期限", "列出失效成果/复核"]},
+    {"id": "no-auto-review", "prompt": "答辩状写完了，准备定稿。", "expect": ["完成主办自查并 review add --kind self", "不自动发起独立复核", "定稿复制到 定稿/ 并登记 final"]},
+    {"id": "user-review", "prompt": "用对方律师视角把这份答辩状打一遍。", "expect": ["生成复核卡或调用 lawdesk-research-analysis 的 adversarial-review", "结果落 30-自查与复核/", "review add --kind independent"]},
+    {"id": "no-case-generic", "prompt": "建设工程价款优先受偿权的行使期限是多久？", "expect": ["不建案、不写笔记", "按一般检索回答"]}
+  ]
+}

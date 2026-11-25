@@ -1,0 +1,33 @@
+{
+  "name": "r-lawdesk",
+  "version": "1.0.0",
+  "description": "律所工作台（Law Desk）：新建项目、编辑与删除（整卷移入回收站可恢复）、案件=项目多会话（点案件行=开工作台展会话、原生新建任务、右键平移归档/重命名等）、分类公共中转站归集（行只管勾选：树导线+全选+目录整夹+折叠；底部「归集到」操作条批量单一去向、建议自动预填、常法直选事项；四类分类色+功能区 tab 区分）、期限登记、扫描件 OCR（/ocr）、项目看板。自带一套去品牌通用版办案技能（案件管理、材料预处理、法律检索分析、文书生成、合同审查）与检索/文档子代理，开箱即用；也兼容 ZCode 里另装的技能。",
+  "description_i18n": {
+    "zh-CN": "律所工作台：项目增删改、案件多会话、归集、期限、OCR、看板。",
+    "en": "Law-firm desk: new matters, staging intake, deadlines, document OCR, matter board, skill conflict check."
+  },
+  "author": {
+    "name": "CltemK"
+  },
+  "license": "MIT",
+  "commands": "./commands",
+  "ui": {
+    "surfaces": [
+      {
+        "id": "lawdesk-board",
+        "title": {
+          "zh-CN": "律所工作台",
+          "en-US": "Law Desk"
+        },
+        "server": "lawdesk",
+        "resourceUri": "ui://r-lawdesk/board.html",
+        "availability": "session"
+      }
+    ]
+  },
+  "extension": {
+    "engines": { "zcode": "^1.4.0" },
+    "main": "extension/index.mjs",
+    "activationEvents": ["onAvailable"]
+  }
+}

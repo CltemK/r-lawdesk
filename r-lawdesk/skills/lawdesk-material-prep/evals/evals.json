@@ -1,0 +1,52 @@
+{
+  "skill": "lawdesk-material-prep",
+  "trigger_cases": [
+    {
+      "prompt": "这是客户给的一堆结算资料和付款凭证，先帮我整理一下",
+      "expect": "触发，五步流程"
+    },
+    {
+      "prompt": "帮我把这个扫描的判决书转成文字",
+      "expect": "触发，convert + 视觉识读"
+    },
+    {
+      "prompt": "核一下这几张表的已付款合计对不对",
+      "expect": "触发，sums.py"
+    },
+    {
+      "prompt": "帮我起草答辩状",
+      "expect": "不触发（lawdesk-drafting）；其 Madman 阶段可调用本技能"
+    },
+    {
+      "prompt": "把这些扫描件、照片和台账按证明顺序整合成一个证据册PDF，别加太多花样",
+      "expect": "触发，build_evidence_bundle.py（纯整合版取向先确认）"
+    },
+    {
+      "prompt": "我自己调整过证据册了，帮我把这两张照片插进去并更新证据目录",
+      "expect": "触发，insert 子命令改号 + 联动 lawdesk-drafting evidence-catalog 重出目录"
+    },
+    {
+      "prompt": "案卷三百多份，建个本地检索索引，以后好查",
+      "expect": "触发，case_search.py build（workflow/06-search.md）"
+    },
+    {
+      "prompt": "『按未付款项的万分之五支付违约金』这句话出自哪份证据第几页？对方对这份证据的质证意见是什么",
+      "expect": "触发，case_search.py query（带页码条款）定位后回原件核对，再查质证意见；不走 lawdesk-research-analysis"
+    }
+  ],
+  "quality_assertions": [
+    "原件目录未被修改（哈希不变）",
+    "扫描页未识读的写明〔本页无法识读〕，无猜补",
+    "事实卡每条有出处和性质标签",
+    "当事人陈述未写成材料记载",
+    "金额合计为自算值，与材料合计不符时列入核数记录",
+    "期限登记到 lawdesk-casebench deadlines，未核原件的 verified=false",
+    "转换件首行含 source 与 sha256",
+    "OCR 转换件经三判据质检（页数一致、无空文本页、乱码占比≤1%），不通过页记入转换报告 suspect_pages",
+    "A 级材料 OCR 后至少抽 5 处关键数字与页面图比对，不一致页记入 suspect_pages",
+    "证据册每页页码标签与页位经 check 校验一致；目录页码列与册内页位逐项勾稽",
+    "照片/视频的证明目的是逐张看图后写的，未凭文件名推断",
+    "检索命中只用于定位，写入事实或对外引用时回原件按页码核对；OCR suspect_pages 页的数字回页面图复核",
+    "检索扩展命中的结果带 via 来源标注且排在直接命中之后；检索库与查询均不出本机"
+  ]
+}

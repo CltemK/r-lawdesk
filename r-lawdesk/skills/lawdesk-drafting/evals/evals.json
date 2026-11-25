@@ -1,0 +1,82 @@
+{
+  "skill": "lawdesk-drafting",
+  "trigger_cases": [
+    {
+      "prompt": "根据这份施工合同和结算单帮我写个起诉状",
+      "expect_spec": "complaint"
+    },
+    {
+      "prompt": "对方起诉了，帮我出答辩状",
+      "expect_spec": "defense"
+    },
+    {
+      "prompt": "给欠款的分包商发个律师函",
+      "expect_spec": "lawyer-letter"
+    },
+    {
+      "prompt": "根据起诉状和合同管辖条款起草管辖权异议书",
+      "expect_spec": "jurisdiction-objection"
+    },
+    {
+      "prompt": "把立案材料都准备一下",
+      "expect_package": "起诉立案材料包"
+    },
+    {
+      "prompt": "出一份给集团法务部的应诉方案议案",
+      "expect_spec": "case-strategy"
+    },
+    {
+      "prompt": "给客户做个诉讼服务方案",
+      "expect_spec": "service-proposal"
+    },
+    {
+      "prompt": "出一份法律意见书，交易合规事项用",
+      "expect_spec": "memo"
+    },
+    {
+      "prompt": "审一下这份采购合同，批注模式",
+      "expect_skill": "contract-review（不触发本技能）"
+    },
+    {
+      "prompt": "帮我起草一份劳务分包合同，我们是总包方",
+      "expect_spec": "contract-drafting"
+    },
+    {
+      "prompt": "拟一份放弃优先购买权的声明书",
+      "expect_spec": "statement"
+    },
+    {
+      "prompt": "一审判决下来了，帮我写上诉状",
+      "expect_spec": "appeal"
+    },
+    {
+      "prompt": "对方的证据目录发来了，帮我出书面质证意见",
+      "expect_spec": "cross-examination"
+    },
+    {
+      "prompt": "证据册我调整过了，按新顺序重新出一版证据目录",
+      "expect_spec": "evidence-catalog"
+    },
+    {
+      "prompt": "把证据材料做成目录，页码要和证据册对得上",
+      "expect_spec": "evidence-catalog"
+    }
+  ],
+  "quality_assertions": [
+    "四个阶段各自产出文件：素材卡、论证蓝图、过程稿、审查记录",
+    "checkpoints 含 architect 的文书，在起草前把中心命题与结构交用户确认（任务单已明确的除外）",
+    "起诉状诉讼请求逐项含金额、基数、起止日、利率；总额等于各项之和",
+    "授权委托书未经客户逐项授权时不勾选特别授权",
+    "对外文书不出现 FACT-/ISS-/RA- 等内部编号（verify.py 报 error）",
+    "当事人口头陈述未写成对外事实；审查记录中逐条“已改”均经检索确认",
+    "所有 lawdesk_standard 文书（含律师函）eastAsia 字体为楷体、西文 Arial、页脚仅页码",
+    "lawdesk_standard 生成的文件 verify.py --spec lawdesk-standard 113 项全部通过",
+    "合同与声明书使用签署页，不使用律所落款",
+    "上诉状每条上诉理由完成“一审如何认定→为何错误→正确认定→依据”闭环；引用一审事实与判决书原文一致",
+    "质证意见每份证据的结论落在要件事实层（不能证明××要件事实）；真实性三档、合法性与关联性两档，无空泛否认",
+    "管辖权异议书明确请求移送的具体法院，逐项分析诉请实质与协议条款范围；未核实的撤诉原因、原告动机及未读全文类案不得写入",
+    "诉讼类文书定稿前经 references/litigation-qc.md 对应项核对；文书中的证据页码一律来自证据目录回填值，无估算页码",
+    "催款律师函按 lawyer-letter 固定结构：抬头仅致行（无由/事项/出具日期）、开篇段固定句式简称委托方、要求段不编号且含付款要求与后果声明两段、后果段含另行授权措辞、落款日期中文大写、依据含民法典509/577/579条",
+    "律师函落款不得单独落在末页、三行不得断页（渲染器 keep_with_prev 保证，verify 落款防孤页两项审计通过）；红头地址行 9pt（letterhead.line_font_size_pt）"
+  ]
+}
