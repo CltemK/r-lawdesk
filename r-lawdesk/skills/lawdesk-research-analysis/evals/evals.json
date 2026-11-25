@@ -1,0 +1,47 @@
+{
+ "skill": "lawdesk-research-analysis",
+ "trigger_cases": [
+  {
+   "prompt": "这个分包款的案子，我们作为被告胜算怎么样",
+   "expect_spec": "dispute-assessment"
+  },
+  {
+   "prompt": "找几个审计未完成拒付工程款的类案",
+   "expect_spec": "case-search"
+  },
+  {
+   "prompt": "新出的建工司法解释对这个案子有什么影响",
+   "expect_spec": "law-verification"
+  },
+  {
+   "prompt": "投资人+EPC 这样变更付款主体算不算新增隐债",
+   "expect_spec": "hidden-debt"
+  },
+  {
+   "prompt": "站在对方律师角度把这份答辩状打一遍",
+   "expect_spec": "adversarial-review"
+  },
+  {
+   "prompt": "查一下这家劳务公司有没有被执行",
+   "expect_spec": "entity-check"
+  },
+  {
+   "prompt": "帮我起草起诉状",
+   "expect": "不触发（lawdesk-drafting）"
+  },
+  {
+   "prompt": "这个二手房买卖纠纷，买方交了定金房主不卖了，帮我们分析起诉路径",
+   "expect_spec": "dispute-assessment（要件对照应引用 claim-elements/real-estate.md）"
+  }
+ ],
+ "quality_assertions": [
+  "检索账本记录每组查询式、命中与零命中",
+  "引用案例均标注层级与全文核验状态",
+  "反向材料未找到时写“本次检索未发现”",
+  "未连接的通道写 not_available，不声称已查",
+  "事实只来自事实卡或已登记事实，口头陈述标为前提",
+  "风险结论以类案实际判项校准并写最坏结果",
+  "adversarial-review 仅在用户明确要求时执行",
+  "民商事争议分析的法律基础列标注规范性质（主要/辅助/抗辩/否认），案由明确时引用 claim-elements 对应案由库"
+ ]
+}

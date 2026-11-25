@@ -1,0 +1,35 @@
+// 构建面板页：ui/board.js（esbuild 打包 @modelcontextprotocol/ext-apps）内联进 ui/board.html
+// → r-lawdesk/dist/board.html（单文件、无运行时依赖；MCP 服务 resources/read 读取它）。
+import esbuild from 'esbuild';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// 作者水印：写进两份打包产物头部（legalComments:none 也不会剥掉 banner）
+const BANNER = '/*! r-lawdesk · RSY */';
+const built = await esbuild.build({
+  entryPoints: [path.join(root, 'ui', 'board.js')],
+  bundle: true, format: 'iife', target: 'es2022', minify: true, charset: 'utf8',
+  write: false, legalComments: 'none', logLevel: 'warning', banner: { js: BANNER },
+});
+const js = built.outputFiles.map((f) => f.text).join('\n');
+const html = fs.readFileSync(path.join(root, 'ui', 'board.html'), 'utf8');
+const marker = '/*__APP_JS__*/';
+if (!html.includes(marker)) throw new Error('ui/board.html 缺少 /*__APP_JS__*/ 占位符');
+// </script> 不能出现在内联脚本里
+const safeJs = js.replace(/<\/script/gi, '<\\/script');
+const out = path.join(root, 'r-lawdesk', 'dist', 'board.html');
+fs.mkdirSync(path.dirname(out), { recursive: true });
+fs.writeFileSync(out, html.replace(marker, () => safeJs));
+console.log(`built ${path.relative(root, out)} (${(fs.statSync(out).size / 1024).toFixed(1)} KB)`);
+
+// 律所工作台 Pro 抽屉宿主页（AppBridge 打包成单文件，辅助服务 /panel 内联）
+const host = await esbuild.build({
+  entryPoints: [path.join(root, 'lawdesk-pro', 'src', 'panel-host.js')],
+  bundle: true, format: 'iife', target: 'es2022', minify: true, charset: 'utf8', write: false, legalComments: 'none', logLevel: 'warning', banner: { js: BANNER },
+});
+const hostOut = path.join(root, 'lawdesk-pro', 'dist', 'panel-host.js');
+fs.mkdirSync(path.dirname(hostOut), { recursive: true });
+fs.writeFileSync(hostOut, host.outputFiles[0].text);
+console.log(`built ${path.relative(root, hostOut)} (${(fs.statSync(hostOut).size / 1024).toFixed(1)} KB)`);

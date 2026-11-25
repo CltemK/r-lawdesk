@@ -1,0 +1,245 @@
+{
+  "version": "0.1.0",
+  "categories": {
+    "诉讼文书": [
+      "complaint",
+      "defense",
+      "advocacy",
+      "appeal",
+      "cross-examination",
+      "enforcement"
+    ],
+    "立案与程序文书": [
+      "jurisdiction-objection",
+      "evidence-catalog",
+      "filing-forms",
+      "agency-contract"
+    ],
+    "意见与报告": [
+      "memo",
+      "case-strategy"
+    ],
+    "函件与客户文件": [
+      "lawyer-letter",
+      "service-proposal"
+    ],
+    "合同与声明类": [
+      "contract-drafting",
+      "statement"
+    ]
+  },
+  "specs": {
+    "complaint": {
+      "name": "民事起诉状",
+      "renderer": "lawdesk_standard",
+      "template": "renderers/tokens/lawdesk-standard.json",
+      "triggers": [
+        "起诉状",
+        "民事起诉状",
+        "起诉书",
+        "诉状"
+      ]
+    },
+    "defense": {
+      "name": "民事答辩状",
+      "renderer": "lawdesk_standard",
+      "template": "renderers/tokens/lawdesk-standard.json",
+      "triggers": [
+        "答辩状",
+        "答辩意见",
+        "应诉答辩"
+      ]
+    },
+    "jurisdiction-objection": {
+      "name": "管辖权异议申请书",
+      "renderer": "lawdesk_standard",
+      "template": "renderers/tokens/lawdesk-standard.json",
+      "triggers": [
+        "管辖权异议",
+        "管辖异议",
+        "管辖权异议书",
+        "管辖权异议申请书"
+      ]
+    },
+    "advocacy": {
+      "name": "代理词",
+      "renderer": "lawdesk_standard",
+      "template": "renderers/tokens/lawdesk-standard.json",
+      "triggers": [
+        "代理词",
+        "代理意见",
+        "庭后代理意见"
+      ]
+    },
+    "appeal": {
+      "name": "民事上诉状",
+      "renderer": "lawdesk_standard",
+      "template": "renderers/tokens/lawdesk-standard.json",
+      "triggers": [
+        "上诉状",
+        "民事上诉状",
+        "写上诉",
+        "起草上诉状"
+      ]
+    },
+    "cross-examination": {
+      "name": "质证意见",
+      "renderer": "lawdesk_standard",
+      "template": "renderers/tokens/lawdesk-standard.json",
+      "triggers": [
+        "质证意见",
+        "质证",
+        "书面质证",
+        "对对方证据"
+      ]
+    },
+    "enforcement": {
+      "name": "强制执行申请书",
+      "renderer": "lawdesk_standard",
+      "template": "renderers/tokens/lawdesk-standard.json",
+      "triggers": [
+        "执行申请书",
+        "强制执行申请书",
+        "申请执行",
+        "要素式执行申请书",
+        "执行立案"
+      ]
+    },
+    "evidence-catalog": {
+      "name": "证据目录",
+      "renderer": "template_fill",
+      "template": "templates/filing/civil-evidence-catalog-template.docx",
+      "triggers": [
+        "证据目录",
+        "证据清单"
+      ]
+    },
+    "filing-forms": {
+      "name": "授权委托书/法定代表人身份证明书/送达地址确认书",
+      "renderer": "template_fill",
+      "template": "templates/filing/",
+      "triggers": [
+        "授权委托书",
+        "法定代表人身份证明",
+        "法人身份证明",
+        "送达地址确认书"
+      ]
+    },
+    "agency-contract": {
+      "name": "民事委托代理合同",
+      "renderer": "lawdesk_standard",
+      "template": "renderers/tokens/lawdesk-standard.json",
+      "triggers": [
+        "委托代理合同",
+        "代理合同",
+        "民事委托代理合同",
+        "法律服务合同（诉讼）"
+      ]
+    },
+    "lawyer-letter": {
+      "name": "律师函",
+      "renderer": "lawdesk_standard",
+      "template": "renderers/tokens/lawdesk-standard.json",
+      "triggers": [
+        "律师函",
+        "催款函",
+        "催告函",
+        "法律函件",
+        "解除通知函",
+        "警告函",
+        "demand letter"
+      ]
+    },
+    "memo": {
+      "name": "法律备忘录",
+      "renderer": "lawdesk_standard",
+      "template": "renderers/tokens/lawdesk-standard.json",
+      "triggers": [
+        "备忘录",
+        "memo",
+        "法律分析备忘录",
+        "内部分析意见"
+      ]
+    },
+    "case-strategy": {
+      "name": "应诉/处置方案、报审议案",
+      "renderer": "lawdesk_standard",
+      "template": "renderers/tokens/lawdesk-standard.json",
+      "triggers": [
+        "应诉方案",
+        "处置方案",
+        "议案",
+        "报审文件",
+        "重大法律纠纷案件备案表",
+        "案件处置方案"
+      ]
+    },
+    "service-proposal": {
+      "name": "服务方案与客户报告",
+      "renderer": "markdown",
+      "triggers": [
+        "服务方案",
+        "诉讼方案",
+        "非诉方案",
+        "建议书",
+        "咨询报告",
+        "沟通报告",
+        "结案汇报",
+        "内部沟通报告",
+        "案件分析摘要"
+      ]
+    },
+    "contract-drafting": {
+      "name": "合同与协议起草",
+      "renderer": "lawdesk_standard",
+      "template": "renderers/tokens/lawdesk-standard.json",
+      "triggers": [
+        "起草合同",
+        "写个合同",
+        "拟一份协议",
+        "补充协议",
+        "股东协议",
+        "公司章程",
+        "框架协议",
+        "合同范本"
+      ]
+    },
+    "statement": {
+      "name": "声明书/承诺书/授权书",
+      "renderer": "lawdesk_standard",
+      "template": "renderers/tokens/lawdesk-standard.json",
+      "triggers": [
+        "声明书",
+        "承诺书",
+        "授权书",
+        "确认函",
+        "说明函"
+      ]
+    }
+  },
+  "packages": {
+    "起诉立案材料包": [
+      "complaint",
+      "evidence-catalog",
+      "filing-forms",
+      "agency-contract"
+    ],
+    "执行立案材料包": [
+      "enforcement",
+      "filing-forms"
+    ],
+    "应诉材料包": [
+      "defense",
+      "evidence-catalog",
+      "filing-forms"
+    ]
+  },
+  "disambiguation": [
+    "“方案”指服务方案（service-proposal）还是应诉/处置方案（case-strategy）：面向客户介绍律师服务的为前者，面向管理层决策案件应对的为后者；不确定时问一句。",
+    "“意见书”：一律用 memo（备忘录体；通用版不携带 VI 母版与债券簿记意见书模板，交易/合规意见与内部分析同走 memo，提交法院的检索报告同走 memo 体例）。",
+    "“合同”：起草新合同用 contract-drafting；审查、批注、修订已有合同用 contract-review（本技能不处理）。",
+    "“授权委托书”：诉讼/仲裁/执行用 filing-forms；交易或行政事务授权用 statement。",
+    "“上诉”：起草上诉状用 appeal；评估要不要上诉、胜算如何用 lawdesk-research-analysis 的 dispute-assessment（本技能不处理）。",
+    "“质证”：起草书面质证意见用 cross-examination；分析对方证据能不能证明案件事实用 lawdesk-research-analysis 的 dispute-assessment。"
+  ]
+}

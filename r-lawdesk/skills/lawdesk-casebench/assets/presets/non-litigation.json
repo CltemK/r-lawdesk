@@ -1,0 +1,118 @@
+{
+  "id": "non-litigation",
+  "name": "专项/非诉项目（合规、尽调、交易、商标、专利、专项意见）",
+  "directories": [
+    {
+      "dir": "00_日程管理",
+      "role": "schedule",
+      "match": "日程管理",
+      "readonly": false,
+      "desc": "期限、工时、进度（期限以 _case_state.json.deadlines 为准）"
+    },
+    {
+      "dir": "01_委托材料",
+      "role": "engagement",
+      "match": "委托",
+      "readonly": true,
+      "desc": "委托合同、授权、客户指示函"
+    },
+    {
+      "dir": "02_客户提供",
+      "role": "client_docs",
+      "match": "客户提供",
+      "readonly": true,
+      "desc": "客户提供的合同、制度、数据、底稿，及客户/对方来件（会议纪要、邮件、意见反馈，只读）；律师外发函件不放此，归 04"
+    },
+    {
+      "dir": "03_研究与分析",
+      "role": "research",
+      "match": "研究",
+      "readonly": false,
+      "desc": "RA/AA 成果：法规检索、合规比对、尽调网核与访谈、方案论证"
+    },
+    {
+      "dir": "04_文书与交付",
+      "role": "drafting",
+      "match": "文书",
+      "readonly": false,
+      "desc": "<任务-NNN>/ 过程稿；定稿/ 放交付版；多标的/多章节项目在此按事项建子目录"
+    },
+    {
+      "dir": "90_转换件",
+      "role": "converted",
+      "match": "转换件",
+      "readonly": false,
+      "desc": "预处理产物，可重建"
+    }
+  ],
+  "classification": [
+    {
+      "match": [
+        "委托",
+        "授权",
+        "法律服务合同"
+      ],
+      "target": "01_委托材料"
+    },
+    {
+      "match": [
+        "会议纪要",
+        "邮件",
+        "往来",
+        "意见反馈",
+        "底稿",
+        "客户提供"
+      ],
+      "target": "02_客户提供"
+    },
+    {
+      "match": [
+        "法规",
+        "检索",
+        "分析",
+        "研究",
+        "网核",
+        "访谈",
+        "尽调"
+      ],
+      "target": "03_研究与分析"
+    },
+    {
+      "match": [
+        "意见书",
+        "协议草案",
+        "修订稿",
+        "定稿",
+        "报告",
+        "申请书",
+        "律师函"
+      ],
+      "target": "04_文书与交付"
+    }
+  ],
+  "detection": {
+    "path_patterns": [
+      "项目",
+      "合规",
+      "交易",
+      "并购",
+      "尽调",
+      "专项",
+      "商标",
+      "专利"
+    ],
+    "material_hints": [
+      "尽调清单",
+      "访谈提纲",
+      "商标代理委托书",
+      "专利"
+    ],
+    "negative_hints": [
+      "传票",
+      "应诉通知书",
+      "判决书",
+      "起诉状"
+    ]
+  },
+  "info_template": "templates/project-info.md"
+}

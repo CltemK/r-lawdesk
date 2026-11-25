@@ -1,0 +1,403 @@
+// 专注工作台：项目沉浸页（两栏）+ 常法事项页 + 会话入口（开会话 / 新会话 / 事项选择器）。
+
+import {
+  $, ICON, IN_DRAWER, RUN_LABEL, call, catKey, consumeNext, esc, findProject, hasItems, joinPath, nextMemory, on, renderSafe, reveal, setHtml, state, timeAgo,
+  toInject, toast, withBtn,
+} from './core.js';
+import { daysLabel, dlDone, dlTone } from './deadlines.js';
+import { renderHome } from './home.js';
+import { closeModal, modalHead, openModal } from './modal.js';
+import { go, itemLabel, refresh } from './nav.js';
+import { procText, projMeta, stateBadge } from './projects.js';
+import { presBanner, presFact } from './preservation.js';
+
+/** 沉浸页/事项页的工作区数据（事项清单 + 成果）：按 pid+rel 拉取，命中缓存直接用；
+ *  未命中先渲染占位再异步补（renderSafe 重绘），刷新按钮/6 秒轮询不重拉（stale 由手动刷新清）。 */
+async function loadWorkspace(pid, rel = '') {
+  const ws = state.ws;
+  // 同一 pid+rel 已拿到或正在拿：直接复用（error 态不复用——下次渲染重试）
+  if (ws && ws.pid === pid && (ws.rel || '') === rel && (ws.kind === 'ok' || ws.kind === 'busy')) return ws;
+  const rerender = () => renderSafe(() => { if (state.view === 'item') renderItemPage(); else if (state.view === 'proj') renderProjectPage(); });
+  state.ws = { pid, rel, kind: 'busy' };
+  rerender();
+  try {
+    const r = await call('project_workspace', { project: pid, item_rel: rel || undefined });
+    state.ws = { pid, rel, kind: 'ok', items: r.items || [], outputs: r.outputs || [], at: Date.now() };
+  } catch (e) {
+    state.ws = { pid, rel, kind: 'error', error: e.message };
+  }
+  rerender();
+  return state.ws;
+}
+
+/** 会话清单的全量来源：project_workspace 带回该项目全部会话（看板数据里每个项目只带最近 6 条）。 */
+const wsSessions = (ws) => (ws?.kind === 'ok' && Array.isArray(ws.sessions) ? ws.sessions : null);
+
+/** 会话行（项目页 / 事项页共用）：点行切到该会话；运行中显示 shimmer，否则显示最近活动时间。
+ *  movable（事项卷）＝行尾多一个「移动」：把会话挂到别的事项或解除挂接。已挂事项的行带事项名小签。
+ *  移动只改工作台的归属记录——会话本身和它的工作目录不动（工作目录在新建会话时就固定了）。 */
+function sessRow(p, s, { movable = false } = {}) {
+  const item = movable && s.item_rel ? `<span class="sess-item-tag" title="所在事项：${esc(s.item_rel)}">${esc(itemLabel(s.item_rel, '事项'))}</span>` : '';
+  return `
+    <div class="sess-line${movable ? ' has-move' : ''}">
+      <button class="ps-row" data-act="sess-open" data-id="${esc(p.id)}" data-task="${esc(s.task_id)}" data-root="${esc(p.root)}" title="${esc(s.title)}">
+        ${ICON.chat}<span class="t">${esc(s.title || '未命名会话')}</span>${item}${s.running ? RUN_LABEL : `<span class="muted">${timeAgo(s.updated_at)}</span>`}
+      </button>${movable ? `<button class="sess-move" data-act="sess-move" data-id="${esc(p.id)}" data-task="${esc(s.task_id)}" title="把这条会话挂到别的事项，或解除挂接">移动</button>` : ''}
+    </div>`;
+}
+
+/** 事项卷项目页的会话卡：未挂事项的在前（等着归位），已挂事项的带事项名在后；都有「移动」。 */
+function sessionCard(p, sess, movable) {
+  const unlinked = sess.filter((s) => !s.item_rel);
+  const linked = sess.filter((s) => s.item_rel);
+  const rows = (list) => list.map((s) => sessRow(p, s, { movable })).join('');
+  const body = !sess.length
+    ? '<div class="ag-empty">这个项目还没有会话——点「＋ 新会话」开第一个</div>'
+    : `${unlinked.length || !movable ? rows(unlinked) : '<div class="ag-empty">没有未挂事项的会话</div>'}${movable && linked.length ? `<div class="sess-group-title">已挂事项<span>${linked.length}</span></div>${rows(linked)}` : ''}`;
+  return `<div class="sess-scroll">${body}</div>`;
+}
+
+function outputsCard(outputs, p, itemRel = '') {
+  const rows = (outputs || []).map((o) => {
+    const abs = /^[a-z]:[\\/]/i.test(o.path) || o.path.startsWith('/') ? o.path : `${p.root}/${o.path}`;
+    return `<button class="ps-row" data-act="pv-reveal" data-p="${esc(abs)}" title="在文件夹中定位：${esc(o.path)}">
+      ${ICON.file}<span class="t">${esc(o.title)}</span>${o.id ? `<span class="muted mono">${esc(o.id)}</span>` : ''}${o.kind ? `<span class="badge">${esc(o.kind)}</span>` : ''}
+    </button>`;
+  }).join('');
+  return `<div class="card">
+    <div class="card-title">成果<span class="muted">${itemRel ? '02_律师工作 · 点一行在文件夹中定位' : '点一行在文件夹中定位'}</span></div>
+    ${rows || '<div class="ag-empty">还没有登记的成果或成果文件</div>'}
+  </div>`;
+}
+
+/** 单项目管理页（0.4.22 两栏化）：左＝hero+事项(顾问/专项)/会话(诉讼、其他)；右＝期限+成果。 */
+export function renderProjectPage() {
+  const p = findProject(state.projId);
+  if (!p) { state.view = 'home'; return renderHome(); }
+  consumeNext(p.id, ''); // 已进入项目：消费项目级新建/归集推荐，事项级线索留到进入各事项时再消费
+  loadWorkspace(p.id, '');
+  const el = $('view');
+  const metaBits = projMeta(p);
+  const procLine = p.category === 'litigation' && (p.procedure_kind || p.procedure_history?.length)
+    ? `<dt>程序</dt><dd>${esc(procText(p) || '—')}${p.role ? `（${esc(p.role)}）` : ''}${p.procedure_history?.length ? ` <span class="muted">历经 ${esc(p.procedure_history.join(' → '))}</span>` : ''}</dd>` : '';
+  const dls = p.deadlines || [];
+  const dlRows = dls.length ? dls.slice().sort((a, b) => (a.days_left ?? 999) - (b.days_left ?? 999)).map((d) => {
+    const done = dlDone(d);
+    return `<div class="dlr ${done ? 'done' : ''}">
+      <div class="dlr-main"><span class="dlr-title">${esc(d.title)}${d.verified ? '<span class="badge ok-badge">已核验</span>' : '<span class="badge warn-badge" title="日期未回原件核对">未核验</span>'}</span>
+      <span class="muted">${esc(d.date)} · <span class="t-${dlTone(d)}">${daysLabel(d)}</span>${d.rule ? ` · ${esc(d.rule)}` : ''}</span></div>
+    </div>`;
+  }).join('') : '<div class="ag-empty">还没有登记期限</div>';
+  const itemCard = hasItems(p.category); // 事项卡：常法卷/专项卷同构（0.4.45）
+  const ws = state.ws?.pid === p.id && !state.ws.rel ? state.ws : null;
+  // 会话清单：project_workspace 带回该项目全部会话（含已挂到哪个事项）；还没取到时先用看板数据里的最近几条
+  const sess = wsSessions(ws) || p.sessions || [];
+  const sessBody = sessionCard(p, sess, itemCard);
+  /** 事项状态（0.4.26 用户定案：进行中/待查看优先展示）：挂在本事项下的会话——
+   *  运行中 > 待查看 > 最近会话时间倒序排（判断哪个事项最近工作过）。 */
+  const unreadSet = new Set(p.unread_sessions || []);
+  const itemState = (rel) => {
+    const list = sess.filter((x) => x.item_rel === rel);
+    return {
+      running: list.some((x) => x.running),
+      unread: list.some((x) => unreadSet.has(x.task_id)),
+      last: list.reduce((m, x) => Math.max(m, x.updated_at || 0), 0),
+    };
+  };
+  const items = ws?.kind === 'ok' ? ws.items.map((it) => ({ ...it, st: itemState(it.rel) })) : [];
+  const memories = new Map(nextMemory().filter((x) => x.pid === p.id && x.rel).map((x) => [x.rel, x]));
+  const freshAfter = Date.now() - 3 * 86400000;
+  const decorated = items.map((it) => {
+    const mem = memories.get(it.rel);
+    const noWork = !it.files?.work && !it.sessions;
+    const dateAt = it.date ? Date.parse(`${it.date}T23:59:59`) : 0;
+    const fresh = noWork && dateAt >= freshAfter; // 无本地记录时也认得出近三天新建且尚未开工的事项
+    const isNew = noWork && (mem?.kind === 'item' || fresh);
+    const hasMaterial = noWork && mem?.kind === 'collect';
+    const attention = it.st.running || it.st.unread || isNew || hasMaterial;
+    return { ...it, mem, isNew, hasMaterial, attention };
+  });
+  const byWork = (a, b) => Number(!!b.st.running) - Number(!!a.st.running)
+    || Number(!!b.st.unread) - Number(!!a.st.unread)
+    || Number(!!b.isNew) - Number(!!a.isNew) || Number(!!b.hasMaterial) - Number(!!a.hasMaterial)
+    || b.st.last - a.st.last || (b.date || '').localeCompare(a.date || '');
+  const attentionItems = decorated.filter((it) => it.attention).sort(byWork);
+  const recentItems = decorated.filter((it) => !it.attention && it.st.last).sort(byWork);
+  const otherItems = decorated.filter((it) => !it.attention && !it.st.last).sort(byWork);
+  const itemRow = (it) => `
+      <button class="ps-row${it.attention ? ' item-attention' : ''}${it.isNew || it.hasMaterial ? ' item-new' : ''}" data-act="go-item" data-id="${esc(p.id)}" data-rel="${esc(it.rel)}" title="${esc(it.rel)}">
+        <span class="badge">${esc(it.cat)}</span><span class="t">${esc(it.label)}</span>
+        <span class="muted">${esc(it.date)}${it.files?.client ? ` · 客户件 ${it.files.client}` : ''}${it.files?.work ? ` · 工作件 ${it.files.work}` : ''}${it.sessions ? ` · 会话 ${it.sessions}` : ''}</span>
+        ${it.st.running ? RUN_LABEL : it.st.unread ? '<span class="ok-label">待查看</span>' : it.isNew ? '<span class="item-flag">新建待开始</span>' : it.hasMaterial ? '<span class="item-flag">材料待处理</span>' : it.st.last ? `<span class="muted">${timeAgo(it.st.last)}</span>` : ''}
+      </button>`;
+  const itemGroup = (key, title, list) => list.length ? `<div class="item-group ${key}">
+      <div class="item-group-title">${esc(title)}<span>${list.length}</span></div>${list.map(itemRow).join('')}
+    </div>` : '';
+  const itemRows = itemCard
+    ? (ws?.kind === 'ok'
+        ? (decorated.length ? `${itemGroup('attention', '待处理', attentionItems)}${itemGroup('recent', '最近工作', recentItems)}${itemGroup('other', '其他事项', otherItems)}` : '<div class="ag-empty">还没有事项——点「新建事项」建一个</div>')
+        : `<div class="ag-empty">${ws?.kind === 'error' ? `事项读取失败：${esc(ws.error)}` : '正在读取事项…'}</div>`)
+    : '';
+  setHtml(el, `
+  <div class="proj-grid">
+  <div class="proj-main">
+  <div class="card proj-hero">
+    <div class="proj-top">
+      <span class="cat-dot" style="background:var(--cat-${catKey(p.category)})"></span>
+      <div class="proj-namebox"><b class="proj-name" title="${esc(p.name)}">${esc(p.name)}</b>
+        ${metaBits.length ? `<div class="proj-meta">${esc(metaBits.join(' · '))}</div>` : ''}</div>
+      ${stateBadge(p)}
+    </div>
+    <dl class="facts">
+      ${p.court ? `<dt>机构</dt><dd>${esc(p.court)}</dd>` : ''}
+      ${p.stage && p.stage !== 'unknown' && !procLine ? `<dt>阶段</dt><dd>${esc(p.stage)}</dd>` : ''}
+      ${procLine}
+      ${presFact(p)}
+      ${p.lead_lawyer ? `<dt>承办</dt><dd>${esc(p.lead_lawyer)}</dd>` : ''}
+      ${p.notes ? `<dt>备注</dt><dd>${esc(p.notes)}</dd>` : ''}
+      <dt>案卷</dt><dd class="path-line"><span class="path">${esc(p.root)}</span><button class="chip-btn" data-act="copy-path" data-id="${esc(p.id)}">复制路径</button></dd>
+    </dl>
+    ${presBanner(p)}
+    <div class="actions proj-actions">
+      ${p.category === 'litigation' ? '<button class="btn xs outline" data-act="proc-open" data-id="ID">程序</button>' : ''}
+      <button class="btn xs outline" data-act="dl-open" data-id="ID">期限${dls.length ? `<span class="n">${dls.length}</span>` : ''}</button>
+      <button class="btn xs ghost" data-act="item-reveal" data-rel="" data-root="${esc(p.root)}" title="在资源管理器中打开案件文件夹">打开文件夹</button>
+      ${itemCard ? '<button class="btn xs ghost" data-act="item-new" data-id="ID">新建事项</button>' : ''}
+      <button class="btn xs outline" data-act="ask" data-id="ID">交给 AI</button>
+      <button class="btn xs outline" data-act="edit" data-id="ID">编辑信息</button>
+    </div>
+  </div>
+  ${itemCard ? `<div class="card">
+    <div class="card-title">事项<span class="muted">点一行进入该事项</span>
+      ${IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}" title="先选事项，新会话自动挂到该事项下">＋ 新会话</button>` : ''}</div>
+    ${itemRows}
+  </div>
+  <div class="card">
+    <div class="card-title">会话<span class="muted">未挂事项的在前 · 点「移动」改挂或解除</span></div>
+    ${sessBody}
+  </div>` : `<div class="card">
+    <div class="card-title">会话<span class="muted">点一行切到该对话</span>
+      ${IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}">＋ 新会话</button>` : ''}</div>
+    ${sessBody}
+  </div>`}
+  </div>
+  <div class="proj-side">
+  <div class="card">
+    <div class="card-title">期限<span class="muted">最近在前</span>
+      <button class="btn xs outline" data-act="dl-open" data-id="ID">登记 / 管理</button></div>
+    ${dlRows}
+  </div>
+  ${outputsCard(ws?.kind === 'ok' ? ws.outputs : [], p)}
+  </div>
+  </div>`.replaceAll('data-id="ID"', `data-id="${esc(p.id)}"`));
+}
+
+/** 事项专注页（0.4.22；0.4.45 起常法/专项同构）：事项信息 + 本事项的会话 + 成果。会话归属来自 session-links 勾稽。 */
+export function renderItemPage() {
+  const p = findProject(state.projId);
+  if (!p || !state.itemRel) { state.view = p ? 'proj' : 'home'; return p ? renderProjectPage() : renderHome(); }
+  consumeNext(p.id, state.itemRel);
+  loadWorkspace(p.id, state.itemRel);
+  const el = $('view');
+  const ws = state.ws?.pid === p.id && state.ws.rel === state.itemRel ? state.ws : null;
+  const info = ws?.kind === 'ok' ? ws.items.find((x) => x.rel === state.itemRel) : null;
+  const label = itemLabel(state.itemRel, state.itemRel);
+  const cat = state.itemRel.split('/')[0]?.replace(/^\d{2}_/, '') || '';
+  const all = wsSessions(ws) || p.sessions || [];
+  const mine = all.filter((s) => s.item_rel === state.itemRel);
+  const sessRows = mine.length
+    ? `<div class="sess-scroll">${mine.map((s) => sessRow(p, s, { movable: true })).join('')}</div>`
+    : '<div class="ag-empty">这个事项还没有挂会话——点「＋ 新会话」开的会话会自动挂到这里；开在别处的会话，可在项目页会话清单里点「移动」挪过来</div>';
+  setHtml(el, `
+  <div class="proj-grid">
+  <div class="proj-main">
+  <div class="card proj-hero">
+    <div class="proj-top">
+      <span class="cat-dot" style="background:var(--cat-${catKey(p.category)})"></span>
+      <div class="proj-namebox"><b class="proj-name" title="${esc(label)}">${esc(label)}</b>
+        <div class="proj-meta">${esc(p.name)} · ${esc(cat)}${info?.date ? ` · ${esc(info.date)}` : ''}</div></div>
+      ${p.running ? RUN_LABEL : ''}
+    </div>
+    <dl class="facts">
+      <dt>目录</dt><dd><span class="path">${esc(state.itemRel)}</span></dd>
+      ${info ? `<dt>文件</dt><dd>客户件 ${info.files?.client || 0} · 工作件 ${info.files?.work || 0}</dd>` : ''}
+    </dl>
+    <div class="actions proj-actions">
+      <button class="btn xs outline" data-act="go-back" data-to="proj">‹ 项目页</button>
+      <button class="btn xs ghost" data-act="item-reveal" data-id="${esc(p.id)}" data-rel="${esc(state.itemRel)}" data-root="${esc(p.root)}">打开文件夹</button>
+      <button class="btn xs ghost" data-act="item-rename" data-id="${esc(p.id)}" data-rel="${esc(state.itemRel)}">改名</button>
+      <button class="btn xs ghost" data-act="item-del" data-id="${esc(p.id)}" data-rel="${esc(state.itemRel)}">删除…</button>
+      ${IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new-item" data-id="${esc(p.id)}" data-root="${esc(p.root)}" data-rel="${esc(state.itemRel)}">＋ 新会话</button>` : ''}
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-title">会话<span class="muted">挂在本事项下的对话 · 点「移动」可改挂或移出</span></div>
+    ${sessRows}
+  </div>
+  </div>
+  <div class="proj-side">
+  ${outputsCard(ws?.kind === 'ok' ? ws.outputs : [], p, state.itemRel)}
+  </div>
+  </div>`);
+}
+
+/** 事项卷项目级「＋新会话」的引导弹窗（用户定案：会话通常挂在事项下）——选事项或不挂，再发起。 */
+function openItemPicker(pid) {
+  const p = findProject(pid);
+  if (!p) return;
+  const ws = state.ws?.pid === pid && !state.ws.rel && state.ws.kind === 'ok' ? state.ws : null;
+  const items = ws?.items || [];
+  const opts = items.map((it, i) => `<option value="${esc(it.rel)}"${i === 0 ? ' selected' : ''}>${esc(it.cat)} · ${esc(it.label)}</option>`).join('');
+  openModal(`
+    <div class="modal-head"><b>新会话挂在哪个事项？</b><button class="icon-btn xs" data-act="modal-close" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <div class="dl-grid" style="grid-template-columns:1fr">
+        ${items.length ? `<label style="margin-bottom:4px">事项</label><select id="np-item" style="width:100%">${opts}<option value="">不挂事项（项目级会话）</option></select>` : '<div class="ag-empty">这个项目还没有事项——新会话将不挂事项，可先「新建事项」</div>'}
+        <div class="note">「${esc(p.name)}」下开新会话；挂在事项下后，会话与成果都在事项页归集。</div>
+      </div>
+    </div>
+    <div class="modal-foot"><span class="note">选择后自动发起</span>
+      <button class="btn primary" data-act="np-go" data-id="${esc(pid)}" data-root="${esc(p.root)}">开新会话</button>
+      <button class="btn ghost" data-act="modal-close">取消</button>
+    </div>`, { width: 460 });
+}
+
+// 会话入口只在抽屉里可用：开会话 / 新会话要借注入层操作 ZCode 原生侧栏
+function canNewSession() {
+  if (!IN_DRAWER) toast('原生面板里请在左侧工作台区块点「＋ 新会话」');
+  return IN_DRAWER;
+}
+
+/** 会话移动弹窗（0.4.49）：把一条会话挂到本项目别的事项，或不挂事项。
+ *  只能在同一项目的事项之间移动——会话的工作目录在新建时就固定了，ZCode 没有「把会话移到别的项目」。 */
+function openMoveModal(p, items, s) {
+  const cur = String(s.item_rel || '').replace(/\\/g, '/');
+  const opts = items.map((it) => `<option value="${esc(it.rel)}"${String(it.rel).replace(/\\/g, '/') === cur ? ' selected' : ''}>${esc(it.cat)} · ${esc(it.label)}</option>`).join('');
+  openModal(`
+    <div class="modal-head"><b>会话挂到哪个事项？</b><button class="icon-btn" data-act="modal-close" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <div class="sess-move-title">${esc(s.title || '未命名会话')}</div>
+      <div class="dl-grid" style="grid-template-columns:1fr">
+        <label style="margin-bottom:4px">事项</label>
+        <select id="sm-item">${opts}${cur ? '' : '<option value="" selected></option>'}<option value="">不挂事项（项目级会话）</option></select>
+      </div>
+      <div class="note" style="margin-top:8px">移动只改工作台里的归属记录，会话和工作目录都不变。会话的工作目录在新建时就固定了，只能在「${esc(p.name)}」的事项之间移动；要归到别的项目，请到那个项目下新开会话。</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn primary" data-act="sess-move-save" data-id="${esc(p.id)}" data-task="${esc(s.task_id)}">移动</button>
+      <button class="btn ghost" data-act="modal-close">取消</button>
+    </div>`, { width: 500 });
+}
+/** 让注入层在案件根下开新会话；itemRel 非空＝新会话挂到该事项（勾稽见 inject.js newSession）。 */
+function newSession(root, itemRel = '') {
+  toInject({ type: 'lawdesk:new-session', root, ...(itemRel ? { item_rel: itemRel } : {}) });
+  toast(itemRel ? '正在开新会话（将挂到事项）…' : '正在开新会话…', 1800);
+}
+
+on({
+  'sess-open': (el) => {
+    if (!IN_DRAWER) return toast('原生面板里请在左侧工作台区块切会话');
+    toInject({ type: 'lawdesk:open-session', root: el.dataset.root, task_id: el.dataset.task });
+    toast('正在切换会话…', 1800);
+  },
+  'sess-new': (el) => {
+    if (!canNewSession()) return;
+    const p = findProject(el.dataset.id);
+    // 事项卷项目（0.4.22 用户定案：会话通常挂在事项下；0.4.45 起专项同构）：先引导选事项，选完再发起
+    if (hasItems(p?.category)) {
+      loadWorkspace(p.id, '').then(() => openItemPicker(p.id));
+      return;
+    }
+    newSession(el.dataset.root);
+  },
+  // 事项页的「＋新会话」：直接挂当前事项，不再询问
+  'sess-new-item': (el) => { if (canNewSession()) newSession(el.dataset.root, el.dataset.rel); },
+  // 事项卷项目级选择弹窗确认：#np-item 的值＝事项 rel（空＝不挂事项）
+  'np-go': (el) => {
+    if (!canNewSession()) return;
+    const rel = ($('np-item')?.value ?? '').trim();
+    closeModal();
+    newSession(el.dataset.root, rel);
+  },
+  // 会话移动：现取该项目的事项清单与全量会话（不借 state.ws——在事项页里打开时不该把工作区数据切走）
+  'sess-move': (el) => withBtn(el, async () => {
+    const p = findProject(el.dataset.id);
+    if (!p) return undefined;
+    const r = await call('project_workspace', { project: p.id });
+    const s = (r.sessions || []).find((x) => x.task_id === el.dataset.task);
+    if (!s) return toast('找不到这条会话，刷新后再试');
+    openMoveModal(p, r.items || [], s);
+    return undefined;
+  }),
+  'sess-move-save': (el) => withBtn(el, async () => {
+    const rel = ($('sm-item')?.value ?? '').trim();
+    const r = await call('session_link', { project: el.dataset.id, task_id: el.dataset.task, item_rel: rel });
+    closeModal();
+    toast(rel ? `已移到事项：${itemLabel(rel)}` : '已解除挂接，会话回到项目级', 3200);
+    state.ws = null; // 事项的会话数、会话归属都要重拉
+    await refresh({ quiet: true, force: true });
+    return r;
+  }, { keepOnOk: true }),
+  'item-reveal': (el) => {
+    const abs = joinPath(el.dataset.root || '', el.dataset.rel || '').replace(/[\\/]+$/, '');
+    return reveal(abs, { what: '文件夹', okMsg: '已在资源管理器中打开' });
+  },
+  // 事项改名（0.4.26）：目录保留日期前缀，只换名字；勾稽挂接由服务端同步改指
+  'item-rename': (el) => {
+    const p = findProject(el.dataset.id);
+    if (!p) return;
+    openModal(`
+      ${modalHead(`改名 · ${esc(itemLabel(el.dataset.rel, '事项'))}`)}
+      <div class="modal-body">
+        <div class="form">
+          <div class="full"><label>事项名<span class="req">*</span>（自动沿用原日期前缀）</label><input id="ir-name" value="${esc(itemLabel(el.dataset.rel, ''))}" /></div>
+        </div>
+        <div class="note" style="margin-top:8px">挂在事项下的会话会跟着改指新路径；此前登记过的成果路径若写的是旧路径，需在事项页重新确认。</div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn primary" data-act="item-rename-save" data-id="${esc(el.dataset.id)}" data-rel="${esc(el.dataset.rel)}">保存</button>
+        <button class="btn ghost" data-act="modal-close">取消</button>
+      </div>`, { width: 480 });
+    $('ir-name')?.focus();
+  },
+  'item-rename-save': (el) => withBtn(el, async () => {
+    const name = $('ir-name')?.value.trim();
+    if (!name) return toast('请填写事项名');
+    const r = await call('counsel_item_rename', { project: el.dataset.id, item_rel: el.dataset.rel, name });
+    closeModal();
+    toast(`已改名：${r.to}`, 3200);
+    state.ws = null; // 强制重拉事项清单
+    refresh({ quiet: true, force: true });
+    if (state.view === 'item' && state.itemRel === el.dataset.rel) {
+      state.itemRel = r.to; // 留在事项页，跟着新路径
+      renderSafe(() => renderItemPage());
+    }
+  }),
+  // 事项删除（0.4.26）：整夹移入回收站，与项目删除同一安全模式
+  'item-del': (el) => {
+    const p = findProject(el.dataset.id);
+    if (!p) return;
+    openModal(`
+      <div class="modal-head"><b style="color:var(--destructive)">删除事项 · ${esc(itemLabel(el.dataset.rel, '事项'))}</b><button class="icon-btn" data-act="modal-close" title="关闭">✕</button></div>
+      <div class="modal-body">
+        <div class="alert risk-high">
+          <div class="alert-title">事项目录整夹移入回收站</div>
+          <div class="path">${esc(p.root)}\\${esc(el.dataset.rel)}</div>
+          <div style="margin-top:6px">该事项的客户文件、工作成果、转换件一起移走；挂在它下面的会话将解除挂接（ZCode 里的会话本身不受影响）。事项下有会话正在运行时会拒绝删除。</div>
+        </div>
+        <div class="note" style="margin-top:8px">可恢复：到 <code>案件库\\99_回收站</code> 找到带时间戳的事项目录，移回原业务目录并去掉时间戳前缀即可。</div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn danger" style="box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--destructive) 45%,transparent)" data-act="item-del-confirm" data-id="${esc(el.dataset.id)}" data-rel="${esc(el.dataset.rel)}">确认删除（移入回收站）</button>
+        <button class="btn ghost" data-act="modal-close">取消</button>
+      </div>`, { width: 560 });
+  },
+  'item-del-confirm': (el) => withBtn(el, async () => {
+    const r = await call('counsel_item_delete', { project: el.dataset.id, item_rel: el.dataset.rel, confirm: true });
+    closeModal();
+    toast(`已删除事项（回收站 ${r.moved_to.split(/[\\/]/).pop()}，可恢复）`, 4200);
+    state.ws = null;
+    refresh({ quiet: true, force: true });
+    go('proj', { pid: el.dataset.id }, { push: false }); // 回项目页（事项页路径已失效）
+  }),
+});
