@@ -258,7 +258,8 @@ const exitFull = async () => {
 };
 
 try {
-  await page.waitForSelector('#lawdesk-block .lw-more', { timeout: 15000 });
+  await page.waitForSelector('#lawdesk-block .lw-head', { timeout: 15000 });
+  await page.waitForSelector(row(lit), { timeout: 10000 });
   await page.waitForTimeout(1200);
 
   // 区块在 ZCode 任务列表之前、不改 ZCode 自己的节点
@@ -268,17 +269,20 @@ try {
   assert.equal(await page.$$eval('section[data-project-id]', (els) => els.filter((e) => e.style.order).length), 0, '原生项目保持原顺序');
   // v0.5.15 未读专属行：无分类行/无会话子列表/无行尾＋按钮——案件与会话导航归原生列表
   assert.equal(await page.$$eval('#lawdesk-block .lw-cat,#lawdesk-block .lw-cat-row,#lawdesk-block .lw-sessions,#lawdesk-block .lw-sess,#lawdesk-block .lw-new', (els) => els.length), 0, '未读专属行形态：无分类行/无会话子列表/无行尾＋');
-  // 只有「待查看」占行：lit/fresh 未读可见；counsel 运行中、其余空闲案一律不占行（原生有转圈/选中态）
+  // 2026-11-26 起「待查看」与「运行中」都占行（同一行样式，只换标识）；空闲案不占行
   assert.match(await page.textContent(row(lit)), /待查看/, '未读案 lit 占行');
   assert.match(await page.textContent(row(fresh)), /待查看/, '未读案 fresh 占行（ZCode 里从未打开）');
-  assert.equal(await page.$$eval('#lawdesk-block .lw-row', (els) => els.filter((e) => !/待查看/.test(e.textContent)).length), 0, '每行都是待查看（无其他状态占行）');
-  assert.equal(await page.$$eval(row(counsel), (els) => els.length), 0, '运行中不占行（counsel 只进标题计数）');
+  assert.match(await page.textContent(row(counsel)), /运行中/, '运行中案 counsel 占行');
+  assert.doesNotMatch(await page.textContent(row(counsel)), /待查看/, 'counsel 只有运行中标识');
+  assert.equal(await page.$$eval('#lawdesk-block .lw-row', (els) => els.filter((e) => !/待查看|运行中/.test(e.textContent)).length), 0, '只有待查看/运行中占行');
+  assert.equal(await page.$$eval(row(empty), (els) => els.length), 0, '空闲案不占行');
+  assert.equal(await page.$eval(`${row(counsel)} .lw-badge[data-k="running"] .lw-dot`, (e) => e.dataset.kind), 'running', '运行中用陶土呼吸点');
   assert.equal(await page.$eval(`${row(fresh)} .lw-cdot`, (e) => e.dataset.cat), 'litigation', '分类用行首色点表达');
   const headMeta = await page.textContent('#lawdesk-block .lw-head .lw-meta');
   assert.match(headMeta, /1/, '标题计数含运行中（counsel）');
   assert.match(headMeta, /2/, '标题计数含待查看（lit+fresh）');
   assert.match(headMeta, /在办 5/, '标题计数含在办总数');
-  assert.match(await page.textContent('#lawdesk-block .lw-more'), /全部 6 案/, '收口行显示全部案件数');
+  assert.equal(await page.$$eval('#lawdesk-block .lw-more', (els) => els.length), 0, '不再有「全部 N 案 · 看板」重复入口');
   // 名称转义：客户名带尖括号也不会变成 HTML
   assert.equal(await page.$$eval('#lawdesk-block b', (e) => e.length), 0, '项目名已转义');
   if (shots) await page.screenshot({ path: path.join(shots, 'pro-sidebar.png') });
@@ -293,8 +297,9 @@ try {
   assert.equal(await page.$eval('#lawdesk-drawer', (e) => e.classList.contains('open')).catch(() => false), false, '不再绕工作台抽屉');
   assert.equal(await page.evaluate(() => window.__prompts), 0, '零确认弹窗');
   assert.equal(await page.evaluate(() => window.__ows.length), 0, '不切工作区（分区挂载后代理点击直达）');
-  await page.waitForFunction((sel) => !document.querySelector(sel), row(lit), { timeout: 8000 });
-  // 行消失可能只是 lit 被 s_new 转圈判成运行中——未读清除要等注入层下一轮轮询上报 /api/seen（≤3s+缓存）
+  await page.waitForFunction((sel) => !/待查看/.test(document.querySelector(sel)?.textContent || ''), row(lit), { timeout: 8000 });
+  // 分区展开后 s_new 在转圈：lit 行留着、只剩「运行中」；未读清除以 unread.json 为准
+  await page.waitForFunction((sel) => /运行中/.test(document.querySelector(sel)?.textContent || ''), row(lit), { timeout: 8000 });
   for (let i = 0; i < 24 && store.loadUnread().s_old; i++) await page.waitForTimeout(500);
   assert.equal(store.loadUnread().s_old, undefined, '点开会话后未读已清除（seen 上报）');
   assert.ok(await page.$(row(fresh)), 'fresh 的未读行不受影响');
@@ -303,12 +308,31 @@ try {
   // ①″ 直接点 ZCode 原生会话行也应清待查看（不再只等选中样式识别）
   await page.evaluate(() => { const s = SECTIONS.find((x) => x.pid === 'pid-lit'); if (s) { s.tasks[0][2] = false; render(); } });
   await page.click('li[data-task-item-key$=":s_new"]'); // 先离开 s_old，避免重新制造未读时被选中态兜底立即清掉
+  await page.waitForTimeout(1100); // 同一会话 1s 内的重复「已看过」上报会被节流
   store.markRunning('s_old', lit.root, 'x'); store.markFinished('s_old', lit.root);
   await page.waitForSelector(row(lit), { timeout: 10000 });
   await page.click('li[data-task-item-key$=":s_old"]');
   for (let i = 0; i < 24 && store.loadUnread().s_old; i++) await page.waitForTimeout(500);
   assert.equal(store.loadUnread().s_old, undefined, '原生会话行点击直接清除 unread.json');
   await page.waitForFunction((sel) => !document.querySelector(sel), row(lit), { timeout: 8000 });
+
+  // ①‴ 一直停在选中态的会话跑完：不算看过（2026-11-26「没点进去待查看就自己消失」）；在主区有操作才清
+  store.markRunning('s_old', lit.root, 'x'); store.markFinished('s_old', lit.root);
+  await page.waitForSelector(row(lit), { timeout: 10000 });
+  await page.waitForTimeout(4000); // 跨过一轮以上注入层轮询（3s）
+  assert.ok(store.loadUnread().s_old, '选中态未变：未读保留');
+  assert.match(await page.textContent(row(lit)), /待查看/);
+  await page.click('#view');
+  for (let i = 0; i < 24 && store.loadUnread().s_old; i++) await page.waitForTimeout(500);
+  assert.equal(store.loadUnread().s_old, undefined, '在该会话主区点击＝看过，清除未读');
+  await page.waitForFunction((sel) => !document.querySelector(sel), row(lit), { timeout: 8000 });
+
+  // ①⁗ 运行中行：点＝切到正在运行的会话
+  await page.evaluate(() => { const s = SECTIONS.find((x) => x.pid === 'pid-lit'); if (s) { s.tasks[0][2] = true; render(); } });
+  await page.waitForFunction((sel) => /运行中/.test(document.querySelector(sel)?.textContent || ''), row(lit), { timeout: 8000 });
+  await page.click(row(lit));
+  await page.waitForFunction(() => document.getElementById('view').dataset.view === 'task:s_new', null, { timeout: 6000 });
+  await page.evaluate(() => { const s = SECTIONS.find((x) => x.pid === 'pid-lit'); if (s) { s.tasks[0][2] = false; render(); } });
 
   // ①′ 面板首取（后续用）：点区块标题＝开抽屉回看板首页
   await page.click('#lawdesk-block .lw-head');
@@ -473,7 +497,7 @@ try {
   await boardFrame.click('[data-act="sess-move-save"]');
   for (let i = 0; i < 20 && !/新建施工合同审查$/.test(store.sessionLinks().s_new2?.item_rel || ''); i++) await page.waitForTimeout(200);
   assert.match(store.sessionLinks().s_new2?.item_rel || '', /新建施工合同审查$/, 'session_link 把会话改挂到别的事项');
-  await boardFrame.waitForFunction(() => !document.querySelector('.ps-row[data-task="s_new2"]') && /可到项目页/.test(document.querySelector('.ag-empty')?.textContent || ''), null, { timeout: 12000 });
+  await boardFrame.waitForFunction(() => !document.querySelector('.ps-row[data-task="s_new2"]') && /这个事项还没有会话/.test(document.querySelector('.ag-empty')?.textContent || ''), null, { timeout: 12000 });
   // ④″ 事项页返回项目页（用户报「顾问项目的返回案件失效」回归检查）：
   //     点 hero「‹ 项目页」→ 应回项目专注页（有事项行、无事项页按钮）
   await boardFrame.locator('[data-act="go-back"][data-to="proj"]').first().click();
@@ -516,7 +540,7 @@ try {
   await boardFrame.waitForFunction(() => /集团/.test(document.querySelector('.proj-name')?.textContent || ''), null, { timeout: 8000 });
   await boardFrame.locator('.proj-page [data-act="sess-new"]').click();
   await boardFrame.waitForSelector('#np-item', { timeout: 8000 });
-  await boardFrame.selectOption('#np-item', { label: '不挂事项（项目级会话）' });
+  await boardFrame.selectOption('#np-item', { label: '不归到事项' });
   await boardFrame.click('[data-act="np-go"]');
   await page.waitForFunction(() => window.__cmds.includes('native-create-task:pid-cou'), null, { timeout: 5000 });
   assert.equal(await page.$eval('[data-testid="workspace-header"]', (e) => e.getAttribute('data-workspace-header-variant')), 'draft', '主区顶栏标成 draft（ZCode 已开出空对话）');
@@ -548,11 +572,12 @@ try {
   await boardFrame.locator('[data-act="go-back"][data-to="proj"]').first().click();
   await boardFrame.waitForFunction(() => !!document.querySelector('.proj-page [data-act="go-item"]'), null, { timeout: 8000 });
 
-  // ⑥ 运行中不占行（原生转圈信号上来了也不占）：挂回 s_new 转圈并展开 lit 分区 → lit 行始终不出现
+  // ⑥ 原生转圈信号＝运行中（2026-11-26 起占行，标识「运行中」、不带「待查看」）：挂回 s_new 转圈并展开 lit 分区
   //    （① 里 openCaseLatest→openSession 已把 lit 分区展开过，这里直接改 mock 状态重渲染，避免再点 toggle 把它收起）
   await page.evaluate(() => { const s = SECTIONS.find((x) => x.pid === 'pid-lit'); if (s) { s.tasks[0][2] = true; s.open = true; render(); } });
   await page.waitForTimeout(4000);
-  assert.equal(await page.$$eval(row(lit), (els) => els.length), 0, 'DOM 转圈＝运行中：仍不占未读专属行');
+  assert.match(await page.textContent(row(lit)), /运行中/, 'DOM 转圈＝运行中：占行');
+  assert.doesNotMatch(await page.textContent(row(lit)), /待查看/, '运行中行不带待查看');
 
   // ⑧ 抽屉（⑤ 结束时还开着——面板内点击不收）：先把手收起，再点未读行重新打开。
   //     0.4.22 全屏专注：进专注页自动全屏（left=0 盖住侧栏）；Esc 分层＝先退全屏（恢复贴侧栏几何）再收抽屉

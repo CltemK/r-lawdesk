@@ -8,7 +8,7 @@ import { daysLabel, dlDone, dlTone } from './deadlines.js';
 import { renderHome } from './home.js';
 import { closeModal, modalHead, openModal } from './modal.js';
 import { go, itemLabel, refresh } from './nav.js';
-import { procText, projMeta, stateBadge } from './projects.js';
+import { hasProc, procText, projMeta, stateBadge } from './projects.js';
 import { presBanner, presFact } from './preservation.js';
 
 /** 沉浸页/事项页的工作区数据（事项清单 + 成果）：按 pid+rel 拉取，命中缓存直接用；
@@ -42,7 +42,7 @@ function sessRow(p, s, { movable = false } = {}) {
     <div class="sess-line${movable ? ' has-move' : ''}">
       <button class="ps-row" data-act="sess-open" data-id="${esc(p.id)}" data-task="${esc(s.task_id)}" data-root="${esc(p.root)}" title="${esc(s.title)}">
         ${ICON.chat}<span class="t">${esc(s.title || '未命名会话')}</span>${item}${s.running ? RUN_LABEL : `<span class="muted">${timeAgo(s.updated_at)}</span>`}
-      </button>${movable ? `<button class="sess-move" data-act="sess-move" data-id="${esc(p.id)}" data-task="${esc(s.task_id)}" title="把这条会话挂到别的事项，或解除挂接">移动</button>` : ''}
+      </button>${movable ? `<button class="sess-move" data-act="sess-move" data-id="${esc(p.id)}" data-task="${esc(s.task_id)}" title="移到别的事项">移动</button>` : ''}
     </div>`;
 }
 
@@ -53,7 +53,7 @@ function sessionCard(p, sess, movable) {
   const rows = (list) => list.map((s) => sessRow(p, s, { movable })).join('');
   const body = !sess.length
     ? '<div class="ag-empty">这个项目还没有会话——点「＋ 新会话」开第一个</div>'
-    : `${unlinked.length || !movable ? rows(unlinked) : '<div class="ag-empty">没有未挂事项的会话</div>'}${movable && linked.length ? `<div class="sess-group-title">已挂事项<span>${linked.length}</span></div>${rows(linked)}` : ''}`;
+    : `${unlinked.length || !movable ? rows(unlinked) : '<div class="ag-empty">没有未归到事项的会话</div>'}${movable && linked.length ? `<div class="sess-group-title">已归到事项<span>${linked.length}</span></div>${rows(linked)}` : ''}`;
   return `<div class="sess-scroll">${body}</div>`;
 }
 
@@ -104,12 +104,12 @@ function outputsCard(outputs, p, loading = false) {
     </button>`;
   };
   const body = loading ? '<div class="ag-empty">正在读取成果…</div>'
-    : !list.length ? '<div class="ag-empty">还没有成果。AI 起草的文书、检索报告登记后会出现在这里，也会收录成果文件夹里的文件</div>'
+    : !list.length ? '<div class="ag-empty">还没有成果</div>'
       : shown.map(([k, label, xs]) => `<div class="out-group" data-g="${k}">${groups.length > 1 && filter === 'all' ? `<div class="item-group-title">${label}<span>${xs.length}</span></div>` : ''}${xs.map(rowHtml).join('')}</div>`).join('');
   const tabs = groups.length > 1 ? `<div class="seg sm out-seg">${[['all', '全部', list.length], ...groups.map(([k, label, xs]) => [k, label, xs.length])].map(([k, label, n]) =>
     `<button class="${filter === k ? 'on' : ''}" data-act="out-filter" data-v="${k}">${label}<span class="n">${n}</span></button>`).join('')}</div>` : '';
   return `<div class="card out-card">
-    <div class="card-title">成果${list.length ? `<span class="cnt-badge">${list.length}</span>` : ''}<span class="muted">点一行在文件夹中定位</span></div>
+    <div class="card-title">成果${list.length ? `<span class="cnt-badge">${list.length}</span>` : ''}</div>
     ${tabs}
     <div class="card-scroll">${body}</div>
   </div>`;
@@ -123,8 +123,13 @@ export function renderProjectPage() {
   loadWorkspace(p.id, '');
   const el = $('view');
   const metaBits = projMeta(p);
-  const procLine = p.category === 'litigation' && (p.procedure_kind || p.procedure_history?.length)
-    ? `<dt>程序</dt><dd>${esc(procText(p) || '—')}${p.role ? `（${esc(p.role)}）` : ''}${p.procedure_history?.length ? ` <span class="muted">历经 ${esc(p.procedure_history.join(' → '))}</span>` : ''}</dd>` : '';
+  // 程序行：当前程序＋历经阶段（单独一行写清，推断出来的标注出来，点即开程序弹窗核对补录）
+  const procLine = hasProc(p)
+    ? `<dt>程序</dt><dd>${esc(procText(p) || '—')}${p.role ? `（${esc(p.role)}）` : ''}</dd>` : '';
+  const histLine = hasProc(p)
+    ? `<dt>历经阶段</dt><dd>${p.procedure_history?.length
+      ? `${esc(p.procedure_history.join(' → '))}${p.procedure_history_implied ? ' <span class="muted">（推断）</span>' : ''}`
+      : '<span class="muted">无</span>'} <button class="chip-btn" data-act="proc-open" data-id="${esc(p.id)}">${p.procedure_history_implied || !p.procedure_history?.length ? '补录' : '编辑'}</button></dd>` : '';
   const dls = p.deadlines || [];
   const dlRows = dls.length ? dls.slice().sort((a, b) => (a.days_left ?? 999) - (b.days_left ?? 999)).map((d) => {
     const done = dlDone(d);
@@ -197,18 +202,18 @@ export function renderProjectPage() {
   const kpiHtml = `<div class="proj-kpis">${kpis.map(([label, n, sub, tone, target]) => `<button class="pk" data-act="pk-jump" data-to="${target}">
       <span class="pk-l">${label}</span><b class="pk-n">${n}</b><span class="pk-s ${tone}">${esc(sub)}</span></button>`).join('')}</div>`;
   const dlCard = `<div class="card" id="pk-dl">
-    <div class="card-title">期限<span class="muted">最近在前</span>
+    <div class="card-title">期限
       <button class="btn xs outline" data-act="dl-open" data-id="ID">登记 / 管理</button></div>
     <div class="card-scroll">${dlRows}</div>
   </div>`;
   const outCard = `<div id="pk-out" class="pk-anchor">${outputsCard(outputs, p, ws?.kind !== 'ok' && ws?.kind !== 'error')}</div>`;
   const itemsCardHtml = `<div class="card" id="pk-items">
-    <div class="card-title">事项<span class="muted">点一行进入该事项</span>
-      ${IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}" title="先选事项，新会话自动挂到该事项下">＋ 新会话</button>` : ''}</div>
+    <div class="card-title">事项
+      ${IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}" title="新会话会归到所选事项">＋ 新会话</button>` : ''}</div>
     <div class="card-scroll">${itemRows}</div>
   </div>`;
   const sessCardHtml = `<div class="card" id="pk-sess">
-    <div class="card-title">会话<span class="muted">${itemCard ? '未归到事项的排在前面 · 「移动」可改归属' : '点一行切到该对话'}</span>
+    <div class="card-title">会话
       ${!itemCard && IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}">＋ 新会话</button>` : ''}</div>
     ${sessBody}
   </div>`;
@@ -229,6 +234,7 @@ export function renderProjectPage() {
       ${p.court ? `<div><dt>${p.category === 'litigation' ? '法院 / 机构' : '机构'}</dt><dd>${esc(p.court)}</dd></div>` : ''}
       ${p.stage && p.stage !== 'unknown' && !procLine ? `<div><dt>阶段</dt><dd>${esc(p.stage)}</dd></div>` : ''}
       ${procLine ? `<div class="wide">${procLine}</div>` : ''}
+      ${histLine ? `<div class="wide">${histLine}</div>` : ''}
       ${presFact(p) ? `<div class="wide">${presFact(p)}</div>` : ''}
       ${p.lead_lawyer ? `<div><dt>承办</dt><dd>${esc(p.lead_lawyer)}</dd></div>` : ''}
       ${p.notes ? `<div class="wide"><dt>备注</dt><dd>${esc(p.notes)}</dd></div>` : ''}
@@ -239,7 +245,7 @@ export function renderProjectPage() {
     <div class="actions proj-actions">
       ${p.category === 'litigation' ? '<button class="btn xs outline" data-act="proc-open" data-id="ID">程序</button>' : ''}
       <button class="btn xs outline" data-act="dl-open" data-id="ID">期限${dls.length ? `<span class="n">${dls.length}</span>` : ''}</button>
-      <button class="btn xs ghost" data-act="item-reveal" data-rel="" data-root="${esc(p.root)}" title="在资源管理器中打开案件文件夹">打开文件夹</button>
+      <button class="btn xs ghost" data-act="item-reveal" data-rel="" data-root="${esc(p.root)}">打开文件夹</button>
       ${itemCard ? '<button class="btn xs ghost" data-act="item-new" data-id="ID">新建事项</button>' : ''}
       <button class="btn xs outline" data-act="ask" data-id="ID">交给 AI</button>
       <button class="btn xs outline" data-act="edit" data-id="ID">编辑信息</button>
@@ -264,7 +270,7 @@ export function renderItemPage() {
   const mine = all.filter((s) => s.item_rel === state.itemRel);
   const sessRows = mine.length
     ? `<div class="sess-scroll">${mine.map((s) => sessRow(p, s, { movable: true })).join('')}</div>`
-    : '<div class="ag-empty">这个事项还没有会话——点「＋ 新会话」开的会话会自动归到这里；在别处开的会话，可到项目页点「移动」挪过来</div>';
+    : '<div class="ag-empty">这个事项还没有会话</div>';
   const fmtDate = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); return m ? `${Number(m[1])}年${Number(m[2])}月${Number(m[3])}日` : ''; };
   const outputs = ws?.kind === 'ok' ? ws.outputs : [];
   setHtml(el, `
@@ -291,7 +297,7 @@ export function renderItemPage() {
   </div>
   <div class="proj-row">
   <div class="card">
-    <div class="card-title">会话${mine.length ? `<span class="cnt-badge">${mine.length}</span>` : ''}<span class="muted">本事项下的对话 · 「移动」可改归属</span></div>
+    <div class="card-title">会话${mine.length ? `<span class="cnt-badge">${mine.length}</span>` : ''}</div>
     ${sessRows}
   </div>
   ${outputsCard(outputs, p, ws?.kind !== 'ok' && ws?.kind !== 'error')}
@@ -307,14 +313,13 @@ function openItemPicker(pid) {
   const items = ws?.items || [];
   const opts = items.map((it, i) => `<option value="${esc(it.rel)}"${i === 0 ? ' selected' : ''}>${esc(it.cat)} · ${esc(it.label)}</option>`).join('');
   openModal(`
-    <div class="modal-head"><b>新会话挂在哪个事项？</b><button class="icon-btn xs" data-act="modal-close" aria-label="关闭">✕</button></div>
+    <div class="modal-head"><b>新会话归到哪个事项？</b><button class="icon-btn xs" data-act="modal-close" aria-label="关闭">✕</button></div>
     <div class="modal-body">
       <div class="dl-grid" style="grid-template-columns:1fr">
-        ${items.length ? `<label style="margin-bottom:4px">事项</label><select id="np-item" style="width:100%">${opts}<option value="">不挂事项（项目级会话）</option></select>` : '<div class="ag-empty">这个项目还没有事项——新会话将不挂事项，可先「新建事项」</div>'}
-        <div class="note">「${esc(p.name)}」下开新会话；挂在事项下后，会话与成果都在事项页归集。</div>
+        ${items.length ? `<label style="margin-bottom:4px">事项</label><select id="np-item" style="width:100%">${opts}<option value="">不归到事项</option></select>` : '<div class="ag-empty">这个项目还没有事项</div>'}
       </div>
     </div>
-    <div class="modal-foot"><span class="note">选择后自动发起</span>
+    <div class="modal-foot">
       <button class="btn primary" data-act="np-go" data-id="${esc(pid)}" data-root="${esc(p.root)}">开新会话</button>
       <button class="btn ghost" data-act="modal-close">取消</button>
     </div>`, { width: 460 });
@@ -322,7 +327,7 @@ function openItemPicker(pid) {
 
 // 会话入口只在抽屉里可用：开会话 / 新会话要借注入层操作 ZCode 原生侧栏
 function canNewSession() {
-  if (!IN_DRAWER) toast('原生面板里请在左侧工作台区块点「＋ 新会话」');
+  if (!IN_DRAWER) toast('请在左侧「律所工作台」里点「＋ 新会话」');
   return IN_DRAWER;
 }
 
@@ -332,14 +337,14 @@ function openMoveModal(p, items, s) {
   const cur = String(s.item_rel || '').replace(/\\/g, '/');
   const opts = items.map((it) => `<option value="${esc(it.rel)}"${String(it.rel).replace(/\\/g, '/') === cur ? ' selected' : ''}>${esc(it.cat)} · ${esc(it.label)}</option>`).join('');
   openModal(`
-    <div class="modal-head"><b>会话挂到哪个事项？</b><button class="icon-btn" data-act="modal-close" aria-label="关闭">✕</button></div>
+    <div class="modal-head"><b>移到哪个事项？</b><button class="icon-btn" data-act="modal-close" aria-label="关闭">✕</button></div>
     <div class="modal-body">
       <div class="sess-move-title">${esc(s.title || '未命名会话')}</div>
       <div class="dl-grid" style="grid-template-columns:1fr">
         <label style="margin-bottom:4px">事项</label>
-        <select id="sm-item">${opts}${cur ? '' : '<option value="" selected></option>'}<option value="">不挂事项（项目级会话）</option></select>
+        <select id="sm-item">${opts}${cur ? '' : '<option value="" selected></option>'}<option value="">不归到事项</option></select>
       </div>
-      <div class="note" style="margin-top:8px">移动只改工作台里的归属记录，会话和工作目录都不变。会话的工作目录在新建时就固定了，只能在「${esc(p.name)}」的事项之间移动；要归到别的项目，请到那个项目下新开会话。</div>
+      <div class="note" style="margin-top:8px">只能在本项目的事项之间移动。</div>
     </div>
     <div class="modal-foot">
       <button class="btn primary" data-act="sess-move-save" data-id="${esc(p.id)}" data-task="${esc(s.task_id)}">移动</button>
@@ -349,7 +354,7 @@ function openMoveModal(p, items, s) {
 /** 让注入层在案件根下开新会话；itemRel 非空＝新会话挂到该事项（勾稽见 inject.js newSession）。 */
 function newSession(root, itemRel = '') {
   toInject({ type: 'lawdesk:new-session', root, ...(itemRel ? { item_rel: itemRel } : {}) });
-  toast(itemRel ? '正在开新会话（将挂到事项）…' : '正在开新会话…', 1800);
+  toast('正在开新会话…', 1800);
 }
 
 on({
@@ -363,7 +368,7 @@ on({
     t.classList.add('flash');
   },
   'sess-open': (el) => {
-    if (!IN_DRAWER) return toast('原生面板里请在左侧工作台区块切会话');
+    if (!IN_DRAWER) return toast('请在左侧列表里点这条会话');
     toInject({ type: 'lawdesk:open-session', root: el.dataset.root, task_id: el.dataset.task });
     toast('正在切换会话…', 1800);
   },
@@ -400,7 +405,7 @@ on({
     const rel = ($('sm-item')?.value ?? '').trim();
     const r = await call('session_link', { project: el.dataset.id, task_id: el.dataset.task, item_rel: rel });
     closeModal();
-    toast(rel ? `已移到事项：${itemLabel(rel)}` : '已解除挂接，会话回到项目级', 3200);
+    toast(rel ? `已移到事项：${itemLabel(rel)}` : '已移出事项', 3200);
     state.ws = null; // 事项的会话数、会话归属都要重拉
     await refresh({ quiet: true, force: true });
     return r;
@@ -417,9 +422,8 @@ on({
       ${modalHead(`改名 · ${esc(itemLabel(el.dataset.rel, '事项'))}`)}
       <div class="modal-body">
         <div class="form">
-          <div class="full"><label>事项名<span class="req">*</span>（自动沿用原日期前缀）</label><input id="ir-name" value="${esc(itemLabel(el.dataset.rel, ''))}" /></div>
+          <div class="full"><label>事项名<span class="req">*</span></label><input id="ir-name" value="${esc(itemLabel(el.dataset.rel, ''))}" /></div>
         </div>
-        <div class="note" style="margin-top:8px">挂在事项下的会话会跟着改指新路径；此前登记过的成果路径若写的是旧路径，需在事项页重新确认。</div>
       </div>
       <div class="modal-foot">
         <button class="btn primary" data-act="item-rename-save" data-id="${esc(el.dataset.id)}" data-rel="${esc(el.dataset.rel)}">保存</button>
@@ -432,7 +436,7 @@ on({
     if (!name) return toast('请填写事项名');
     const r = await call('counsel_item_rename', { project: el.dataset.id, item_rel: el.dataset.rel, name });
     closeModal();
-    toast(`已改名：${r.to}`, 3200);
+    toast(`已改名为「${name}」`, 3200);
     state.ws = null; // 强制重拉事项清单
     refresh({ quiet: true, force: true });
     if (state.view === 'item' && state.itemRel === el.dataset.rel) {
@@ -448,11 +452,11 @@ on({
       <div class="modal-head"><b style="color:var(--destructive)">删除事项 · ${esc(itemLabel(el.dataset.rel, '事项'))}</b><button class="icon-btn" data-act="modal-close" title="关闭">✕</button></div>
       <div class="modal-body">
         <div class="alert risk-high">
-          <div class="alert-title">事项目录整夹移入回收站</div>
+          <div class="alert-title">整个事项移入回收站</div>
           <div class="path">${esc(p.root)}\\${esc(el.dataset.rel)}</div>
-          <div style="margin-top:6px">该事项的客户文件、工作成果、转换件一起移走；挂在它下面的会话将解除挂接（ZCode 里的会话本身不受影响）。事项下有会话正在运行时会拒绝删除。</div>
+          <div style="margin-top:6px">事项里的全部文件会一起移入回收站，之后可以恢复。AI 正在处理的事项不能删除。</div>
         </div>
-        <div class="note" style="margin-top:8px">可恢复：到 <code>案件库\\99_回收站</code> 找到带时间戳的事项目录，移回原业务目录并去掉时间戳前缀即可。</div>
+        <div class="note" style="margin-top:8px">需要恢复时，在案件库的「99_回收站」里找到它，移回原处即可。</div>
       </div>
       <div class="modal-foot">
         <button class="btn danger" style="box-shadow:inset 0 0 0 1px color-mix(in oklch,var(--destructive) 45%,transparent)" data-act="item-del-confirm" data-id="${esc(el.dataset.id)}" data-rel="${esc(el.dataset.rel)}">确认删除（移入回收站）</button>
@@ -462,7 +466,7 @@ on({
   'item-del-confirm': (el) => withBtn(el, async () => {
     const r = await call('counsel_item_delete', { project: el.dataset.id, item_rel: el.dataset.rel, confirm: true });
     closeModal();
-    toast(`已删除事项（回收站 ${r.moved_to.split(/[\\/]/).pop()}，可恢复）`, 4200);
+    toast('已删除事项（可在回收站恢复）', 4200);
     state.ws = null;
     refresh({ quiet: true, force: true });
     go('proj', { pid: el.dataset.id }, { push: false }); // 回项目页（事项页路径已失效）

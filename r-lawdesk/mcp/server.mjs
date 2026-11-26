@@ -20,7 +20,7 @@ import { zcodeSessions, normRoot } from './lib/zcode-sessions.mjs';
 import { digestDeps, digestInfo } from './lib/digest.mjs';
 import { refreshUpdate, updateState, updateText } from './lib/update.mjs';
 
-const SERVER_INFO = { name: 'r-lawdesk', version: '1.1.0' };
+const SERVER_INFO = { name: 'r-lawdesk', version: '1.1.1' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BOARD_URI = 'ui://r-lawdesk/board.html';
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -50,7 +50,7 @@ const TOOLS = [
   },
   {
     name: 'lawdesk_settings',
-    description: '查看或设置工作台配置：案件库根目录 library_root、四类项目存放文件夹 category_dirs（默认 <库根>/<分类>，可分别指定绝对路径）、默认承办律师 default_lawyer、云端 OCR 授权 allow_cloud_ocr（仅限 MinerU 云端 API；本机 mineru CLI 解析不上传数据，不受此开关限制）、昨日简报产物目录 digest_dir、新版本检查开关 check_update。不传参数即查看。',
+    description: '查看或设置工作台配置：案件库根目录 library_root、四类项目存放文件夹 category_dirs（默认 <库根>/<分类>，可分别指定绝对路径）、默认承办律师 default_lawyer、云端 OCR 授权 allow_cloud_ocr（仅限 MinerU 云端 API；本机 mineru CLI 解析不上传数据，不受此开关限制）、昨日简报产物目录 digest_dir、微信记录读取工具目录 wechat_tool_dir、新版本检查开关 check_update。不传参数即查看。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -58,6 +58,7 @@ const TOOLS = [
         check_update: { type: 'boolean', description: '是否检查新版本（只向 GitHub 查询发布仓库的版本号，不发送任何案件或身份信息）：true（默认）/ false 关闭' },
         allow_cloud_ocr: { type: 'boolean', description: '允许云端 OCR（MinerU 云端 API，原件会上传 mineru.net＝材料外发）一次授权长期有效：false（默认）= 云端识别前先向用户说明「云端识别＝材料外发」并征得同意；true = 已授权，不再逐次询问。只在用户当次明确同意后设 true。本机 mineru CLI 解析不上传数据、不算外发，不受此开关限制' },
         digest_dir: S('「每日简报」产物目录（绝对路径，只登记不创建）；设置后启用首页简报卡与每日首开触发；空字符串或未设置＝不启用'),
+        wechat_tool_dir: S('「每日简报」用的微信记录读取工具（wechat-decrypt 类）所在目录（绝对路径，只登记不创建）；填了自检优先看这里，空字符串＝改回自动查找'),
         category_dirs: {
           type: 'object',
           description: '四类项目存放文件夹：{ "litigation": 绝对路径, "counsel": …, "special": …, "other": … }；某项留空字符串 = 恢复默认 <库根>/<分类>',
@@ -529,7 +530,7 @@ async function handleCall(name, args = {}) {
     case 'board_data':
       return ok('ok', boardData(args));
     case 'lawdesk_settings': {
-      const has = args.library_root !== undefined || args.default_lawyer !== undefined || args.category_dirs !== undefined || args.allow_cloud_ocr !== undefined || args.digest_dir !== undefined || args.check_update !== undefined;
+      const has = args.library_root !== undefined || args.default_lawyer !== undefined || args.category_dirs !== undefined || args.allow_cloud_ocr !== undefined || args.digest_dir !== undefined || args.wechat_tool_dir !== undefined || args.check_update !== undefined;
       const cfg = has ? store.setConfig(args) : store.getConfig();
       const dirs = CATEGORIES
         .map((c) => `  ${c.label}：${cfg.category_dirs?.[c.key] || `${cfg.library_root || '（未设置库根）'}\\${c.folder}（默认）`}`).join('\n');
@@ -543,7 +544,7 @@ async function handleCall(name, args = {}) {
       const libRoot = store.getConfig().library_root || '';
       const d = { ...runDoctor({ force: true }), digest_deps: digestDeps(), skill_list: skillInventory(libRoot), mcp: mcpInventory(libRoot) };
       const dtag = { ok: '就绪', warn: '缺失', manual: '需自行确认' };
-      const depLines = ['', '每日简报依赖：', ...d.digest_deps.items.map((i) => `  【${dtag[i.status]}】${i.title}：${i.detail}${i.fix ? `（${i.fix}）` : ''}`)];
+      const depLines = ['', '每日简报依赖：', ...d.digest_deps.items.map((i) => `  【${dtag[i.status]}】${i.title}：${i.detail}${i.tech ? `；${i.tech}` : ''}${i.fix ? `（${i.fix}）` : ''}`)];
       if (d.digest_deps.last_error) depLines.push(`  上次触发失败：${d.digest_deps.last_error}（日志 ${d.digest_deps.log_file}）`);
       const mu = d.mineru || {};
       depLines.push('', '文档识别（MinerU）：', `  技能：${mu.skill ? `已装（${mu.skill.scope}）` : '未装'}；云端客户端 mineru-open-api：${mu.cli || '未装'}；本机解析 mineru：${mu.local || '未装'}；云端 token：${mu.token ? '已配置' : '未配置'}`);
@@ -641,7 +642,7 @@ async function handleCall(name, args = {}) {
         `客户：${p.client || '—'}${p.role && p.role !== 'unknown' ? ` ｜ 我方：${p.role}` : ''}${p.opponents.length ? ` ｜ 对方：${p.opponents.join('、')}` : ''}`,
       ];
       if (p.cause || p.court || p.case_number) lines.push(`案由/事项：${p.cause || '—'} ｜ ${p.court || ''} ${p.case_number || ''}`.trim());
-      if (p.procedure_kind || p.procedure_history.length) lines.push(`程序：${p.procedure_history.length ? `${p.procedure_history.join(' → ')} → ` : ''}${[p.procedure_kind, p.procedure_stage].filter(Boolean).join('·') || '（未定）'}${p.role ? `（${p.role}）` : ''}`);
+      if (p.procedure_kind || p.procedure_history.length) lines.push(`程序：${p.procedure_history.length ? `${p.procedure_history.join(' → ')}${p.procedure_history_implied ? '（推断，未登记）' : ''} → ` : ''}${[p.procedure_kind, p.procedure_stage].filter(Boolean).join('·') || '（未定）'}${p.role ? `（${p.role}）` : ''}`);
       if (p.preservation?.applied === true) lines.push(`财产保全：已申请｜在册保全期限 ${p.preservation.deadlines} 条${p.preservation.alert ? '（⚠ 尚未登记查封/冻结期限：请用户提供保全裁定或放进 ' + p.preservation.dir + '，读取后按 R06 + asset 逐类登记）' : ''}`);
       else if (p.preservation?.prompt) lines.push('财产保全：未确认（我方为请求方，可问用户是否已申请保全）');
       if (p.next_deadline) lines.push(`最近期限：${deadlineBrief(p.next_deadline)}`);

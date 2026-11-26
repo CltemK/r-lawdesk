@@ -433,6 +433,22 @@ assert.equal(up5.project.preservation.prompt, false);
   await call('project_delete', { project: lg.id, confirm: true });
 }
 
+// 只登过「当前程序阶段」（编辑表单）的存量诉讼案：看板按诉讼显示并推断「诉讼·一审」（不落盘），程序弹窗保存才入史
+{
+  const lg = (await call('project_create', { name: '只登阶段测试案', category: '诉讼', client: '某某阶段公司', role: '原审被告', stage: '二审' })).project;
+  assert.equal(lg.procedure_kind, '诉讼', '诉讼阶段按诉讼显示');
+  assert.deepEqual(lg.procedure_history, ['诉讼·一审（被告）'], '按原审地位推断一审');
+  assert.equal(lg.procedure_history_implied, true);
+  // 程序弹窗原样保存（类型默认诉讼、阶段不变）＋推断条目整表落盘：不会把「二审」再入一次史
+  const u = await call('project_update', { project: lg.id, procedure_kind: '诉讼', stage: '二审', procedure_history: lg.procedure_history_detail });
+  assert.deepEqual(u.project.procedure_history, ['诉讼·一审（被告）'], '保存后只有一审一条');
+  assert.equal(u.project.procedure_history_implied, false, '已落盘不再是推断');
+  const first = (await call('project_create', { name: '一审测试案', category: '诉讼', client: '某某一审公司', role: '原告', stage: '一审' })).project;
+  assert.deepEqual(first.procedure_history, [], '一审不推断');
+  await call('project_delete', { project: lg.id, confirm: true });
+  await call('project_delete', { project: first.id, confirm: true });
+}
+
 // ---- 财产保全（2026-11-25）：请求方提示 → 已申请强提醒 → 登记 R06（按财产类型）后解除
 {
   const pl = (await call('project_create', { name: '保全测试案', category: '诉讼', client: '某某保全公司', procedure_kind: '诉讼', stage: '二审', role: '被上诉人',
@@ -946,6 +962,41 @@ try {
   u = await upd.refreshUpdate('1.1.0');
   assert.ok(u.error && u.latest === '1.0.10');
   delete process.env.LAWDESK_UPDATE_API; process.env.LAWDESK_UPDATE_REPO = '';
+}
+
+// ---- 简报依赖：himalaya 账号解析、微信工具识别（2026-11-26）
+{
+  const digest = await importAbs(path.join(ROOT, 'mcp', 'lib', 'digest.mjs'));
+  const hf = path.join(tmp, 'himalaya.toml');
+  fs.writeFileSync(hf, 'display-name = "X"\n[accounts.work]\ndefault = true\nemail = "me@firm.example"\nbackend.type = "imap"\n[accounts.work.folder.aliases]\ninbox = "INBOX"\n[accounts."home"]\nemail = "p@mail.example"\n');
+  assert.deepEqual(digest.himalayaAccounts(hf), [{ name: 'work', email: 'me@firm.example', default: true }, { name: 'home', email: 'p@mail.example', default: false }], 'himalaya 账号');
+  const wx = path.join(tmp, 'wechat-decrypt');
+  const acc = path.join(tmp, 'xwechat_files', 'wxid_demo_ab12', 'db_storage');
+  fs.mkdirSync(acc, { recursive: true });
+  fs.mkdirSync(path.join(wx, 'decrypted'), { recursive: true });
+  fs.writeFileSync(path.join(wx, 'config.json'), JSON.stringify({ db_dir: acc, keys_file: 'all_keys.json', decrypted_dir: 'decrypted' }));
+  let w = digest.wechatStatus();
+  assert.notEqual(w.status, 'ok', '未登记目录、家目录下没有工具：不算就绪');
+  await call('lawdesk_settings', { wechat_tool_dir: wx });
+  w = digest.wechatStatus();
+  assert.equal(w.status, 'warn', '缺密钥 → 缺失');
+  assert.match(w.detail, /wxid_demo_ab12/, '认出读取的微信账号目录');
+  assert.match(w.tech, /find_all_keys/, '技术细节留给 AI');
+  assert.doesNotMatch(w.detail + w.fix, /config\.json|db_dir|PATH/, '面板文案不出现技术词');
+  fs.writeFileSync(path.join(wx, 'all_keys.json'), '{}');
+  assert.equal(digest.wechatStatus().status, 'ok', '密钥齐 → 就绪');
+  await call('lawdesk_settings', { wechat_tool_dir: '' });
+}
+
+// ---- 会话再次发起（UserPromptSubmit）即清掉它的运行完未读
+{
+  const pr = (await call('project_list', {})).projects[0];
+  store.markRunning('s_rerun', pr.root, 'x'); store.markFinished('s_rerun', pr.root);
+  assert.ok(store.loadUnread().s_rerun, '跑完 → 未读');
+  store.markRunning('s_rerun', pr.root, 'y');
+  assert.equal(store.loadUnread().s_rerun, undefined, '再发一条 → 未读清除');
+  assert.equal(store.allProjects().find((x) => x.root === pr.root).running_ids.includes('s_rerun'), true, '看板带运行中会话 id');
+  store.clearRunning('s_rerun');
 }
 
 console.log(`selftest ok（${TOOLS.length} 个工具；临时目录 ${tmp}）`);

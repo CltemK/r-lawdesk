@@ -22,7 +22,7 @@ export function openModal(html, { width } = {}) {
     $('modal-root').innerHTML = `<div class="modal-overlay"><div class="modal-card" role="dialog" aria-modal="true" ${width ? `style="max-width:${width}px"` : ''}>${html}</div></div>`;
   } catch (e) {
     closeModal();
-    toast(`弹窗渲染失败：${e?.message || e}`, 5000);
+    toast(`弹窗打开失败：${e?.message || e}`, 5000);
     return;
   }
   requestAnimationFrame(focusFirst);
@@ -36,7 +36,7 @@ export function setModalBody(html, { width } = {}) {
   try {
     if (width !== undefined) b.style.maxWidth = width ? `${width}px` : '';
     b.innerHTML = html;
-  } catch (e) { closeModal(); toast(`弹窗渲染失败：${e?.message || e}`, 5000); }
+  } catch (e) { closeModal(); toast(`弹窗打开失败：${e?.message || e}`, 5000); }
 }
 
 /** 标准弹窗头：标题（已转义的 HTML）+ 右上角 ✕。 */

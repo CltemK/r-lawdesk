@@ -90,7 +90,7 @@ function statusHtml(d, runningToday) {
 /** 未出产物时的原因提示：上轮失败原因（触发器写入 state.error）＋「检查依赖」入口（进设置页简报依赖面板）。 */
 function whyNoneHtml(d) {
   const err = d.state?.phase === 'error' && d.state?.error ? esc(d.state.error) : '';
-  return `<span class="dg-why">${err ? `<span class="dg-err" title="${err}">${err}</span>` : ''}<button class="dg-more" data-act="open-digest-setup" title="查看简报需要的自动化任务、himalaya 邮件与微信工具是否就绪">检查依赖 ›</button></span>`;
+  return `<span class="dg-why">${err ? `<span class="dg-err" title="${err}">${err}</span>` : ''}<button class="dg-more" data-act="open-digest-setup" title="看看生成简报还缺什么">检查设置 ›</button></span>`;
 }
 
 /** 简报卡（无 digest 配置时整卡隐藏，首页零污染）。卡体限高＋底部渐隐，点击看全文。 */
@@ -105,7 +105,7 @@ export function digestCardHtml() {
   let body;
   if (!d.available) {
     body = `<div class="dg-empty">${ICON.inbox}
-      <p>今日简报还没生成${d.state?.phase === 'timeout' ? '<br/>（上轮超时未出产物）' : ''}</p>${whyNoneHtml(d)}</div>`;
+      <p>今日简报还没生成${d.state?.phase === 'timeout' ? '<br/>（上次生成超时）' : ''}</p>${whyNoneHtml(d)}</div>`;
   } else {
     body = renderBlocks(parseBlocks(raw), { skipTitle: true });
   }
@@ -115,7 +115,7 @@ export function digestCardHtml() {
     <div class="dg-foot">
       ${raw ? '<button class="dg-more" data-act="dg-full">查看全文 ›</button>' : ''}
       <span class="dg-tools">
-        ${IN_DRAWER && d.dir ? `<button class="icon-btn xs" data-act="dg-folder" title="打开简报产物文件夹">${ICON.folder}</button>` : ''}
+        ${IN_DRAWER && d.dir ? `<button class="icon-btn xs" data-act="dg-folder" title="打开简报文件夹">${ICON.folder}</button>` : ''}
         ${d.has_png && IN_DRAWER ? `<button class="icon-btn xs" data-act="dg-png" title="查看图卡">${ICON.image}</button>` : ''}
         <button class="icon-btn xs" data-act="dg-run" data-force="${d.today_done ? '1' : ''}" ${runningToday ? 'disabled' : ''} title="${refreshTitle}">${ICON.refresh}</button>
       </span>
@@ -139,8 +139,8 @@ export function digestStripHtml() {
   const stale = d.available && d.covers_date && d.covers_date !== yesterdayStr()
     ? `<span class="dg-note">截至 ${cnDate(d.covers_date)}</span>` : '';
   const body = d.available ? renderBlocks(parseBlocks(raw), { skipTitle: true })
-    : `<p class="dg-p dg-none">今日简报还没生成${d.state?.phase === 'timeout' ? '（上轮超时未出产物）' : ''}</p>${
-      d.state?.phase === 'error' && d.state?.error ? `<p class="dg-p dg-err" title="${esc(d.state.error)}">上次触发失败：${esc(d.state.error)}</p>` : ''}`;
+    : `<p class="dg-p dg-none">今日简报还没生成${d.state?.phase === 'timeout' ? '（上次生成超时）' : ''}</p>${
+      d.state?.phase === 'error' && d.state?.error ? `<p class="dg-p dg-err" title="${esc(d.state.error)}">上次生成失败：${esc(d.state.error)}</p>` : ''}`;
   const refreshTitle = runningToday ? '简报生成中…' : d.today_done ? '重新生成今日简报' : '立即生成今日简报';
   return `
     <div class="br-digest" id="digest">
@@ -149,8 +149,8 @@ export function digestStripHtml() {
         ${statusHtml(d, runningToday)}
         <span class="dg-tools">
           ${raw ? '<button class="dg-more" data-act="dg-full">全文 ›</button>' : ''}
-          ${d.available ? '' : '<button class="dg-more" data-act="open-digest-setup" title="查看简报需要的自动化任务、himalaya 邮件与微信工具是否就绪">检查依赖 ›</button>'}
-          ${IN_DRAWER && d.dir ? `<button class="icon-btn xs" data-act="dg-folder" title="打开简报产物文件夹">${ICON.folder}</button>` : ''}
+          ${d.available ? '' : '<button class="dg-more" data-act="open-digest-setup" title="看看生成简报还缺什么">检查设置 ›</button>'}
+          ${IN_DRAWER && d.dir ? `<button class="icon-btn xs" data-act="dg-folder" title="打开简报文件夹">${ICON.folder}</button>` : ''}
           ${d.has_png && IN_DRAWER ? `<button class="icon-btn xs" data-act="dg-png" title="查看图卡">${ICON.image}</button>` : ''}
           <button class="icon-btn xs" data-act="dg-run" data-force="${d.today_done ? '1' : ''}" ${runningToday ? 'disabled' : ''} title="${refreshTitle}">${ICON.refresh}</button>
         </span>
@@ -178,22 +178,22 @@ on({
     if (!raw) return;
     openModal(`
       ${modalHead(`昨日简报全文${d.covers_date ? ` · ${esc(cnDate(d.covers_date))}` : ''}`)}
-      <div class="modal-body"><div class="dg-fulltext">${renderBlocks(parseBlocks(raw))}${d.briefing_truncated ? '<p class="dg-note-full">…（超长截断，完整版见产物文件）</p>' : ''}</div></div>
+      <div class="modal-body"><div class="dg-fulltext">${renderBlocks(parseBlocks(raw))}${d.briefing_truncated ? '<p class="dg-note-full">…（内容较长，完整版请打开简报文件夹查看）</p>' : ''}</div></div>
       <div class="modal-foot"><button class="btn ghost" data-act="modal-close">关闭</button></div>`, { width: 760 });
   },
   'dg-png': () => {
     const d = digest();
     const t = helperToken();
-    if (!t || !IN_DRAWER) return toast('图卡只在工作台抽屉里查看', 3200);
+    if (!t || !IN_DRAWER) return toast('请在左侧「律所工作台」里查看图卡', 3200);
     openModal(`
       ${modalHead(`简报图卡${d.covers_date ? ` · ${esc(cnDate(d.covers_date))}` : ''}`)}
       <div class="modal-body dg-png-body"><img src="/api/digest.png?t=${encodeURIComponent(t)}" alt="简报图卡" /></div>
       <div class="modal-foot"><button class="btn ghost" data-act="modal-close">关闭</button></div>`, { width: 920 });
   },
-  'dg-folder': () => { const d = digest(); if (d.dir) reveal(d.dir, { what: '简报文件夹', okMsg: '已打开简报产物文件夹' }); },
+  'dg-folder': () => { const d = digest(); if (d.dir) reveal(d.dir, { what: '简报文件夹', okMsg: '已打开简报文件夹' }); },
   'dg-run': async (el) => {
     const t = helperToken();
-    if (!t || !IN_DRAWER) return toast('生成只在工作台抽屉里发起', 3200);
+    if (!t || !IN_DRAWER) return toast('请在左侧「律所工作台」里生成简报', 3200);
     el.disabled = true;
     try {
       const r = await fetch('/api/digest-run', {
@@ -210,7 +210,7 @@ on({
       } else if (j.reason === 'dry-run') {
         toast('dry-run', 3000);
       } else {
-        toast(j.reason || j.error || '没有触发', 4000);
+        toast(j.reason || j.error || '没有发起', 4000);
       }
     } catch (e) {
       toast(`发起失败：${e?.message || e}`, 4000);

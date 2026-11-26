@@ -15,7 +15,7 @@ const SECTIONS = [
   ['items', '事项类型', ICON.list, '顾问 / 专项项目可选的事项类型'],
   ['ocr', '文档识别', ICON.scan, '扫描件、图片转文字（MinerU）'],
   ['skills', '技能', ICON.scale, '办案技能的启用、停用与冲突检查'],
-  ['mcp', 'MCP 服务', ICON.plug, '法规检索、企业信息等外部数据服务'],
+  ['mcp', '数据服务', ICON.plug, '法规检索、企业信息查询'],
   ['digest', '每日简报', ICON.mail, '首页「昨日简报」的数据来源'],
   ['about', '关于', ICON.info, '版本与更新、数据位置与诊断'],
 ];
@@ -35,7 +35,6 @@ const pills = (items, value, act) => `<div class="seg sm set-seg" role="radiogro
   `<button role="radio" aria-checked="${value === k}" class="${value === k ? 'on' : ''}" data-act="${act}" data-v="${k}">${label}</button>`).join('')}</div>`;
 const stat = (kind, text) => `<span class="st-chip ${kind}"><i></i>${text}</span>`;
 const copyBtn = (text, label = '复制') => `<button class="btn xs ghost" data-act="copy-text" data-text="${esc(text)}" title="${esc(text)}">${ICON.copy}${label}</button>`;
-const cmd = (text) => `<div class="set-cmd"><code>${esc(text)}</code>${copyBtn(text)}</div>`;
 const loading = (what) => `<div class="set-loading">${DOTS}<span>正在检查${what}…</span></div>`;
 
 // ---------------------------------------------------------------- 入口
@@ -111,13 +110,13 @@ function generalGroups(cfg, first) {
   const custom = CAT_ORDER.some((k) => cfg.category_dirs?.[k]);
   return `
     ${group('案件库', `
-      ${row('案件库文件夹', envLocked ? '由环境变量 LAWDESK_LIBRARY_ROOT 指定，这里不能改' : '所有项目的总文件夹；不存在会自动创建',
+      ${row('案件库文件夹', envLocked ? '已在安装时指定，这里不能改' : '所有项目的总文件夹；不存在会自动创建',
         `<input id="s-root" class="set-input wide" value="${esc(cfg.library_root || cfg.suggested_root || '')}" placeholder="如 D:\\律所案件库" ${envLocked ? 'disabled' : ''} />`, 'stack')}
       <details class="set-more"${custom ? ' open' : ''}>
         <summary>四类项目分别放到别处（可选）</summary>
         ${CAT_ORDER.map((k) => row(`${CAT_LABEL[k]}类`, '', `<input id="s-dir-${k}" class="set-input wide" value="${esc(cfg.category_dirs?.[k] || '')}" placeholder="默认：${esc(joinPath(cfg.library_root || '案件库', CAT_LABEL[k]))}" />`)).join('')}
       </details>
-    `, '工作台会识别案件库及其下 1–3 层里的项目文件夹（建案时自动生成项目信息文件）。')}
+    `)}
     ${group('新建项目', row('默认承办律师', '新建项目时自动填入，可在项目里改', `<input id="s-lawyer" class="set-input" value="${esc(cfg.default_lawyer || '')}" placeholder="如 张律师" />`))}
     <div class="set-actions"><button class="btn primary" data-act="save-settings">${first ? '开始使用' : '保存'}</button></div>`;
 }
@@ -130,10 +129,10 @@ function appearanceGroups() {
       <span class="tc-art ${k}"><i></i><i></i><i></i></span><span class="tc-label">${label}</span></button>`;
   return `
     ${group('主题', `<div class="theme-cards">${swatch('auto', '跟随 ZCode')}${swatch('light', '浅色')}${swatch('dark', '深色')}</div>`,
-      '页头右上角的 ◐ 按钮也能随时切换。偏好只保存在这台电脑上。')}
+      '页头右上角的 ◐ 按钮也能随时切换。')}
     ${group('动效', `
       ${row('界面动画', '页面切换、卡片入场、按钮按压与悬停反馈', pills([['full', '标准'], ['reduce', '减弱'], ['system', '跟随系统']], p.motion, 'set-motion'))}
-    `, '「跟随系统」时，若 Windows 关闭了「显示动画」或在远程桌面中使用，动画会全部停用。')}`;
+    `)}`;
 }
 
 // ---------------------------------------------------------------- 期限与提醒
@@ -143,11 +142,11 @@ function deadlineGroups() {
   const rules = state.data?.deadline_rules?.rules || [];
   const cats = [...new Set(rules.map((r) => r.category || '其他'))];
   return `
-    ${group('首页提醒', row('「临近」口径', '首页晨报与「接下来处理」把多少天内到期的期限算作临近', pills([['3', '3 天'], ['7', '7 天'], ['15', '15 天']], String(p.soonDays), 'set-soon')))}
+    ${group('首页提醒', row('「临近」口径', '多少天内到期算作「临近」', pills([['3', '3 天'], ['7', '7 天'], ['15', '15 天']], String(p.soonDays), 'set-soon')))}
     ${group(`法定期限规则<span class="sg-n">${rules.length}</span>`, rules.length ? `<div class="rule-list">${cats.map((c) => `<div class="rule-cat">${esc(c)}</div>${rules.filter((r) => (r.category || '其他') === c).map((r) => `<div class="rule-row" title="${esc(r.text || '')}">
-        <b>${esc(r.name)}</b><span class="rule-p">${esc(String(r.period || '—'))}</span><span class="rule-from">${r.start_from ? `自${esc(r.start_from)}起算` : ''}</span><span class="rule-basis">${esc(r.basis || '')}</span>
+        <b>${esc(r.name)}</b><span class="rule-p">${String(r.period || '—').split(/；/).filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('')}</span><span class="rule-from">${r.start_from ? `自${esc(r.start_from)}起算` : ''}</span><span class="rule-basis">${esc(r.basis || '')}</span>
       </div>`).join('')}`).join('')}</div>` : '<div class="set-empty">规则表未加载</div>',
-      '诉讼期限登记时按这些规则从起算日自动推算；顾问、专项、其他项目自由填报。推算结果请回原件核对后标记「已核对」。')}`;
+      '登记诉讼期限时按这些规则自动推算，结果请回原件核对。')}`;
 }
 
 // ---------------------------------------------------------------- 事项类型（存案件库根 _lawdesk.json，随案件库同步）
@@ -165,7 +164,7 @@ function itemTypesGroups(cfg) {
       <div class="itype-row add"><input id="it-new-${cat}" class="set-input" placeholder="新增类型，如：合规审查" /><button class="btn xs outline" data-act="it-add" data-cat="${cat}">新增</button></div>
     `, '', `<button class="btn xs ghost sg-act" data-act="it-reset" data-cat="${cat}" title="恢复插件默认类型">恢复默认</button>`);
   return `${ITEM_TYPE_CATS.map(block).join('')}
-    <div class="set-note">新增类型会自动建对应的业务文件夹；改名只改显示名，文件夹不动（已挂的会话不受影响）；删除只是不再可选，已有事项原样保留。设置保存在案件库里，换电脑同步案件库即可带走。</div>`;
+    <div class="set-note">新增类型会自动建对应文件夹；改名、删除都不影响已有事项。</div>`;
 }
 
 async function itemTypesCall(args, okMsg) {
@@ -186,9 +185,9 @@ function ocrGroups(cfg) {
   const m = d.mineru || {};
   const head = {
     local: [stat('ok', '已就绪 · 本机识别'), '本机装有 MinerU，扫描件在这台电脑上识别，不上传。'],
-    cloud: [stat('ok', '已就绪 · 云端识别'), 'MinerU 技能与客户端都已安装；识别时原件会上传 mineru.net，受下方授权开关约束。'],
-    partial: [stat('warn', '差一步'), m.skill ? '已装 MinerU 技能，但还缺命令行客户端 mineru-open-api。' : '已装 mineru-open-api 客户端，但 AI 还没有 MinerU 技能可用。'],
-    none: [stat('warn', '未安装'), '没有 MinerU 时，AI 只能读带文字层的 PDF；扫描件、拍照件、图片里的字读不出来。'],
+    cloud: [stat('ok', '已就绪 · 云端识别'), '识别时文件会上传到 MinerU 云端。'],
+    partial: [stat('warn', '差一步'), '还差一个组件，点下方「让 AI 帮我装」补齐。'],
+    none: [stat('warn', '未安装'), '装上后，AI 才能读懂扫描件、拍照件和图片里的文字。'],
   }[m.level || 'none'];
   const item = (ok, label, desc) => row(label, desc, ok ? stat('ok', '已安装') : stat('off', '未安装'));
   return `
@@ -198,23 +197,19 @@ function ocrGroups(cfg) {
       <button class="btn xs outline" data-act="doctor">重新检测</button>
     </div>
     ${group('组件', `
-      ${item(!!m.skill, 'MinerU 技能', m.skill ? `${esc(m.skill.scope)} · AI 遇到扫描件会自动调用` : '让 AI 知道怎么调用 MinerU 识别文档')}
-      ${item(!!m.cli, '云端客户端 mineru-open-api', m.cli ? esc(m.cli) : '技能靠它把文档交给 MinerU 云端识别')}
-      ${item(!!m.local, '本机识别 mineru（可选）', m.local ? esc(m.local) : '装在本机即可离线识别，不上传任何材料；需要 Python 3.10+')}
-      ${row('云端 token', '免 token 可识别 20 页 / 10MB 以内的文件；更大的文件需在 mineru.net 申请', m.token ? stat('ok', '已配置') : stat('off', '未配置'))}
+      ${item(!!m.skill, 'MinerU 技能', '让 AI 会用 MinerU 识别文档')}
+      ${item(!!m.cli, '云端识别组件', '把文档交给 MinerU 云端识别')}
+      ${item(!!m.local, '本机识别（可选）', '在这台电脑上识别，不上传材料')}
+      ${row('云端额度', '免费可识别 20 页、10MB 以内的文件，更大的文件需要到 MinerU 官网申请', m.token ? stat('ok', '已配置') : stat('off', '未配置'))}
     `)}
     ${m.ready ? '' : group('安装', `
-      <div class="set-steps">
-        <div class="step"><i>1</i><div><b>安装 MinerU 技能</b><span>把 MinerU 官方技能放进 ZCode 的技能文件夹（<code>~/.zcode/skills/mineru</code>）。不熟悉的话，点下面「让 AI 帮我装」。</span></div></div>
-        <div class="step"><i>2</i><div><b>安装命令行客户端</b><span>需要 Node.js（工作台本身已依赖）：</span>${cmd('npm install -g mineru-open-api')}</div></div>
-        <div class="step"><i>3</i><div><b>（可选）本机识别，不上传</b><span>有 Python 3.10+ 时：</span>${cmd('pip install -U "mineru[all]"')}</div></div>
-      </div>
+      <div class="set-note">点下面的按钮，AI 会一步步帮你装好。</div>
       <div class="set-actions in-card">
         <button class="btn primary" data-act="ocr-ask-install">让 AI 帮我装</button>
         <a class="btn ghost" href="https://github.com/opendatalab/MinerU-Ecosystem" target="_blank" rel="noopener">MinerU 官方说明</a>
       </div>
     `)}
-    ${group('材料外发', row('允许云端识别', '开启后，AI 用 MinerU 云端识别时不再逐次询问。原件会整个上传 mineru.net；涉密、刑事材料仍会再确认一次。本机识别不受此开关影响。',
+    ${group('材料外发', row('允许云端识别', '开启后，AI 用云端识别时不再每次询问；涉密、刑事材料仍会先确认。',
       `<label class="switch"><input type="checkbox" id="s-cloud-ocr" data-act="set-cloud-ocr" ${cfg.allow_cloud_ocr ? 'checked' : ''} /><span></span></label>`))}`;
 }
 
@@ -244,7 +239,7 @@ function skillGroups() {
       <div class="sk-main">
         <div class="sk-name"><b>${esc(s.name)}</b><span class="tag ${tk}">${tl}</span>${s.disabled ? '<span class="tag off">已停用</span>' : ''}${worst ? stat(LV[worst.level][0], `${LV[worst.level][1]} ${issues.length}`) : ''}</div>
         ${s.desc ? `<div class="sk-desc">${esc(s.desc)}</div>` : ''}
-        ${issues.length ? `<details class="sk-issues"><summary>查看 ${issues.length} 处与工作台约定不一致的地方</summary>${issues.map((i) => `<div class="issue ${i.level}">
+        ${issues.length ? `<details class="sk-issues"><summary>查看 ${issues.length} 处问题</summary>${issues.map((i) => `<div class="issue ${i.level}">
             <div class="issue-head"><b>${LV[i.level][1]}</b><span>${esc(i.title)}</span></div>
             <div class="issue-body">${esc(i.detail)}</div>
             <div class="issue-fix">建议：${esc(i.fix)}</div>
@@ -257,7 +252,7 @@ function skillGroups() {
       </div>
     </div>`;
   };
-  const scopes = [['工作台自带', '工作台自带', '随插件安装与升级，不能在这里停用'], ['用户', '我装的技能', '放在 ~/.zcode/skills 等用户级文件夹，可停用（挪到同级 skills-disabled，可随时启用）'], ['工作区', '案件库里的技能', '放在案件库的 .zcode/skills 里，只对案件库内的会话生效'], ['插件', '其他插件带的技能', '由各自插件管理']];
+  const scopes = [['工作台自带', '工作台自带', '随插件安装与升级，不能在这里停用'], ['用户', '我装的技能', '可停用，随时可重新启用'], ['工作区', '案件库里的技能', '只在案件库里的会话中生效'], ['插件', '其他插件带的技能', '由各自插件管理']];
   const groups = scopes.map(([key, title, note]) => {
     const rows = list.filter((s) => (key === '插件' ? /插件/.test(s.scope) && s.scope !== '工作台自带' : s.scope === key));
     return rows.length ? group(`${title}<span class="sg-n">${rows.length}</span>`, rows.map(skillRow).join(''), note) : '';
@@ -266,7 +261,7 @@ function skillGroups() {
   return `
     <div class="set-hero ${c.conflict ? 'warn' : 'ok'}">
       <span class="sh-ico">${ICON.scale}</span>
-      <div class="sh-text">${c.conflict ? stat('err', `${c.conflict} 处冲突`) : stat('ok', '没有冲突')}<p>已检查 ${all.length} 个技能是否与工作台的目录、材料归集、命名约定一致。停用或启用后，新开的会话生效。</p></div>
+      <div class="sh-text">${c.conflict ? stat('err', `${c.conflict} 处冲突`) : stat('ok', '没有冲突')}<p>已检查 ${all.length} 个技能。停用或启用后，新开的会话生效。</p></div>
       <button class="btn xs outline" data-act="doctor">重新检查</button>
     </div>
     <div class="set-filter">${pills([['law', '法律与文档'], ['all', '全部']], filter, 'skill-filter')}<span class="muted">${filter === 'law' ? `只显示与办案、文档处理相关的 ${list.length} 个` : `共 ${all.length} 个`}</span></div>
@@ -277,13 +272,13 @@ function skillGroups() {
 // ---------------------------------------------------------------- MCP 服务（只读清单 + 推荐）
 
 const MCP_RECO = [
-  ['法规与类案检索', /law|legal|alpha|pkulaw|wkinfo|wolters|威科|法宝|wenshu|裁判/i, '查法条、司法解释、类案裁判文书（如 AlphaLawyer、威科先行、北大法宝提供的 MCP）', '帮我在 ZCode 里配置一个法规与类案检索的 MCP 服务（如 AlphaLawyer / 威科先行 / 北大法宝），先告诉我需要哪些账号或密钥，配好后验证能检索到法条。'],
-  ['企业工商与涉诉信息', /riskbird|tianyancha|qcc|qichacha|企查|天眼|风鸟|enterprise|company/i, '查对方主体的工商登记、股东、涉诉失信（如风鸟、天眼查、企查查提供的 MCP）', '帮我在 ZCode 里配置一个企业工商信息查询的 MCP 服务（如风鸟 / 天眼查 / 企查查），先告诉我需要什么账号，配好后查一家公司验证。'],
+  ['法规与类案检索', /law|legal|alpha|pkulaw|wkinfo|wolters|威科|法宝|wenshu|裁判/i, '查法条、司法解释、类案裁判文书（如 AlphaLawyer、威科先行、北大法宝）', '帮我在 ZCode 里配置一个法规与类案检索的 MCP 服务（如 AlphaLawyer / 威科先行 / 北大法宝），先告诉我需要哪些账号或密钥，配好后验证能检索到法条。'],
+  ['企业工商与涉诉信息', /riskbird|tianyancha|qcc|qichacha|企查|天眼|风鸟|enterprise|company/i, '查对方主体的工商登记、股东、涉诉失信（如风鸟、天眼查、企查查）', '帮我在 ZCode 里配置一个企业工商信息查询的 MCP 服务（如风鸟 / 天眼查 / 企查查），先告诉我需要什么账号，配好后查一家公司验证。'],
 ];
 
 function mcpGroups() {
   const d = state.doctor;
-  if (!d) return loading('MCP 服务');
+  if (!d) return loading('数据服务');
   const inv = d.mcp || { servers: [], files: [] };
   const filter = state.mcpFilter || 'law';
   const list = filter === 'all' ? inv.servers : inv.servers.filter((s) => s.topic !== 'other');
@@ -299,34 +294,47 @@ function mcpGroups() {
     return row(title, desc, hit ? stat('ok', `已配置 · ${esc(hit.name)}`) : `<button class="btn xs outline" data-act="mcp-ask" data-prompt="${esc(prompt)}">让 AI 帮我配置</button>`);
   }).join('');
   return `
-    ${group('推荐的法律数据服务', reco, '工作台自身不联网检索；检索与判断由 AI 调用这些服务完成，返回结果仍需回原文核对。')}
+    ${group('推荐的法律数据服务', reco, '检索结果仍需回原文核对。')}
     <div class="set-filter">${pills([['law', '法律相关'], ['all', '全部']], filter, 'mcp-filter')}<span class="muted">本机已配置 ${inv.servers.length} 个</span>
       <button class="btn xs ghost" data-act="doctor" style="margin-left:auto">重新读取</button></div>
-    ${list.length ? group('已配置', list.map(srvRow).join('')) : '<div class="set-empty">没有读到已配置的 MCP 服务</div>'}
-    <div class="set-note">这里只读取、不修改 MCP 配置：添加、停用或删除请在 ZCode 的 设置 → MCP Servers 里操作，或点上面「让 AI 帮我配置」。读取的配置文件：${inv.files.length ? inv.files.map((f) => `<span class="path" data-act="copy-text" data-text="${esc(f.file)}" title="点击复制">${esc(f.file)}</span>`).join(' ') : '未找到'}。</div>`;
+    ${list.length ? group('已配置', list.map(srvRow).join('')) : '<div class="set-empty">还没有配置数据服务</div>'}
+    <div class="set-note">要添加或删除，请在 ZCode 设置里操作，或点上面「让 AI 帮我配置」。</div>`;
 }
 
 // ---------------------------------------------------------------- 每日简报
 
-const DEP_KIND = { ok: ['ok', '就绪'], warn: ['warn', '缺失'], manual: ['off', '需自行确认'] };
+const DEP_KIND = { ok: ['ok', '就绪'], warn: ['warn', '缺失'], manual: ['off', '待确认'] };
 
 function digestGroups(cfg) {
   const d = state.doctor;
   const deps = d?.digest_deps;
   return `
-    ${group('启用', `${row('简报文件夹', '简报自动化任务输出文件的位置；填写并保存后首页显示「昨日简报」，留空则不启用',
+    ${group('启用', `${row('简报文件夹', '简报文件存放的位置；填好后首页会显示「昨日简报」',
       `<input id="s-digest-dir" class="set-input wide" value="${esc(typeof cfg.digest_dir === 'string' ? cfg.digest_dir : '')}" placeholder="文件夹的完整路径" />`, 'stack')}
+      ${row('微信工具位置（可选）', '留空会自动查找',
+      `<input id="s-wechat-dir" class="set-input wide" value="${esc(cfg.wechat_tool_dir || '')}" placeholder="留空即可" />`, 'stack')}
       <div class="set-actions in-card"><button class="btn primary" data-act="save-digest">保存</button></div>`)}
-    ${group('准备工作', `<div class="set-steps">
-        <div class="step"><i>1</i><div><b>建一个简报自动化任务</b><span>在 ZCode「自动化」里新建，标题里带「简报」二字，写清读取哪些邮箱与微信、输出到上面的文件夹。</span></div></div>
-        <div class="step"><i>2</i><div><b>邮件工具 himalaya</b><span>命令行邮件客户端，配好工作邮箱。</span></div></div>
-        <div class="step"><i>3</i><div><b>微信记录读取工具</b><span>自选开源方案，仅限本人账号。</span></div></div>
-      </div>`, '工作台只负责展示简报与每天第一次打开时触发任务，不内置、也不会自动安装邮件或微信工具。详见插件 README「每日简报」。')}
-    ${group('就绪情况', !d ? loading('简报依赖') : !deps ? '<div class="set-empty">未取到</div>' : deps.items.map((i) => {
+    ${group('就绪情况', !d ? loading('简报设置') : !deps ? '<div class="set-empty">暂时读不到，点「重新检查」</div>' : deps.items.map((i) => {
       const [k, label] = DEP_KIND[i.status] || DEP_KIND.manual;
       return row(esc(i.title), `${esc(i.detail)}${i.fix ? `<br><em>建议：${esc(i.fix)}</em>` : ''}`, stat(k, label));
-    }).join('') + (deps.last_error ? row('上次触发失败', esc(deps.last_error), stat('err', '失败')) : ''),
-    deps?.log_file ? `简报没出来时看运行日志：<span class="path" data-act="copy-text" data-text="${esc(deps.log_file)}" title="点击复制">${esc(deps.log_file)}</span>` : '', '<button class="btn xs ghost sg-act" data-act="doctor">重新检查</button>')}`;
+    }).join('') + (deps.last_error ? row('上次生成失败', esc(deps.last_error), stat('err', '失败')) : ''),
+    '', '<span class="sg-acts"><button class="btn xs outline" data-act="digest-ask-deploy" title="让 AI 一步步帮你装好缺的部分">让 AI 帮我部署</button><button class="btn xs ghost" data-act="doctor">重新检查</button></span>')}`;
+}
+
+/** 「让 AI 帮我部署」：带上当前就绪情况，让 AI 只补缺的那几样。 */
+function digestDeployPrompt() {
+  const items = state.doctor?.digest_deps?.items || [];
+  const lines = items.map((i) => `- ${i.title}：${(DEP_KIND[i.status] || DEP_KIND.manual)[1]}${[i.detail, i.tech].filter(Boolean).length ? `（${[i.detail, i.tech].filter(Boolean).join('；')}）` : ''}`).join('\n');
+  return [
+    '请帮我把律所工作台的「每日简报」（每天汇总昨天的工作邮件与微信记录）部署好。',
+    lines ? `工作台检测到的现状：\n${lines}` : '先调用 lawdesk_doctor 看简报依赖现状。',
+    '要求：',
+    '1. 只处理没就绪的项；每一步先说明要做什么、会改动哪里，等我确认后再执行。',
+    '2. 邮件：用开源命令行客户端 himalaya（github.com/pimalaya/himalaya）。没装就按本机系统给出安装方式；装好后引导我运行 himalaya account configure 配置工作邮箱——邮箱密码或授权码由我自己在终端里输入，不要让我发在对话里。配好后告诉我配置的是哪个邮箱。',
+    '3. 微信：到 GitHub 搜索可读取本人电脑版微信聊天记录的开源工具（如 wechat-decrypt 一类），按维护活跃度、Star 数、许可证、是否支持我当前的微信版本比较 2～3 个，推荐一个并说明理由与合规边界（仅限本人账号、仅本机处理）。我同意后再克隆和安装依赖，配置 config.json 里的 db_dir，告诉我读取的是哪个微信账号目录；需要管理员权限的步骤让我自己执行。',
+    '4. 自动化任务：如果 ZCode「自动化」里还没有标题带「简报」的任务，帮我写好任务 prompt（读哪些邮箱和微信、时间范围为前一天、输出到简报文件夹），告诉我在自动化里怎么新建。',
+    '5. 全部完成后调用 lawdesk_doctor 复查，用一张表告诉我每项是否就绪；简报文件夹或微信工具目录需要登记的，用 lawdesk_settings 的 digest_dir / wechat_tool_dir 登记。',
+  ].join('\n');
 }
 
 // ---------------------------------------------------------------- 关于
@@ -335,11 +343,11 @@ function aboutGroups(cfg) {
   const a = state.data?.about || {};
   const pathRow = (label, p) => row(label, p ? `<span class="path">${esc(p)}</span>` : '—', p ? copyBtn(p) : '');
   return `
-    ${group('版本', `${row('律所工作台', `版本 ${esc(a.version || '—')}`, '')}${row('运行环境', `${esc(a.platform || '')} · Node ${esc(a.node || '')}`, '')}`)}
+    ${group('版本', `${row('律所工作台', `版本 ${esc(a.version || '—')}`, '')}`)}
     ${updateGroup(cfg)}
-    ${group('数据位置', `${pathRow('案件库', cfg.library_root)}${pathRow('工作台数据（运行状态、会话挂接、日志）', a.home)}`,
-      '项目信息、期限、事项都存在各项目文件夹里，随案件库走；工作台数据只存本机状态，删除不影响案卷。')}
-    ${group('诊断', `${row('交给 AI 自检', '让 AI 调用工作台自检，汇总技能冲突、文档识别、简报依赖', '<button class="btn xs outline" data-act="about-ask">开始自检</button>')}`)}`;
+    ${group('数据位置', `${pathRow('案件库', cfg.library_root)}${pathRow('工作台数据', a.home)}`,
+      '项目资料都在案件库里；工作台数据删除不影响案卷。')}
+    ${group('诊断', `${row('交给 AI 自检', '让 AI 检查一遍工作台的各项设置', '<button class="btn xs outline" data-act="about-ask">开始自检</button>')}`)}`;
 }
 
 // 新版本检查（2026-11-26）：状态来自 board_data.update（服务端缓存），「检查更新」走 update_check 立即查一次
@@ -364,17 +372,17 @@ function updateGroup(cfg) {
   const ctl = `${stat(k, label)}${u.status !== 'off' ? `<button class="btn xs outline" data-act="update-check"${u.checking ? ' disabled' : ''}>${ICON.refresh}检查更新</button>` : ''}`;
   const notes = u.status === 'available' && u.notes ? `<details class="set-more"><summary>更新说明</summary><div class="set-notes">${esc(u.notes)}</div></details>` : '';
   const steps = u.status === 'available' ? `<div class="set-steps">
-      <div class="step"><i>1</i><div><b>取得新版</b><span>原来用 git 下载的，在安装目录运行 <code>git pull</code>；原来下载压缩包的，从发布页下载新版，解压覆盖原安装目录。</span></div></div>
-      <div class="step"><i>2</i><div><b>重跑安装脚本</b><span>Windows 运行 <code>install.ps1</code>，macOS / Linux 运行 <code>./install.sh</code>。案件库与工作台数据不受影响。</span></div></div>
-      <div class="step"><i>3</i><div><b>完全退出 ZCode 再打开</b><span>含托盘图标；用「ZCode 律所版」快捷方式打开，新开会话生效。</span></div></div>
+      <div class="step"><i>1</i><div><b>下载新版</b><span>点上面「打开发布页」下载新版，解压覆盖原来的安装文件夹。</span></div></div>
+      <div class="step"><i>2</i><div><b>重新运行安装程序</b><span>案件资料不受影响。</span></div></div>
+      <div class="step"><i>3</i><div><b>完全退出 ZCode 再打开</b><span>包括右下角托盘图标；再用「ZCode 律所版」快捷方式打开。</span></div></div>
     </div>` : '';
   return group('更新', `
       ${row('新版本', desc, ctl)}
-      ${u.status === 'available' ? row('更新说明与下载', esc(u.url), `<button class="btn xs primary" data-act="update-open" data-url="${esc(u.url)}">打开发布页</button>`) : ''}
+      ${u.status === 'available' ? row('下载新版', '', `<button class="btn xs primary" data-act="update-open" data-url="${esc(u.url)}">打开发布页</button>`) : ''}
       ${notes}${steps}
-      ${row('自动检查新版本', '每天最多查询两次 GitHub 上的发布版本号；只发送一次普通网页请求，不带任何案件或个人信息',
+      ${row('自动检查新版本', '每天最多查两次，不会发送任何案件或个人信息',
         `<label class="switch"><input type="checkbox" data-act="set-check-update" ${cfg.check_update !== false ? 'checked' : ''} /><span></span></label>`)}`,
-  [checked, u.repo ? `发布仓库：${esc(u.repo)}` : ''].filter(Boolean).join(' · '));
+  checked);
 }
 
 // ---------------------------------------------------------------- 事件
@@ -448,9 +456,10 @@ on({
       render();
     } catch (e) { toastErr(e); }
   },
+  'digest-ask-deploy': () => askAI(digestDeployPrompt()),
   'save-digest': async () => {
     try {
-      await call('lawdesk_settings', { digest_dir: ($('s-digest-dir')?.value || '').trim() });
+      await call('lawdesk_settings', { digest_dir: ($('s-digest-dir')?.value || '').trim(), wechat_tool_dir: ($('s-wechat-dir')?.value || '').trim() });
       toast('已保存');
       await refresh({ quiet: true, force: true });
       loadDoctor(false);

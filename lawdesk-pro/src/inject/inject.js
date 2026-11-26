@@ -4,12 +4,14 @@
 //
 // 定位：案件 = ZCode 项目（工作区），一个案件下可以有多个会话。
 // 侧栏独立区块（不动 ZCode 自己的任何节点）· 未读专属行（2026-11-10 二轮定案）：
-//   R  律所工作台        ← 标题行：●N运行 ●N待查看 在办N 计数；点＝开抽屉回看板
-//   ✦ 案件行            ← 只列「待查看」（运行完未读）——这是 ZCode 原生列表唯一表达不了的信号；
-//                          运行中原生有转圈、当前案原生有选中高亮，均不重复占行。
-//                          行首色点＝分类；点行＝直接切到该案最新未读会话（0.5.17 用户定案：
-//                          对话优先、成果直接可见，不再绕工作台抽屉）；定位不到会话才退回开抽屉沉浸页
-//   全部 N 案 · 看板 ▸  ← 收口行＝开抽屉首页；案件/会话导航一律走原生列表与抽屉
+//   R  律所工作台        ← 标题行：●N运行 ●N待查看 在办N 计数；点＝开抽屉回看板（唯一的看板入口）
+//   ✦ 案件行            ← 列「待查看」（运行完未读）与「运行中」两种，行样式一致、只换标识（2026-11-26 用户定案：
+//                          侧栏不能只当入口）：待查看＝绿点、运行中＝陶土呼吸点；同一案两种都有时一行挂两个标识。
+//                          行首色点＝分类；点行＝直接切到该案最新未读会话 / 正在运行的会话（对话优先）；
+//                          定位不到会话才退回开抽屉沉浸页。超过 8 行时末尾一行「还有 K 件 · 看板」。
+//   （「全部 N 案 · 看板」收口行 2026-11-26 删除：与标题行同一去处，重复入口。）
+// 「待查看」只在用户明确看过时清除：点会话行、经工作台进会话、选中项切到该会话、或在该会话主区里有操作。
+//   旧做法「侧栏选中的就是看过的」会把一直停在选中态的会话一跑完就清掉——人不在、抽屉开着时也算看过（2026-11-26 事故）。
 //
 // 进对话/开新对话的通道：抽屉沉浸页会话卡 → open-session/new-session 消息；案件不是当前工作区时由 helper 托管
 //   spawn `ZCode.exe --open-workspace <路径>`（右键集成同款，全程无确认；zcode:// 深链只剩兜底）。
@@ -22,7 +24,7 @@
 //   Esc 分层＝先退全屏、再收抽屉；左缘把手收回（贴右缘），右缘小把手再展开。
 (function lawdeskInject() {
   // 版本化注入：热更新时先卸掉旧实例（清节点/属性/监听），避免双实例与样式残留
-  const VERSION = '1.1.0'; // 注入层独立版本线（≤0.5.31）随正式版并轨；只做相等比较，热更新靠「与已注入值不同」
+  const VERSION = '1.1.1'; // 注入层独立版本线（≤0.5.31）随正式版并轨；只做相等比较，热更新靠「与已注入值不同」
   // 官方开草稿通道（helper → 扩展 → workbench.startDraft）：默认关。实测问题：
   // startDraft 回 ok，但草稿建在 <ZCode 数据>/.zcode/workspace/draft-… 暂存区，发首条消息后落到当时活动的工作区、
   // 不在目标项目根——意图按工作区根配对，会话挂不上事项、也不进项目。历史上挂对的会话全部走分区原生按钮。
@@ -84,6 +86,9 @@
   #lawdesk-block .lw-row:hover{background:var(--lw-hover)}
   #lawdesk-block .lw-row .lw-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
   #lawdesk-block .lw-badge{display:inline-flex;align-items:center;gap:4px;flex:none;font-size:11px;font-weight:500;line-height:1;color:var(--lw-muted)}
+  #lawdesk-block .lw-badges{display:inline-flex;align-items:center;gap:8px;flex:none}
+  #lawdesk-block .lw-badge[data-k=running]{color:var(--lw-clay)}
+  #lawdesk-block .lw-empty{min-height:24px;padding:2px 10px;font-size:11px;color:var(--lw-muted);display:flex;align-items:center}
   /* 收口行：看板入口；未读超出上限时显示「还有 K 件待查看」 */
   #lawdesk-block .lw-more{display:flex;align-items:center;gap:4px;min-height:24px;margin-top:1px;padding:2px 10px;border-radius:8px;cursor:pointer;
     font-size:11px;color:var(--lw-muted);user-select:none;transition:background-color 120ms,color 120ms}
@@ -309,7 +314,7 @@
   async function hostOpenWorkspace(p) {
     const r = await api('/api/open-workspace', { method: 'POST', body: JSON.stringify({ root: p.root }) }).catch((e) => ({ ok: false, error: e?.message || String(e) }));
     if (r?.ok) return true;
-    toast(`打开失败（${r?.error || '辅助服务不可用'}），改走 ZCode 官方深链，会询问一次`, 4000);
+    toast('正在换一种方式打开，ZCode 可能会询问一次', 4000);
     const a = document.createElement('a');
     a.href = `zcode://workspace/open?path=${encodeURIComponent(p.root)}`;
     document.body.appendChild(a);
@@ -350,7 +355,7 @@
       row = await waitFor(rowOf, 3200);
     }
     if (row) { row.click(); markSessionSeen(taskId); noteRoot(p.root); toggleDrawer(false); }
-    else toast(`已进入「${p.name}」，该会话暂时没渲染出来（虚拟列表），可在 ZCode 列表里点它`, 3600);
+    else toast(`已进入「${p.name}」，请在左侧列表里点这条会话`, 3600);
   }
 
   /** 在案件下开新会话（1.1.0 起原生按钮为主）。
@@ -364,7 +369,7 @@
     if (itemRel) {
       try {
         await api('/api/session-intent', { method: 'POST', body: JSON.stringify({ root: p.root, item_rel: itemRel }) });
-        toast(`新会话将挂到事项：${itemRel.split('/').pop().replace(/^\d{6}_/, '')}`, 3600);
+        toast(`新会话将归到事项：${itemRel.split('/').pop().replace(/^\d{6}_/, '')}`, 3600);
       } catch { trace('intent', '登记失败，会话不挂事项'); }
     }
     if (OFFICIAL_DRAFT) {
@@ -448,7 +453,7 @@
     }, 20000);
     if (!composer) {
       trace('newTask', `draft composer 未确认(${lastSig || '无状态'})，未预填目录`);
-      toast('新会话已发起，但没确认到空白输入框；请确认当前是新会话后再输入事项目录', 5200);
+      toast('新会话已打开，请确认后再输入内容', 5200);
       toggleDrawer(false);
       return false;
     }
@@ -502,7 +507,7 @@
     }
     if (typeof window.zcode?.executeDesktopCommand !== 'function') {
       trace('newTask', 'bridge unavailable');
-      toast('ZCode 命令通道不可用，请按 Ctrl+N 新建会话', 3200);
+      toast('请按 Ctrl+N 新建会话', 3200);
       return false;
     }
     try {
@@ -511,7 +516,7 @@
       return true;
     } catch (e) {
       trace('newTask', `bridge failed: ${e?.message || e}`);
-      toast('ZCode 命令通道不可用，请按 Ctrl+N 新建会话', 3200);
+      toast('请按 Ctrl+N 新建会话', 3200);
       return false;
     }
   }
@@ -547,23 +552,51 @@
       .then((r) => { trace('seen', `${sid} cleared=${r?.cleared ?? '?'}`); return poll(); })
       .catch(() => seenAt.delete(sid));
   }
+  const isUnread = (sid) => !!sid && (data?.projects || []).some((p) => (p.unread_sessions || []).includes(sid));
+  let prevSelKey = null; // null＝还没观察过（注入/重启后第一次看到的选中项不算「切过去」）
   function report(domRun, selKey) {
     const k = domRun.slice().sort().join('\n');
     if (k !== lastDomRun) {
       lastDomRun = k;
       api('/api/dom-running', { method: 'POST', body: JSON.stringify({ roots: domRun }) }).catch(() => { lastDomRun = ''; });
     }
-    // 选中样式识别只是兜底；主动打开路径在 openSession/onNativeChat 里已直接清。
-    if (selKey) {
+    // 选中项「切换到」某个未读会话才算看过（键盘切换等没经过点击的路径）。一直停在选中态的会话跑完不清：
+    // 人可能不在电脑前、或抽屉正盖着主区——2026-11-26 用户报「没点进去待查看就自己消失了」即此路径。
+    const first = prevSelKey === null;
+    const changed = selKey !== prevSelKey;
+    prevSelKey = selKey || '';
+    if (!first && changed && selKey) {
       const sid = splitKey(selKey)?.taskId ?? selKey;
-      if ((data?.projects || []).some((p) => (p.unread_sessions || []).includes(sid))) markSessionSeen(sid);
+      if (isUnread(sid)) markSessionSeen(sid);
     }
   }
+  /** 在主区（侧栏与工作台之外）有点击/按键，且抽屉没盖着＝用户正在看当前选中的会话。 */
+  const onMainActivity = (e) => {
+    const t = e.target;
+    if (!(t instanceof Element) || t.closest('aside[data-testid="sidebar"],#lawdesk-block,#lawdesk-drawer,#lawdesk-drawer-tab')) return;
+    if (document.getElementById('lawdesk-drawer')?.classList.contains('open')) return;
+    const sid = splitKey(selectedTaskKey())?.taskId;
+    if (isUnread(sid)) markSessionSeen(sid);
+  };
 
   // 会话→事项归属的配对不在注入层做（0.5.31 起）：注入层只负责在「＋新会话」时登记意图，
   // helper 按「会话创建时间不早于意图」配对。旧的「选中行即时挂接 / 更新时间兜底」会把同项目的旧会话改挂到新事项。
 
   // ---------------------------------------------------------------- 区块渲染
+
+  /** 案件里正在运行的会话：侧栏转圈的会话行优先，其次钩子记下的会话。 */
+  function runningTaskOf(p, sb) {
+    const { hit } = locate(p, sb);
+    const lis = [...(hit?.section ? hit.section.querySelectorAll('li[data-task-item-key]') : []), ...(hit?.lis || [])];
+    const li = lis.find((x) => x.querySelector('svg[class*="lucide-loader"]'));
+    return (li && splitKey(li.getAttribute('data-task-item-key'))?.taskId) || (p.running_ids || [])[0] || '';
+  }
+  /** 会话标题（悬停提示用）。 */
+  function taskTitle(p, sb, taskId) {
+    if (!taskId) return '';
+    const { z } = locate(p, sb);
+    return (z?.sessions || []).find((x) => x.task_id === taskId)?.title || '';
+  }
 
   function blockHtml(sb) {
     const selKey = selectedTaskKey();
@@ -573,32 +606,36 @@
     for (const p of projects) {
       const { state, domRunning } = matterState(p, sb);
       if (domRunning) domRun.push(p.root);
-      rows.push({ p, state });
+      const unreadN = (p.unread_sessions || []).length;
+      rows.push({ p, running: state === 'running', unreadN });
     }
     report(domRun, selKey);
     let run = 0, unread = 0, active = 0;
     for (const it of rows) {
-      if (it.state === 'running') run++;
-      if (it.state === 'unread') unread++;
+      if (it.running) run++;
+      if (it.unreadN) unread++;
       if (it.p.status === 'active') active++;
     }
     const meta = data && !data.configured
       ? '<span style="color:var(--lw-primary)">未设置案件库</span>'
       : `${run ? `<span class="lw-dot" data-kind="running"></span>${run}` : ''}${unread ? `<span class="lw-dot" data-kind="ok" style="margin-left:${run ? 4 : 0}px"></span>${unread}` : ''}<span style="margin-left:${run || unread ? 6 : 0}px">在办 ${active}</span>`;
-    // 未读专属行（2026-11-10 二轮定案）：只列「运行完未读」——运行中/当前案原生列表已有信号，不重复占行。
-    // 上限 8 行防刷屏，超出进收口行计数。
-    const live = rows.filter((it) => it.state === 'unread');
+    // 待查看在前（等人处理），运行中在后；同一案两种都有时一行两个标识。上限 8 行防刷屏。
+    const live = rows.filter((it) => it.running || it.unreadN)
+      .sort((a, b) => (b.unreadN ? 1 : 0) - (a.unreadN ? 1 : 0));
     const CAP = 8;
     let html = live.slice(0, CAP).map((it) => {
       const p = it.p;
       const rootAttr = esc(encodeURIComponent(p.root));
-      return `<div class="lw-row" data-act="open" data-root="${rootAttr}" title="${esc(p.name)}——点行直接切到该案最新未读会话"><span class="lw-cdot" data-cat="${esc(p.category || 'other')}"></span><span class="lw-name">${esc(p.name)}</span><span class="lw-badge"><span class="lw-dot" data-kind="ok"></span>待查看</span></div>`;
+      const runTask = it.running ? runningTaskOf(p, sb) : '';
+      const unTask = (p.unread_sessions || [])[0] || '';
+      const sessTitle = taskTitle(p, sb, it.unreadN ? unTask : runTask);
+      const tip = `${p.name}${sessTitle ? `｜${sessTitle}` : ''}——${it.unreadN ? '点行切到该案最新的待查看会话' : '点行切到正在运行的会话'}`;
+      const badges = `${it.unreadN ? `<span class="lw-badge" data-k="unread"><span class="lw-dot" data-kind="ok"></span>待查看${it.unreadN > 1 ? ` ${it.unreadN}` : ''}</span>` : ''}${it.running ? '<span class="lw-badge" data-k="running"><span class="lw-dot" data-kind="running"></span>运行中</span>' : ''}`;
+      return `<div class="lw-row" data-act="${it.unreadN ? 'open' : 'run'}" data-root="${rootAttr}" data-task="${esc(it.unreadN ? '' : runTask)}" title="${esc(tip)}"><span class="lw-cdot" data-cat="${esc(p.category || 'other')}"></span><span class="lw-name">${esc(p.name)}</span><span class="lw-badges">${badges}</span></div>`;
     }).join('');
-    const more = live.length > CAP
-      ? `还有 ${live.length - CAP} 件待查看 · 看板${ICON.chevron}`
-      : `全部 ${rows.length} 案 · 看板${ICON.chevron}`;
-    html += `<div class="lw-more" data-act="board" title="打开工作台看板（回到首页；Alt+L 开关抽屉）">${more}</div>`;
-    return `<div class="lw-head" data-act="drawer" title="打开工作台看板（回到首页；Alt+L 开关抽屉）"><span class="lw-mark">R</span><span class="lw-title">律所工作台</span><span class="lw-meta">${meta}</span><span class="lw-icon">${ICON.panel}</span></div>${html}`;
+    if (live.length > CAP) html += `<div class="lw-more" data-act="board" title="打开看板">还有 ${live.length - CAP} 件 · 看板${ICON.chevron}</div>`;
+    else if (!live.length && data?.configured) html += '<div class="lw-empty">暂无运行中或待查看的会话</div>';
+    return `<div class="lw-head" data-act="drawer" title="打开看板（快捷键 Alt+L）"><span class="lw-mark">R</span><span class="lw-title">律所工作台</span><span class="lw-meta">${meta}</span><span class="lw-icon">${ICON.panel}</span></div>${html}`;
   }
 
   function render() {
@@ -622,6 +659,11 @@
         else if (act === 'open') {
           const p = projectByRoot(decodeURIComponent(t.dataset.root || ''));
           if (p) openCaseLatest(p); // 待查看行＝直接切到该案最新未读会话（对话优先），定位不到才开抽屉
+        } else if (act === 'run') {
+          const p = projectByRoot(decodeURIComponent(t.dataset.root || ''));
+          if (!p) return;
+          const tid = t.dataset.task || runningTaskOf(p, readSidebar());
+          if (tid) openSession(p, tid); else openCaseHome(p); // 运行中行＝切到正在运行的会话
         }
       });
     }
@@ -838,7 +880,7 @@
     if (msg?.type === 'lawdesk:panel-ready') { panelReady(); return; } // 面板就绪：叫停未发的补发（0.5.17）
     if (msg?.type === 'lawdesk:new-session' || msg?.type === 'lawdesk:open-session') {
       const p = projectByRoot(msg.root);
-      if (!p) { toast('面板里点的那项目不在案件库里，刷新后再试', 3200); return; }
+      if (!p) { toast('找不到这个项目，刷新后再试', 3200); return; }
       if (msg.type === 'lawdesk:new-session') newSession(p, typeof msg.item_rel === 'string' ? msg.item_rel : '').catch((e) => toast(`开新会话失败：${e?.message || e}`));
       else if (msg.task_id) openSession(p, String(msg.task_id)).catch((e) => toast(`切换会话失败：${e?.message || e}`));
     }
@@ -938,6 +980,8 @@
     const iv = setInterval(() => { syncTheme(); poll(); }, POLL_MS);
     window.addEventListener('message', onMessage);
     document.addEventListener('click', onNativeChat, true);
+    document.addEventListener('pointerdown', onMainActivity, true);
+    document.addEventListener('keydown', onMainActivity, true);
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', updateDrawerGeom);
     // 官方工作区事件是空工作区/新草稿态唯一可靠的当前根信号：此时侧栏没有选中会话行，
@@ -955,6 +999,8 @@
       offOpenWorkspace?.();
       window.removeEventListener('message', onMessage);
       document.removeEventListener('click', onNativeChat, true);
+      document.removeEventListener('pointerdown', onMainActivity, true);
+      document.removeEventListener('keydown', onMainActivity, true);
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('resize', updateDrawerGeom);
       for (const id of ['lawdesk-style', 'lawdesk-block', 'lawdesk-drawer', 'lawdesk-drawer-tab', 'lawdesk-toast']) document.getElementById(id)?.remove();

@@ -197,6 +197,8 @@ export function getConfig() {
     allow_cloud_ocr: cfg.allow_cloud_ocr === true,
     // 每日简报产物目录：null/''=未启用（不内置任何默认路径）、字符串=指定目录
     digest_dir: cfg.digest_dir === undefined ? null : cfg.digest_dir,
+    // 微信记录读取工具目录（简报依赖自检用）：''＝自动查找
+    wechat_tool_dir: typeof cfg.wechat_tool_dir === 'string' ? cfg.wechat_tool_dir : '',
     // 新版本检查（到 GitHub 查发布仓库版本号）：默认开，设置「关于」可关
     check_update: cfg.check_update !== false,
     suggested_root: defaultLibraryRoot(),
@@ -309,6 +311,11 @@ export function setConfig(patch) {
       const p = String(patch.digest_dir || '').trim();
       if (p && !path.isAbsolute(p)) throw new UserError(`简报产物目录必须是绝对路径：${p}`);
       cur.digest_dir = p;
+    }
+    if (patch.wechat_tool_dir !== undefined) {
+      const p = String(patch.wechat_tool_dir || '').trim();
+      if (p && !path.isAbsolute(p)) throw new UserError(`微信工具目录必须是绝对路径：${p}`);
+      cur.wechat_tool_dir = p;
     }
     if (patch.category_dirs !== undefined && patch.category_dirs && typeof patch.category_dirs === 'object') {
       // 四类项目存放文件夹：值为空 = 用默认 <库根>/<分类>；填了必须是绝对路径
@@ -427,6 +434,14 @@ function normHistoryEntry(h) {
   e.source = h.source === 'manual' ? 'manual' : 'auto';
   return e;
 }
+/** 存量诉讼案只登了「当前阶段」（二审/再审/执行/检察监督）却从没记过既往阶段：按诉讼常规推断「诉讼·一审」，
+ *  地位能从「原审原告/原审被告/原审第三人」反推的带上。只用于展示（implied=true），用户在程序弹窗保存时才落盘。 */
+const LIT_LATER_STAGES = new Set(['二审', '再审', '执行', '检察监督']);
+const FIRST_ROLE_OF = { 原审原告: '原告', 原审被告: '被告', 原审第三人: '第三人', 原告: '原告', 被告: '被告', 第三人: '第三人' };
+function impliedHistory(category, kind, stage, role) {
+  if (category !== 'litigation' || (kind && kind !== '诉讼') || !LIT_LATER_STAGES.has(stage)) return [];
+  return [{ kind: '诉讼', stage: '一审', role: FIRST_ROLE_OF[role] || '', case_number: '', court: '', source: 'implied' }];
+}
 export const historyLabel = (h) => `${[h.kind, h.stage].filter(Boolean).join('·')}${h.role ? `（${h.role}）` : ''}`;
 
 // 保全提示对象：一审原告 / 仲裁申请人（当前或历经阶段任一）。保全是请求方的事，被告方不提示。
@@ -466,7 +481,13 @@ export function projectView(root, matter, libRoot) {
   // _case_state.json 每案只读一次（next_deadline 与 deadlines 共用）：看板 6 秒、侧栏 3 秒各轮询一遍全库，
   // 案件库常在同步盘上，原先每案每轮读两遍、解析两遍
   const caseState = readJson(caseStatePath(root), null);
-  const history = (Array.isArray(proc.history) ? proc.history : []).map(normHistoryEntry).filter(Boolean);
+  const stored = (Array.isArray(proc.history) ? proc.history : []).map(normHistoryEntry).filter(Boolean);
+  const curStage = proc.stage && proc.stage !== 'unknown' ? proc.stage : '';
+  const implied = stored.length ? [] : impliedHistory(category, proc.kind || '', curStage, eng.role || '');
+  const history = stored.length ? stored : implied;
+  // 当前程序：只登过阶段（编辑表单的「当前程序阶段」）没登过程序类型的诉讼案，阶段属诉讼阶段时按「诉讼」显示
+  const litStages = ['一审', '二审', '执行', '再审', '检察监督'];
+  const kindView = proc.kind || (category === 'litigation' && litStages.includes(curStage) ? '诉讼' : '');
   return {
     id: m.id || '',
     name: m.title || m.name || path.basename(root),
@@ -481,10 +502,11 @@ export function projectView(root, matter, libRoot) {
     opponents: Array.isArray(eng.opponents) ? eng.opponents.map((o) => (typeof o === 'string' ? o : o?.name)).filter(Boolean) : [],
     cause: proc.cause || m.subject || '',
     stage: proc.stage || '',
-    procedure_kind: proc.kind || '',
+    procedure_kind: kindView,
     procedure_stage: proc.stage && proc.stage !== 'unknown' ? proc.stage : '',
     procedure_history: history.map(historyLabel),
     procedure_history_detail: history,
+    procedure_history_implied: implied.length > 0,
     preservation: preservationView(category, status, eng.role && eng.role !== 'unknown' ? eng.role : '', history, matter.preservation, caseState, root, matter),
     court: proc.court_or_forum || '',
     case_number: proc.case_number || '',
@@ -555,6 +577,7 @@ export function allProjects() {
         unread_sessions: u ? u.map((x) => x.session_id) : [],
         running: !!r,
         running_sessions: r ? r.length : 0,
+        running_ids: r ? r.map((x) => x.session_id) : [],
         running_since: r ? r.map((x) => x.at).sort()[0] : '',
         last_active_at: activity[pathKey(p.root)] || '',
       };
@@ -1155,9 +1178,12 @@ export function updateProject(ref, patch) {
       // 程序＝类型+阶段（诉讼/仲裁/劳动仲裁 × 各自阶段，v0.4.18）：组合变化即把旧组合进 history
       // 永久保留（不可删）——阶段推进（一审→二审）与类型切换（劳动仲裁→诉讼）同样留痕。
       matter.procedure = matter.procedure || {};
-      const oldKind = matter.procedure.kind || '';
       const normStage = (x) => (x && x !== 'unknown' ? x : ''); // 旧数据的 'unknown' 哨兵一律视为未定
       const oldStage = normStage(matter.procedure.stage);
+      // 只登过诉讼阶段、没登过程序类型的存量案：旧程序按「诉讼」算（与看板显示一致），
+      // 否则在程序弹窗点保存（类型默认诉讼）会把「二审」当成旧组合再入一次史
+      const oldKind = matter.procedure.kind
+        || (normCategory(matter.matter?.type) === 'litigation' && ['一审', '二审', '执行', '再审', '检察监督'].includes(oldStage) ? '诉讼' : '');
       const kind = patch.procedure_kind !== undefined ? safeName(patch.procedure_kind, 12) : oldKind;
       const stage = normStage(patch.stage !== undefined ? safeName(patch.stage, 12) : oldStage);
       if (patch.procedure_kind !== undefined && !kind) throw new UserError('当前程序不能为空');
@@ -1180,6 +1206,9 @@ export function updateProject(ref, patch) {
         matter.procedure.stage = stage;
         if (kind !== oldKind) changed.push('procedure_kind');
         if (stage !== oldStage) changed.push('stage');
+      } else if (kind && !matter.procedure.kind) {
+        matter.procedure.kind = kind; // 补登推断出的程序类型，不入史
+        changed.push('procedure_kind');
       }
     }
     if (patch.preservation !== undefined) {
@@ -1296,6 +1325,8 @@ export function markRunning(sessionId, cwd, preview = '') {
     sessions[sid] = { cwd, project_root: projectRoot, at: new Date().toISOString(), preview: String(preview).slice(0, 80) };
     writeJsonAtomic(RUNNING_FILE(), { sessions });
   });
+  // 用户在这个会话里又发了一条消息＝已经看过上一轮结果：清掉它的「运行完未读」，免得侧栏同一会话既「运行中」又「待查看」
+  if (projectRoot) { try { clearUnread({ sessionIds: [sid] }); } catch { /* 未读表占用：不影响运行标记 */ } }
   if (!projectRoot) return null;
   const actFile = path.join(HOME, 'activity.json');
   withFileLock(actFile, () => {

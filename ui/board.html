@@ -126,6 +126,31 @@
   input:focus, select:focus, textarea:focus { box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--ring) 55%, transparent), 0 0 0 3px color-mix(in oklch, var(--ring) 14%, transparent); }
   input:disabled { opacity: .6; }
   @media (min-width: 860px) { input, select { height: 36px; } }
+  /* 主题化下拉浮层（ui/board/select.js 接管 <select> 的弹出列表）：卡片底、发丝边、陶土浅底高亮、当前项打勾、分组小标题 */
+  select { cursor: pointer; }
+  select:hover:not(:disabled) { box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 28%, transparent); }
+  select.dd-open { box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--ring) 55%, transparent), 0 0 0 3px color-mix(in oklch, var(--ring) 14%, transparent); }
+  .dd-pop { position: fixed; z-index: 2147483000; display: flex; flex-direction: column; padding: 4px; border-radius: 12px; overflow: hidden;
+    background: var(--popover, var(--card)); color: var(--foreground); box-shadow: 0 0 0 1px var(--input), 0 12px 32px -6px rgb(0 0 0 / .18), 0 3px 8px rgb(0 0 0 / .06);
+    opacity: 0; transform: translateY(-4px) scale(.985); transform-origin: top center; transition: opacity 140ms var(--ease-swift), transform 180ms var(--ease-swift); }
+  .dd-pop.up { transform-origin: bottom center; transform: translateY(4px) scale(.985); }
+  .dd-pop.show { opacity: 1; transform: none; }
+  .dd-pop.hide { opacity: 0; transition-duration: 100ms; }
+  :root[data-motion="reduce"] .dd-pop { transition: none; transform: none; }
+  .dd-search { flex: none; padding: 2px 2px 6px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+  .dd-search input { height: 30px; border-radius: 8px; font-size: var(--fs-sm); }
+  .dd-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .dd-group { padding: 8px 10px 3px; color: var(--muted-foreground); font-size: 11px; font-weight: 600; letter-spacing: .02em; }
+  .dd-group:first-child { padding-top: 4px; }
+  .dd-opt { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 10px; border-radius: 8px; font-size: var(--fs-sm); cursor: pointer; user-select: none;
+    transition: background-color 90ms; }
+  .dd-opt .dd-l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dd-opt.act { background: var(--accent, color-mix(in oklch, var(--foreground) 6%, transparent)); }
+  .dd-opt.on { color: var(--clay); font-weight: 600; }
+  .dd-opt.on.act { background: color-mix(in oklch, var(--clay) 12%, transparent); }
+  .dd-opt .dd-ck { display: grid; place-items: center; color: var(--clay); }
+  .dd-opt.dis { opacity: .45; cursor: default; }
+  .dd-empty { padding: 10px; color: var(--muted-foreground); font-size: var(--fs-sm); text-align: center; }
 
   /* 头部：面包屑 + 主按钮 + 图标按钮。Atlas：随白板滚动（不吸顶），透明融板 */
   header { position: static; display: flex; align-items: center; gap: 6px; height: 52px; margin-bottom: 8px; padding-top: 14px; }
@@ -236,6 +261,10 @@
   .form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
   .form .full { grid-column: 1 / -1; }
   .form label { display: block; font-size: var(--fs-sm); color: var(--muted-foreground); margin-bottom: 4px; }
+  .form label .muted { margin-left: 6px; font-size: var(--fs-xs); opacity: .75; }
+  .ro-field { display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 6px 10px; border-radius: var(--radius-sm, 8px); background: var(--muted); color: var(--foreground); font-size: var(--fs-sm); }
+  .ro-field .muted { margin-left: auto; font-size: var(--fs-xs); }
+  .ro-field.path { font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--fs-xs); word-break: break-all; color: var(--muted-foreground); }
   .req { color: var(--destructive); margin-left: 2px; }
   .formbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
   .sub .formbar { margin-top: 8px; }
@@ -1325,6 +1354,7 @@
   .set-group { display: flex; flex-direction: column; gap: 8px; }
   .sg-title { display: flex; align-items: center; gap: 8px; padding: 0 4px; color: var(--muted-foreground); font-size: var(--fs-xs); font-weight: 600; letter-spacing: .02em; }
   .sg-title .sg-act { margin-left: auto; }
+  .sg-title .sg-acts { margin-left: auto; display: inline-flex; gap: 6px; }
   .sg-n { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--secondary); font-weight: 500; }
   .sg-card { border-radius: var(--r-card, 18px); background: var(--card); box-shadow: var(--card-shadow); padding: 4px 18px; transition: box-shadow var(--cds-dur-base) var(--ease-swift); }
   .sg-card:hover { box-shadow: var(--card-shadow-hi, var(--card-shadow)); }
@@ -1342,7 +1372,7 @@
   .set-input { height: 34px; min-width: 0; width: 220px; padding: 0 12px; border-radius: 10px; border: 0; background: var(--secondary); color: var(--foreground); font: inherit; font-size: var(--fs-sm);
     box-shadow: inset 0 0 0 1px var(--border); transition: box-shadow var(--cds-dur-base) var(--ease-swift), background-color var(--cds-dur-base); }
   .set-input.wide { width: 100%; }
-  @media (max-width: 600px) { .set-row { flex-wrap: wrap; gap: 10px; } .set-row .sr-ctl { flex-basis: 100%; } .set-row .sr-ctl .set-input { width: 100%; } .rule-row { grid-template-columns: minmax(0, 1fr) 70px; } .rule-from { grid-column: 1 / -1; } }
+  @media (max-width: 600px) { .set-row { flex-wrap: wrap; gap: 10px; } .set-row .sr-ctl { flex-basis: 100%; } .set-row .sr-ctl .set-input { width: 100%; } }
   .set-input:focus { outline: none; background: var(--card); box-shadow: var(--shadow-composer-focus); }
   .set-input:disabled { opacity: .6; }
   .set-more { border-top: 1px solid var(--border); }
@@ -1397,11 +1427,16 @@
   /* 期限规则表 */
   .rule-list { padding: 6px 0 10px; }
   .rule-cat { padding: 12px 0 4px; color: var(--muted-foreground); font-size: var(--fs-xs); font-weight: 600; }
-  .rule-row { display: grid; grid-template-columns: minmax(0, 1.2fr) 70px minmax(0, 1.3fr); gap: 4px 12px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--border); font-size: var(--fs-sm); }
+  /* 规则行：左＝名称＋起算点，右＝期限（长期限按「；」分行，不再挤在定宽窄列里竖排） */
+  .rule-row { display: grid; grid-template-columns: minmax(9em, 1fr) minmax(0, 2fr); gap: 2px 16px; align-items: start; padding: 8px 0; border-top: 1px solid var(--border); font-size: var(--fs-sm); }
+  .rule-row b { grid-column: 1; grid-row: 1; }
+  .rule-p { grid-column: 2; grid-row: 1 / span 2; display: flex; flex-direction: column; gap: 2px; }
+  .rule-from { grid-column: 1; grid-row: 2; }
   .rule-row b { font-weight: 500; }
   .rule-p { color: var(--clay); font-variant-numeric: tabular-nums; }
   .rule-from { color: var(--muted-foreground); font-size: var(--fs-xs); }
   .rule-basis { grid-column: 1 / -1; color: var(--muted-foreground); font-size: 11px; }
+  @media (max-width: 600px) { .rule-row { grid-template-columns: 1fr; } .rule-row b, .rule-p, .rule-from { grid-column: 1; grid-row: auto; } }
   /* 事项类型 */
   .itype-row { padding: 8px 0; }
   .itype-row + .itype-row { border-top: 1px solid var(--border); }
@@ -1511,7 +1546,7 @@
       <header>
         <div class="crumb" id="crumb"></div>
         <button class="search-pill" data-act="open-search" title="搜索项目（Ctrl/⌘+K）"><svg class="ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>搜索项目、客户、案号…</span><kbd>Ctrl K</kbd></button>
-        <button class="btn primary" id="btn-new" title="新建项目（专注弹窗）">＋ 新建项目</button>
+        <button class="btn primary" id="btn-new" title="新建项目">＋ 新建项目</button>
         <button class="icon-btn" id="btn-theme" title="外观"></button>
         <button class="icon-btn" id="btn-refresh" title="刷新"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg></button>
         <button class="icon-btn" id="btn-close" title="收起工作台面板"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>

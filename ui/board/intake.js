@@ -30,15 +30,14 @@ function openPreview(absPath) {
   // 不再建空 token 的 iframe/img 留一个空白弹窗（2026-11-10 审计 R5）
   const canPreview = IN_DRAWER && !!helperToken();
   const url = `/api/preview?t=${encodeURIComponent(helperToken())}&p=${encodeURIComponent(p)}`;
-  const body = !canPreview ? `<div class="note" style="padding:22px 4px;text-align:center">预览要在左侧工作台抽屉里打开才有（当前环境拿不到本机辅助服务）；点下方「打开所在文件夹」用本机程序看</div>`
+  const body = !canPreview ? `<div class="note" style="padding:22px 4px;text-align:center">这里无法预览，请点下方「打开所在文件夹」查看</div>`
     : PV_FRAME.has(ext) ? `<iframe class="pv-frame" src="${esc(url)}" title="${esc(name)}"></iframe>`
     : PV_IMG.has(ext) ? `<img class="pv-img" src="${esc(url)}" alt="${esc(name)}" />`
-    : `<div class="note" style="padding:22px 4px;text-align:center">这类文件（${esc(ext || '无扩展名')}）面板里看不了——点下方「打开所在文件夹」用本机程序打开</div>`;
+    : `<div class="note" style="padding:22px 4px;text-align:center">这类文件无法在这里预览，请点下方「打开所在文件夹」查看</div>`;
   openModal(`
     <div class="modal-head"><b title="${esc(p)}">${esc(name)}</b><button class="icon-btn" data-act="modal-close" title="关闭">✕</button></div>
     <div class="modal-body">${body}</div>
     <div class="modal-foot">
-      <span class="note">只读预览，不改动文件</span>
       <button class="btn outline" data-act="pv-reveal" data-p="${esc(p)}">打开所在文件夹</button>
       <button class="btn ghost" data-act="copy-text" data-text="${esc(p)}">复制路径</button>
       <button class="btn ghost" data-act="modal-close">关闭</button>
@@ -172,7 +171,7 @@ function cdListHtml() {
   const cur = groups.filter((g) => g.pid === c.org);
   if (!cur.length) {
     // 第二步搜索没命中当前项目：跨项目回退（kw 过滤后的 groups 已不含当前项目，全是别的命中项目）
-    if (kw) return orgListHtml(groups, c, `当前${c.category === 'counsel' ? '单位' : '项目'}内没有匹配「${esc(c.q)}」——以下是分类里命中的项目，点选进入；清空搜索回到当前${c.category === 'counsel' ? '单位' : '项目'}。`);
+    if (kw) return orgListHtml(groups, c, `当前${c.category === 'counsel' ? '单位' : '项目'}里没有匹配的结果，下面是其他匹配的项目。`);
     return `<div class="note" style="padding:16px 4px;text-align:center">没有匹配的去向——可返回重新选${c.category === 'counsel' ? '单位' : '项目'}。</div>`;
   }
   const back = `<button class="dest-row back" type="button" data-act="cd-back-org" title="重新选${c.category === 'counsel' ? '单位' : '项目'}">‹ 重新选${c.category === 'counsel' ? '单位' : '项目'}${kw ? '（清除搜索）' : ''}</button>`;
@@ -192,7 +191,7 @@ function cdListHtml() {
     // 「专项 3 个项目只显示 1 个」的另一面：零事项项目以前根本进不了第二步。
     if (g.itemMode) {
       const emptyNote = !g.rows.length ? `
-        <div class="note" style="padding:14px 12px 16px;text-align:center">该项目还没有事项。切下方「新建事项」建一个，文件会归进它的 <code>01_客户文件</code>。
+        <div class="note" style="padding:14px 12px 16px;text-align:center">该项目还没有事项。
           <div style="margin-top:8px"><button class="btn outline xs" data-act="cd-goto-new" data-p="${esc(g.pid)}">去新建事项</button></div>
         </div>` : '';
       const sections = itemSections(g, c);
@@ -224,13 +223,12 @@ function cdNewHtml() {
   const isCounsel = c.category === 'counsel'; // 仅措辞分叉：单位↔项目、示例事项名；机制两种卷相同
   return `
     <div class="form" style="grid-template-columns:1fr">
-      <div><label>${isCounsel ? '顾问单位（事项挂在该单位常法卷下）' : '项目（事项挂在该项目专项卷下）'}<span class="req">*</span></label>
+      <div><label>${isCounsel ? '顾问单位' : '项目'}<span class="req">*</span></label>
         <select id="cd-nm-proj">${projects.map((p) => `<option value="${esc(p.id)}" ${c.nm.project === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
-      <div><label>事项名<span class="req">*</span>（自动加当日日期前缀）</label>
+      <div><label>事项名<span class="req">*</span></label>
         <input id="cd-nm-name" value="${esc(c.nm.name)}" placeholder="${isCounsel ? '如：租赁合同审查' : '如：标的公司法律尽调'}" /></div>
       <div><label>事项类别</label><select id="cd-nm-cat">${itemCatsOf(c.category).map((x) => `<option ${c.nm.cat === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
-    </div>
-    <div class="note" style="margin-top:8px">文件归进新事项的 <code>01_客户文件</code>（只读层）；律师工作产出放 <code>02_律师工作</code>。</div>`;
+    </div>`;
 }
 
 /** 弹窗能否确认：新建事项要选了单位且填了事项名；既有去向要点选了一行。 */
@@ -261,7 +259,7 @@ function renderCollectModal(first = false, keepScroll = false) {
     </div>
     <div class="modal-foot">
       <label class="chk" style="margin-left:0"><input type="checkbox" data-act="cd-prefix" ${prefix ? 'checked' : ''}/>加日期</label>
-      <span class="note">${c.sel ? `→ ${esc(c.sel.pname)} / ${esc(c.sel.label)}` : itemMode ? '文件归进所选事项的 01_客户文件' : '选定一个去向目录，这批统一归过去'}</span>
+      <span class="note">${c.sel ? `→ ${esc(c.sel.pname)} / ${esc(c.sel.label)}` : '请选择去向'}</span>
       <button class="btn primary" data-act="cd-run" ${ok ? '' : 'disabled'}>${c.seg === 'new' ? '建事项并归集' : `归集 ${n} 件`}</button>
       <button class="btn ghost" data-act="modal-close">取消</button>
     </div>`;
@@ -301,7 +299,7 @@ async function openCollectDialog() {
   it = state.intake;
   if (it?.kind !== 'ok') return;
   // 静默重扫失败（同步盘占用等）会原样保留旧快照：不提示的话用户会以为新建的项目/事项真不存在（0.4.50）
-  if (it.at === scannedAt) toast('去向列表刷新失败，显示的还是上次扫描结果；新建的项目/事项可能没出现，可关掉弹窗重开', 5200);
+  if (it.at === scannedAt) toast('去向列表没刷新成功，新建的项目可能没显示，可关闭后重新打开', 5200);
   rels = rels.filter((rel) => it.sel[rel]); // 重扫后仍存在的所选条目
   if (!rels.length) return toast('所选文件已不在中转站，请重新勾选');
   const category = state.intakeCat;
@@ -409,7 +407,7 @@ async function collectRun(btn) {
   const items = c.rels.map((rel) => ({ rel, dest, date_prefix: prefix, project }));
   const r = await runCollect(btn, items, (x) => (x.errors?.length
     ? `已移动 ${x.moved} 项；${x.errors.length} 项留在中转站：${x.errors[0].error}`
-    : `已移动 ${x.moved} 项（批次 ${x.batch}，可撤销）`));
+    : `已移动 ${x.moved} 项（可撤销）`));
   if (!r) return;
   state.collect = null;
   closeModal();
@@ -449,15 +447,15 @@ async function collectSuggested(btn) {
   const tail = rest > 0 ? `；另 ${rest} 项没有建议，仍勾着，点「归集到…」选去向` : '';
   const r = await runCollect(btn, items, (x) => (x.errors?.length
     ? `移动 ${x.moved} 项，${x.errors.length} 项失败：${x.errors[0].error}`
-    : `已按建议归集 ${x.moved} 项（批次 ${x.batch}，可撤销）${tail}`), 5200);
+    : `已按建议归集 ${x.moved} 项（可撤销）${tail}`), 5200);
   if (r) await afterCollect(r);
 }
 
 /** 操作条：有建议时「按建议归集」是主按钮（傻瓜式一键），「归集到…」退为次按钮。picked＝已算好的勾选 rel 列表。 */
 function collectButtons(it, picked) {
   const nSug = suggestedPicks(it, picked).length;
-  return (nSug ? `<button class="btn primary xs" data-act="ic-auto" title="每个文件进各自的建议目录（悬停文件可看建议），一批可整批撤销">按建议归集 ${nSug} 件</button>` : '') +
-    `<button class="btn ${nSug ? 'outline' : 'primary'} xs" data-act="ic-collect" ${picked.length ? '' : 'disabled'} title="弹窗里选一个去向，已选的统一归过去（常法卷＝某单位的某事项，可就地新建）">归集到…</button>`;
+  return (nSug ? `<button class="btn primary xs" data-act="ic-auto" title="按建议把文件各自归位，可撤销">按建议归集 ${nSug} 件</button>` : '') +
+    `<button class="btn ${nSug ? 'outline' : 'primary'} xs" data-act="ic-collect" ${picked.length ? '' : 'disabled'} title="选一个去向，把勾选的文件统一归过去">归集到…</button>`;
 }
 
 /** 拍平树；collapsed 里的目录跳过子树（渲染用，收集时永远传全量）。collapsed 是 Set，别传错位（传错不报错、只是导线全没）。 */
@@ -518,7 +516,7 @@ function dropSelRels(sel, rels) {
  *  archived 与 archived_err 都缺＝旧版 MCP（不会自动归档）：不提原包去向，避免误导。 */
 function extractNote(a) {
   if (!a.ok) return a.error;
-  const where = a.archived ? '原压缩包已移入 _回收站' : (a.archived_err ? '原压缩包暂留原位，下次扫描自动移入' : '');
+  const where = a.archived ? '原压缩包已移入回收站' : (a.archived_err ? '原压缩包暂留原位，下次扫描自动移入' : '');
   return a.reused ? `已解压过，沿用 ${a.to}${where ? `；${where}` : ''}` : `已解压到 ${a.to}（${a.files} 个文件）${where ? `；${where}` : ''}`;
 }
 
@@ -581,8 +579,8 @@ export function pokeIntake(cat) {
 
 export function renderIntakeTab() {
   const it = state.intake;
-  let body = '<div class="note" style="margin:8px 2px">新收材料放进该类公共中转站目录，这里勾选后点「归集到…」：弹窗里常法卷先选顾问单位再选事项、专项卷先选项目再选事项（都可就地新建）；其他分类按项目分组选目录；勾文件夹 = 整夹移动。压缩包自动解压后原包移入 _回收站；不要的条目勾选后「删除所选」，或点行末 ×。</div>';
-  if (it?.kind === 'busy') body = `<section class="card blank"><div class="blank-text">${DOTS} 正在扫描中转站（自动解压、比对重复）…</div></section>`;
+  let body = '';
+  if (it?.kind === 'busy') body = `<section class="card blank"><div class="blank-text">${DOTS} 正在读取中转站…</div></section>`;
   else if (it?.kind === 'error') body = `<section class="card blank"><div class="blank-title">扫描失败</div><div class="err-text">${esc(it.text)}</div><div class="formbar"><button class="btn outline" data-act="ic-refresh">重试</button></div></section>`;
   else if (it?.kind === 'ok') {
     const r = it.data;
@@ -594,7 +592,7 @@ export function renderIntakeTab() {
       const on = s.checked && !dim;
       const sugTitle = n.kind === 'file' && (n.project || n.suggest)
         ? `；建议：${esc(n.project ? `${n.project.name} → ${n.suggest}` : n.suggest)}` : '';
-      return `<div class="frow2 ${n.kind}${on ? ' on' : ''}${dim ? ' dim' : ''}" data-act="ic-row" data-rel="${esc(n.rel)}" title="${esc(n.rel)}${sugTitle}${n.kind === 'file' ? '；点文件名预览、点行空白处勾选' : ''}">
+      return `<div class="frow2 ${n.kind}${on ? ' on' : ''}${dim ? ' dim' : ''}" data-act="ic-row" data-rel="${esc(n.rel)}" title="${esc(n.rel)}${sugTitle}">
       <input type="checkbox" data-act="ic-check" data-rel="${esc(n.rel)}" ${on ? 'checked' : ''} ${dim ? 'disabled' : ''} title="${n.kind === 'dir' ? '整个文件夹移动（保留内部层级）' : '归集此文件'}" />
       ${treeIndent(n.depth, n, it.collapsed, 'ic-chev')}
       <button type="button" class="fname${n.kind === 'file' ? ' pv' : ''}" ${n.kind === 'file' ? `data-act="pv" data-p="${esc(joinPath(r.staging_dir, n.rel))}" title="预览 ${esc(n.name)}"` : ''}>${n.kind === 'dir' ? '📁 ' : ''}${esc(n.name)}${n.kind === 'dir' ? `<span class="muted">（${n.count}）</span>` : ''}</button>
@@ -603,7 +601,7 @@ export function renderIntakeTab() {
       ${n.kind === 'file' && (n.project || n.suggest) ? `<span class="badge sug" title="建议：${esc(n.project ? `${n.project.name} → ${n.suggest || '（项目内目录待选）'}` : n.suggest)}">→ ${esc(n.suggest ? sugLabel(n.suggest) : n.project.name)}</span>` : ''}
       ${dim ? '<span class="muted" style="flex:none">随文件夹</span>' : ''}
       <span class="fsize">${n.kind === 'file' ? fmtSize(n.size) : ''}</span>
-      <button class="icon-btn xs" data-act="ic-trash" data-rel="${esc(n.rel)}" title="移入中转站回收站">×</button>
+      <button class="icon-btn xs" data-act="ic-trash" data-rel="${esc(n.rel)}" title="删除（可找回）">×</button>
     </div>`;
     }).join('');
     const tops = r.tree || [];
@@ -622,30 +620,30 @@ export function renderIntakeTab() {
       const links = items.slice(0, 3).map((i, idx) => `<button type="button" style="${goLink}" data-act="ib-go" data-batch="${esc(b.id)}" data-i="${idx}" title="打开这一件的目标项目/事项">${esc(i.new_name || i.orig_name || i.rel)}</button>`).join('<span class="muted">、</span>');
       const shown = links + (items.length > 3 ? `<span class="muted"> 等 ${items.length} 项</span>` : '');
       return `<div class="batch" title="${esc(names.join('\n'))}"><span class="muted">${esc(String(b.at || '').slice(5, 16).replace('T', ' '))}</span>
-        <span class="b-files">${shown || '（空批次）'}</span>
-        ${batchDir(b) ? `<button class="btn xs ghost" data-act="ic-open" data-batch="${esc(b.id)}" title="在资源管理器中打开这一批的去向文件夹">打开</button>` : ''}
+        <span class="b-files">${shown || '（空）'}</span>
+        ${batchDir(b) ? `<button class="btn xs ghost" data-act="ic-open" data-batch="${esc(b.id)}" title="打开去向文件夹">打开</button>` : ''}
         <button class="btn xs outline" data-act="ic-undo" data-batch="${esc(b.id)}" title="把这一批文件移回中转站、恢复原名">撤销</button></div>`;
     }).join('');
     // 两种主体：有待归集文件＝勾选树 + 吸底操作条；空＝居中的空状态（说明往哪放 + 路径 + 下一步按钮）
     const main = r.tree.length ? `
     <section class="card">
-      <div class="card-title">待归集<span class="muted">勾选后归集；点文件名可先预览</span>
+      <div class="card-title">待归集
         <button class="btn xs ghost" data-act="ic-refresh" title="重新扫描中转站">刷新</button></div>
       ${ext}
       <div class="ft-head">
-        <label class="chk"><input type="checkbox" id="ic-all" data-act="ic-all" ${topOn === tops.length ? 'checked' : ''} title="全选顶层条目（勾文件夹 = 整夹移动，保留内部层级）"/>全选</label>
+        <label class="chk"><input type="checkbox" id="ic-all" data-act="ic-all" ${topOn === tops.length ? 'checked' : ''}/>全选</label>
         <span>已选 <b>${picked.length}</b> 项 · 共 ${r.counts.files} 文件${r.counts.dups ? ` · 重复 ${r.counts.dups}` : ''}</span>
       </div>
       <div class="ftree">${rows}</div>
       <div class="collect-bar">
         ${collectButtons(it, picked)}
-        ${picked.length ? `<button class="btn xs ghost" data-act="ic-trash-sel" style="color:var(--destructive)" title="把勾选条目移入中转站 _回收站（可手动找回）">删除所选 ${picked.length} 项</button>` : ''}
+        ${picked.length ? `<button class="btn xs ghost" data-act="ic-trash-sel" style="color:var(--destructive)" title="删除后可在回收站找回">删除所选 ${picked.length} 项</button>` : ''}
         <label class="chk"><input type="checkbox" data-act="ic-prefix" ${it.prefix ? 'checked' : ''}/>文件名加日期前缀</label>
         <span class="spacer"></span>
         <button class="btn xs ghost" data-act="copy-text" data-text="${esc(r.staging_dir)}" title="${esc(r.staging_dir)}">复制中转站路径</button>
-        <button class="btn xs ghost" data-act="pv-reveal" data-p="${esc(r.staging_dir)}" title="在资源管理器中打开中转站">打开中转站</button>
+        <button class="btn xs ghost" data-act="pv-reveal" data-p="${esc(r.staging_dir)}">打开中转站</button>
       </div>
-      <div class="note" style="margin-top:10px">归集是<b>移动</b>文件，每批都可撤销。带「→」标记的已有建议去向，可「按建议归集」一键归位；其余用「归集到…」选去向。</div>
+      <div class="note" style="margin-top:10px">归集会移动文件，每批都可撤销。</div>
     </section>` : `
     <section class="card blank">
       ${ext}
@@ -655,14 +653,14 @@ export function renderIntakeTab() {
       <span class="path">${esc(r.staging_dir)}</span>
       <div class="formbar">
         <button class="btn outline" data-act="copy-text" data-text="${esc(r.staging_dir)}">复制文件夹路径</button>
-        <button class="btn outline" data-act="pv-reveal" data-p="${esc(r.staging_dir)}" title="在资源管理器中打开中转站">打开中转站</button>
+        <button class="btn outline" data-act="pv-reveal" data-p="${esc(r.staging_dir)}">打开中转站</button>
         <button class="btn ghost" data-act="ic-refresh">刷新</button>
       </div>
     </section>`;
     body = `
     <div class="sub staging">
       ${main}
-      ${batches ? `<section class="card batches"><div class="card-title">最近归集<span class="muted">点文件名直达去向；撤销＝整批移回中转站</span></div>${batches}</section>` : ''}
+      ${batches ? `<section class="card batches"><div class="card-title">最近归集</div>${batches}</section>` : ''}
     </div>`;
   }
   // 勾选/折叠只改状态不整页跳转：重绘前记住文件树滚动位置，绘后还原（0.4.36 修复「勾一个文件就跳回列表首行」）
@@ -735,7 +733,7 @@ on({
   'ic-open': (el) => {
     const b = (state.intake?.data?.batches || []).find((x) => x.id === el.dataset.batch);
     const dir = b && batchDir(b);
-    if (!dir) return toast('这一批没记录去向路径（旧批次）——到项目页点「打开文件夹」');
+    if (!dir) return toast('找不到这一批的去向，请到项目页点「打开文件夹」');
     return reveal(dir, { what: '去向文件夹', okMsg: '已打开去向文件夹' });
   },
   // 批次里点文件名 → 直达目标项目/事项页（0.4.50 用户提出：归集完能快捷打开，撤销区不只是后悔药）
@@ -744,7 +742,7 @@ on({
     const item = b?.items?.[Number(el.dataset.i)];
     if (!item) return;
     const t = collectedTarget(item);
-    if (!t) return toast('找不到目标项目（可能已删除）——用「打开」看去向文件夹');
+    if (!t) return toast('找不到目标项目，可能已删除');
     if (t.rel) go('item', { pid: t.p.id, rel: t.rel });
     else go('proj', { pid: t.p.id });
   },
@@ -777,7 +775,7 @@ on({
     try {
       const r = await call('intake_trash', { category: state.intakeCat, rels: [el.dataset.rel] });
       if (r.moved.length) dropSelRels(state.intake.sel, r.moved);
-      toast(r.moved.length ? '已移入回收站（中转站 _回收站，可手动找回）' : `失败：${r.errors?.[0]?.error || '未知'}`, 4000);
+      toast(r.moved.length ? '已删除（可在回收站找回）' : `失败：${r.errors?.[0]?.error || '未知'}`, 4000);
     } catch (e) { toastErr(e); }
     openIntake();
   },
@@ -793,9 +791,9 @@ on({
       <div class="modal-head"><b style="color:var(--destructive)">删除所选 ${rels.length} 项</b><button class="icon-btn" data-act="modal-close" title="关闭">✕</button></div>
       <div class="modal-body">
         <div class="alert risk-high">
-          <div class="alert-title">移入中转站回收站（可找回）</div>
+          <div class="alert-title">移入回收站（可找回）</div>
           <div class="path" title="${esc(shown)}">${esc(shown.length > 220 ? `${shown.slice(0, 220)}…` : shown)}</div>
-          <div style="margin-top:6px">勾文件夹 = 整夹移入；文件仍在中转站目录 <code>_回收站</code> 下，可在资源管理器手动找回。</div>
+          <div style="margin-top:6px">文件会移到中转站里的「_回收站」文件夹，需要时可以找回。</div>
         </div>
       </div>
       <div class="modal-foot">
@@ -810,7 +808,7 @@ on({
     const r = await call('intake_trash', { category: state.intakeCat, rels });
     closeModal();
     if (it?.kind === 'ok') dropSelRels(it.sel, r.moved.length ? r.moved : rels);
-    toast(`已删除 ${r.moved.length} 项：移入中转站 _回收站，可手动找回${r.errors?.length ? `；失败 ${r.errors.length} 项` : ''}`, 4000);
+    toast(`已删除 ${r.moved.length} 项（可在回收站找回）${r.errors?.length ? `；失败 ${r.errors.length} 项` : ''}`, 4000);
     openIntake();
   }),
   'ic-undo': async (el) => {
@@ -822,7 +820,7 @@ on({
         const target = collectedTarget(it);
         if (target) consumeNext(target.p.id, target.rel, 'collect');
       }
-      toast(`已撤销批次 ${r.batch}：移回 ${r.restored} 项`, 4000);
+      toast(`已撤销：移回 ${r.restored} 项`, 4000);
     } catch (e) { toastErr(e); }
     openIntake();
     refresh({ quiet: true, force: true });

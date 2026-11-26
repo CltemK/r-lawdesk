@@ -21,6 +21,20 @@ const ROLE_BY_STAGE = {
   '劳动仲裁·审理': ['申请人', '被申请人'],
 };
 export const rolesFor = (kind, stage) => ROLE_BY_STAGE[`${kind}·${stage}`] || ROLES;
+/** 「我方地位」全集按程序分组（下拉浮层显示分组标题，14 个地位不再一长条平铺难找）。 */
+const ROLE_GROUPS = [
+  ['一审', ['原告', '被告', '第三人']],
+  ['二审 / 再审', ['上诉人', '被上诉人', '原审原告', '原审被告', '原审第三人', '再审申请人']],
+  ['仲裁 / 申请类', ['申请人', '被申请人']],
+  ['执行', ['申请执行人', '被执行人', '案外人']],
+];
+/** 地位选项 HTML：首项「（未定）」＋分组；当前值不在全集里（旧自由文本）也单列防丢。 */
+export function roleOptionsHtml(v, empty = '（未定）') {
+  const e = (x) => String(x).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const opt = (r) => `<option value="${e(r)}" ${r === v ? 'selected' : ''}>${e(r)}</option>`;
+  const extra = v && !ROLES.includes(v) ? opt(v) : '';
+  return `<option value="" ${!v ? 'selected' : ''}>${empty}</option>${extra}${ROLE_GROUPS.map(([g, list]) => `<optgroup label="${g}">${list.map(opt).join('')}</optgroup>`).join('')}`;
+}
 /** 支持事项机制的分类：常法卷 + 专项卷（0.4.45 起专项与常法同构：类别＝业务目录）。 */
 export const hasItems = (category) => category === 'counsel' || category === 'special';
 
@@ -86,6 +100,7 @@ export const state = {
   collect: null, // 归集去向弹窗：{rels[], category, q, auto, seg, sel, nm}
   dl: null, // 期限弹窗当前数据 {pid, list, edit, rule, date, focus, armed}
   proc: null, // 程序弹窗草稿 {pid, kind, stage}
+  edit: null, // 编辑项目弹窗草稿 {pid, f, histDirty}
   doctor: null, // 最近一次技能冲突检查结果（lawdesk_doctor）
   form: { category: 'litigation' },
   created: null,
@@ -494,12 +509,12 @@ export function helperToken() {
 /** 在资源管理器里定位文件/文件夹（经 helper /api/reveal，只有抽屉里拿得到 token）。 */
 export async function reveal(absPath, { what = '文件', okMsg = '已在资源管理器中定位' } = {}) {
   const t = helperToken();
-  if (!t) return toast(`原生面板里不能定位${what}，请在工作台抽屉里操作`);
+  if (!t) return toast(`请在左侧「律所工作台」里打开${what}`);
   try {
     const r = await fetch(`/api/reveal?t=${encodeURIComponent(t)}&p=${encodeURIComponent(absPath || '')}`, { headers: { 'x-lawdesk-token': t } });
     const j = await r.json().catch(() => ({}));
     toast(j.error || okMsg, j.error ? 4500 : 2200);
-  } catch { toast('定位失败：辅助服务不可用', 4000); }
+  } catch { toast('打开失败，请稍后再试', 4000); }
 }
 
 export const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
