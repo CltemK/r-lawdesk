@@ -16,6 +16,9 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lawdesk-'));
 process.env.HOME = path.join(tmp, 'userhome');
 process.env.USERPROFILE = process.env.HOME;
 process.env.LAWDESK_HOME = path.join(tmp, 'home');
+// 自检全程不访问真 GitHub：公开版 package.json 填了发布仓库，board_data 会在后台查新版本；
+// 新版本检查那段用本机假服务时再显式指定仓库（否则会合并进尚未结束的真实请求）
+process.env.LAWDESK_UPDATE_REPO = '';
 delete process.env.LAWDESK_LIBRARY_ROOT;
 delete process.env.ZCODE_DATA_BASE_DIR;
 const lib = path.join(tmp, '案件库');
@@ -912,5 +915,38 @@ try {
   const vSrv = (fs.readFileSync(path.join(ROOT, 'mcp', 'server.mjs'), 'utf8').match(/SERVER_INFO = \{ name: 'r-lawdesk', version: '([^']+)'/) || [])[1];
   assert.deepEqual([vPkg, vMkt, vSrv], [vPlugin, vPlugin, vPlugin], `版本号不一致：plugin.json ${vPlugin} / package.json ${vPkg} / marketplace ${vMkt} / SERVER_INFO ${vSrv}`);
 }
+// ---- 新版本检查（2026-11-26）：本机假 GitHub；Release 优先，没有 Release 退到 Tags；忽略预发布与非版本号标签
+{
+  const upd = await importAbs(path.join(ROOT, 'mcp', 'lib', 'update.mjs'));
+  assert.ok(upd.newer('1.10.0', '1.9.9') && upd.newer('v2.0.0', '1.99.99') && !upd.newer('1.1.0', '1.1.0') && !upd.newer('1.2.0-beta', '1.1.0'));
+  const http = await import('node:http');
+  let mode = 'release';
+  const srv = http.createServer((req, res) => {
+    const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (req.url.startsWith('/repos/o/r/releases/latest')) return mode === 'release' ? send(200, { tag_name: 'v9.1.0', name: 'v9.1.0', html_url: 'https://github.com/o/r/releases/tag/v9.1.0', body: '修了几个问题', published_at: '2026-11-20T00:00:00Z' }) : send(404, {});
+    if (req.url.startsWith('/repos/o/r/tags')) return send(200, [{ name: 'v1.0.0' }, { name: 'v9.2.0-beta' }, { name: 'nightly' }, { name: 'v1.0.10' }]);
+    send(404, {});
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  process.env.LAWDESK_UPDATE_API = `http://127.0.0.1:${srv.address().port}`;
+  process.env.LAWDESK_UPDATE_REPO = '';
+  assert.equal(upd.updateState('1.1.0').status, 'off-build', '未配置发布仓库＝不检查');
+  process.env.LAWDESK_UPDATE_REPO = 'o/r';
+  let u = (await callTool('update_check', {})).structuredContent;
+  assert.equal(u.status, 'available'); assert.equal(u.latest, '9.1.0'); assert.equal(u.source, 'release'); assert.match(u.notes, /修了/);
+  assert.equal((await callTool('board_data', {})).structuredContent.update.status, 'available', 'board_data 读缓存带回');
+  mode = 'none';
+  u = (await callTool('update_check', {})).structuredContent;
+  assert.equal(u.latest, '1.0.10', '无 Release 时取最大的正式版本号 Tag'); assert.equal(u.status, 'latest');
+  await callTool('lawdesk_settings', { check_update: false });
+  assert.equal(upd.updateState('1.1.0').status, 'off');
+  await callTool('lawdesk_settings', { check_update: true });
+  srv.close();
+  process.env.LAWDESK_UPDATE_API = 'http://127.0.0.1:9'; // 连不上：报错但保留上次版本
+  u = await upd.refreshUpdate('1.1.0');
+  assert.ok(u.error && u.latest === '1.0.10');
+  delete process.env.LAWDESK_UPDATE_API; process.env.LAWDESK_UPDATE_REPO = '';
+}
+
 console.log(`selftest ok（${TOOLS.length} 个工具；临时目录 ${tmp}）`);
 if (!process.env.KEEP) fs.rmSync(tmp, { recursive: true, force: true });

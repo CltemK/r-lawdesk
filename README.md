@@ -21,7 +21,8 @@
   - `matter.type` 只用 litigation / counsel / non-litigation；
   - 建档同时写 `_case_state.json`；
   - 案卷名按「客户简称_类型_事项简称_年度」。
-- **技能冲突检查**：面板「设置 → 技能冲突检查」或对话里让 AI 调 `lawdesk_doctor`。它会扫描 ZCode 能发现的技能（`~/.zcode/skills`、`~/.agents/skills`、案件库上溯的 `.zcode/skills`、已装插件的 skills），列出和工作台约定打架的地方，**给出技能文件与行号，由你去改技能**。目前检查：
+- **设置页（1.1.0 分区化）**：常规 / 外观与动效（浅色·深色·跟随 ZCode，页头 ◐ 一键切换；动效标准·减弱·跟随系统）/ 期限与提醒 / 事项类型 / 文档识别（检测 MinerU 技能、`mineru-open-api`、本机 `mineru` 与 token，未就绪时首页提示安装）/ 技能（法律相关技能清单，用户级与工作区技能可停用·启用）/ MCP 服务（只读列出已配置服务，推荐法规检索与企业信息两类）/ 每日简报 / 关于（版本、**新版本检查**）。
+- **技能冲突检查**：面板「设置 → 技能」或对话里让 AI 调 `lawdesk_doctor`。它会扫描 ZCode 能发现的技能（`~/.zcode/skills`、`~/.agents/skills`、案件库上溯的 `.zcode/skills`、已装插件的 skills），列出和工作台约定打架的地方，**给出技能文件与行号，由你去改技能**。目前检查：
   - 目录预设与工作台不一致（对比技能 `assets/presets/*.json`）；
   - 技能让 AI 自行归类、归档材料（与中转站人工归集冲突）；
   - 收料口还是「原始案卷/原始材料」，或目录名还是「NN - 名称」/emoji；
@@ -104,6 +105,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Desktop
 之后：**完全退出 ZCode（含托盘图标）→ 用「ZCode 律所版」打开**。首次打开抽屉会让你填案件库根目录（可直接填原来的 `…\案件库`）。
 
 - 更新插件：改完 `r-lawdesk\` 并升版本号后重跑一次脚本（幂等）。
+- **新版本提示**（1.1.0 起）：工作台 MCP 服务每天最多两次向 GitHub 查询本仓库（`CltemK/r-lawdesk`，见插件 `package.json` 的 `lawdesk.updateRepo`）最新 Release 的版本号（没有 Release 时取最大的 `vX.Y.Z` 标签；草稿、预发布不算），比当前版本新就在首页晨报卡出「新版本 X.Y.Z」胶囊，「设置 → 关于 → 更新」显示更新说明、发布页与升级三步，可手动「检查更新」或关闭自动检查（`check_update`）。只发一次不带任何案件或身份信息的普通请求，网络不通时安静失败。对话里可让 AI 调 `update_check`。
 - 卸载：`-Uninstall`（案件库数据不动）。
 - 安全：界面增强经 ZCode 调试端口（CDP，仅监听 127.0.0.1）注入；运行期间该本机端口开放调试通道，若不需要侧栏增强可跳过启动器、只装插件（插件功能完整且不开调试端口）。辅助服务的所有接口要求随机 token，「打开文件夹/预览」按白名单只开放案件库与简报产物目录。
 - 用普通 ZCode 图标打开时没有侧栏增强（插件功能仍在）；ZCode 已在运行且未开调试端口时，「ZCode 律所版」只提示、不会强杀它。
@@ -130,7 +132,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Desktop
    - 邮件：[himalaya](https://github.com/soywod/himalaya)（CLI 邮件客户端，IMAP/SMTP，配置在 `%APPDATA%\himalaya\config.toml`）；
    - 微信记录：任选开源方案（wechat-decrypt 类工具），**仅用于你自己的账号，注意合规**；
    - 图卡：任何 HTML→PNG 途径（如 playwright）。
-3. **工作台设置页**填「每日简报产物目录」＝第 1 步的落盘目录 → 保存。首页出现简报卡即已启用；不填则整卡不出现、每日首开触发跳过。
+3. **工作台 设置 → 每日简报**填「简报文件夹」＝第 1 步的落盘目录 → 保存。首页出现简报卡即已启用；不填则整卡不出现、每日首开触发跳过。
 4. 每个自然日第一次打开 ZCode（律所版启动器）自动替该任务跑一轮；自动化里停用原生定时可防双跑。
 
 ## 数据放在哪
@@ -157,7 +159,7 @@ zcode-plugin/
   r-lawdesk/               ← 装进 ZCode 的插件
     .zcode-plugin/plugin.json   清单（命令、侧栏面板 ui.surfaces）
     .mcp.json                   MCP 服务 lawdesk（node mcp/server.mjs）
-    mcp/server.mjs              18 个工具
+    mcp/server.mjs              25 个工具
     mcp/lib/                    presets（分类与目录，照 lawdesk-casebench）· store（客户、项目、运行状态）
                                 · staging（文件中转站，与诉讼台 staging.py 同契约）· doctor（技能冲突检查）· zip
     hooks/                      运行中 / 运行完未读钩子（POSIX/Windows 双入口，fail-open）

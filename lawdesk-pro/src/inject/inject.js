@@ -13,16 +13,21 @@
 //
 // 进对话/开新对话的通道：抽屉沉浸页会话卡 → open-session/new-session 消息；案件不是当前工作区时由 helper 托管
 //   spawn `ZCode.exe --open-workspace <路径>`（右键集成同款，全程无确认；zcode:// 深链只剩兜底）。
-//   新会话（0.5.31）：优先走官方通道——插件自带的扩展（r-lawdesk/extension，跑在 ZCode 扩展宿主里）调
-//   workbench.startDraft，ZCode 自己在目标工作区开草稿并预填目录；扩展没连上才退回备用路径：
-//   点该案分区自带的「新建任务」按钮，等主区出现空白草稿后往输入框落目录。
+//   新会话（1.1.0 起）：点该案分区自带的「新建任务」按钮，等主区出现空白草稿后往输入框落目录；按钮没渲染时
+//   切工作区再新建。官方通道 workbench.startDraft 暂停使用（OFFICIAL_DRAFT=false）：实测它收下
+//   目标工作区参数却不认——草稿落进 ZCode 暂存区，发首条消息后归到当时活动的工作区，会话既不进项目也挂不上事项。
 //   会话→事项归属：事项页「＋新会话」只向 helper 登记意图；配对由 helper 按「会话创建时间不早于意图」完成，
 //   注入层不再按侧栏选中行/更新时间挂会话（旧做法会把同项目下的旧会话改挂到新事项——2026-11-24）。
 // 抽屉：铺满对话区（左缘贴侧栏右缘）；面板进 proj/item 视图时自动全屏专注（lawdesk:geom，左缘推到 0），
 //   Esc 分层＝先退全屏、再收抽屉；左缘把手收回（贴右缘），右缘小把手再展开。
 (function lawdeskInject() {
   // 版本化注入：热更新时先卸掉旧实例（清节点/属性/监听），避免双实例与样式残留
-  const VERSION = '1.0.0'; // 注入层独立版本线（≤0.5.31）随正式版并轨；只做相等比较，热更新靠「与已注入值不同」
+  const VERSION = '1.1.0'; // 注入层独立版本线（≤0.5.31）随正式版并轨；只做相等比较，热更新靠「与已注入值不同」
+  // 官方开草稿通道（helper → 扩展 → workbench.startDraft）：默认关。实测问题：
+  // startDraft 回 ok，但草稿建在 <ZCode 数据>/.zcode/workspace/draft-… 暂存区，发首条消息后落到当时活动的工作区、
+  // 不在目标项目根——意图按工作区根配对，会话挂不上事项、也不进项目。历史上挂对的会话全部走分区原生按钮。
+  // 等 ZCode 修好 targetWorkspace 再打开（打开前补真机验证：从别的工作区发起，会话 workspace_path 必须是目标根）。
+  const OFFICIAL_DRAFT = false;
   if (typeof window === 'undefined' || window.__lawdeskInjected === VERSION) return;
   if (typeof window.__lawdeskCleanup === 'function') { try { window.__lawdeskCleanup(); } catch { /* */ } }
   window.__lawdeskInjected = VERSION;
@@ -348,12 +353,12 @@
     else toast(`已进入「${p.name}」，该会话暂时没渲染出来（虚拟列表），可在 ZCode 列表里点它`, 3600);
   }
 
-  /** 在案件下开新会话。
-   *  ① 官方通道（0.5.31）：helper → 插件扩展 → ZCode 的 workbench.startDraft——在目标工作区开草稿并预填目录，
-   *     切工作区、开草稿、落文字都由 ZCode 自己完成，不碰侧栏 DOM、不往输入框打字。
-   *  ② 备用路径（扩展没连上：旧版 ZCode、扩展没激活、接口报错）：点案件分区自带的「新建任务」按钮
-   *     （data-testid=virtual-project-create-task）——ZCode 自己在该案件下开新任务草稿；按钮没渲染时退回
-   *     「进最近会话切工作区 → 稳定后发命令桥」的老路径。v0.5.16 起带 item_rel 时先向 helper 登记归属意图。 */
+  /** 在案件下开新会话（1.1.0 起原生按钮为主）。
+   *  ① 点案件分区自带的「新建任务」按钮（data-testid=virtual-project-create-task）——ZCode 自己在该案件下开新任务草稿，
+   *     会话工作区就是项目根（历史上挂对事项的会话全部走这条）；等主区出现空白草稿再预填目录。
+   *  ② 按钮没渲染（案件不在侧栏/虚拟列表没挂载）→「进最近会话切工作区 → 稳定后发命令桥」的老路径。
+   *  官方通道 workbench.startDraft 仅在 OFFICIAL_DRAFT=true 时最先尝试（默认关，原因见常量注释）。
+   *  带 item_rel 时先向 helper 登记归属意图；配对按「会话工作区＝项目根 且 创建时间不早于意图」。 */
   async function newSession(p, itemRel = '') {
     trace('newSession', `enter root=${p?.root?.slice(-24)} cur=${(currentRoot() || '').slice(-24)} item=${itemRel || '-'}`);
     if (itemRel) {
@@ -362,16 +367,18 @@
         toast(`新会话将挂到事项：${itemRel.split('/').pop().replace(/^\d{6}_/, '')}`, 3600);
       } catch { trace('intent', '登记失败，会话不挂事项'); }
     }
-    const dir = sessionDirectory(p, itemRel);
-    const official = await api('/api/start-draft', { method: 'POST', body: JSON.stringify({ root: p.root, text: `工作目录：${dir}` }) })
-      .catch((e) => ({ ok: false, error: e?.message || String(e) }));
-    if (official?.ok) {
-      trace('newTask', `draft started via workbench.startDraft item=${itemRel || '-'}`);
-      toast(`已开新会话并填入${itemRel ? '事项' : '项目'}目录，确认后发送`, 4200);
-      toggleDrawer(false);
-      return true;
+    if (OFFICIAL_DRAFT) {
+      const dir = sessionDirectory(p, itemRel);
+      const official = await api('/api/start-draft', { method: 'POST', body: JSON.stringify({ root: p.root, text: `工作目录：${dir}` }) })
+        .catch((e) => ({ ok: false, error: e?.message || String(e) }));
+      if (official?.ok) {
+        trace('newTask', `draft started via workbench.startDraft item=${itemRel || '-'}`);
+        toast(`已开新会话并填入${itemRel ? '事项' : '项目'}目录，确认后发送`, 4200);
+        toggleDrawer(false);
+        return true;
+      }
+      trace('newTask', `official channel unavailable: ${official?.error || 'no-response'} ${official?.message || ''}`);
     }
-    trace('newTask', `official channel unavailable: ${official?.error || 'no-response'} ${official?.message || ''}`);
     const variantBefore = headerVariant();
     const btnOf = () => sectionOf(p)?.querySelector('[data-testid="virtual-project-create-task"]') || null;
     let btn = btnOf();

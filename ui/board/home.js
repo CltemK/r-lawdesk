@@ -1,17 +1,20 @@
 // 首页看板：正在处理（仅运行/未读）+ 接下来处理（新建/归集/期限），其余为分类与期限日历。
 
 import {
-  $, CAT_ICON, ICON, CAT_LABEL, CAT_ORDER, IN_DRAWER, RUN_LABEL, WEEK, animateIfChanged, catKey, cnDate, consumeNext, esc, findProject, mxNum, nextMemory, on, parseYmd, setHtml,
+  $, CAT_ICON, ICON, CAT_LABEL, CAT_ORDER, IN_DRAWER, RUN_LABEL, WEEK, animateIfChanged, catKey, cnDate, consumeNext, esc, findProject, mxNum, nextMemory, on, parseYmd, prefs, setHtml,
   state, timeAgo, todayStr, toInject, toast, ymd,
 } from './core.js';
 import { allDeadlines, daysLabel, dlDone, dlTone } from './deadlines.js';
 import { digestAfterRender, digestStripHtml } from './digest.js';
 import { modalHead, openModal, setModalBody } from './modal.js';
-import { go, itemLabel } from './nav.js';
+import { go, itemLabel, render } from './nav.js';
+
+/** 首页「临近」口径（设置 → 期限与提醒，默认 7 天）。 */
+const soonDays = () => [3, 7, 15].includes(Number(prefs().soonDays)) ? Number(prefs().soonDays) : 7;
 
 export function catStats(k) {
   const ps = (state.data?.projects || []).filter((p) => catKey(p.category) === k);
-  const dls = ps.flatMap((p) => p.deadlines || []).filter((d) => !dlDone(d) && d.days_left !== null && d.days_left <= 7);
+  const dls = ps.flatMap((p) => p.deadlines || []).filter((d) => !dlDone(d) && d.days_left !== null && d.days_left <= soonDays());
   return {
     total: ps.length,
     active: ps.filter((p) => p.status === 'active').length,
@@ -61,7 +64,7 @@ function recommendations(openDeadlines) {
   }
   for (const p of projects) {
     const nearest = openDeadlines.filter((x) => x.pid === p.id).sort((a, b) => (a.days_left ?? 999) - (b.days_left ?? 999))[0];
-    if (nearest && nearest.days_left !== null && nearest.days_left <= 7) {
+    if (nearest && nearest.days_left !== null && nearest.days_left <= soonDays()) {
       add({ p, kind: 'deadline', score: nearest.days_left < 0 ? 115 : nearest.days_left <= 3 ? 90 : 80,
         reason: `${nearest.title} · ${nearest.date}`, name: p.name, action: '查看项目', at: nearest.date });
     }
@@ -128,14 +131,14 @@ function scheduleHtml(open, nowStr, hh, mm) {
   const next = future[0];
   const nextHtml = next ? `<button class="tl-next" data-act="dl-open" data-id="${esc(next.pid)}" data-dl="${esc(next.id)}">
       <span class="tn-badge t-${dlTone(next)}">${next.days_left === 0 ? '今天' : `${next.days_left}<small>天</small>`}</span>
-      <span class="tn-body"><b>下一项：${esc(next.title)}</b><i>${esc(next.pname)} · ${esc(next.date)}${next.verified ? '' : ' · 未核验'}</i></span>
+      <span class="tn-body"><b>下一项：${esc(next.title)}</b><i>${esc(next.pname)} · ${esc(next.date)}${next.verified ? '' : ' · 待核对'}</i></span>
       <span class="tn-go">${ICON.arrow}</span></button>`
     : '<div class="tl-next quiet"><span class="tn-badge idle">—</span><span class="tn-body"><b>未来 14 天没有期限</b><i>新的期限在日历里登记即可</i></span></div>';
   return `
     <section class="card bx-sched">
       <div class="bx-head"><div><div class="bh-t">期限时间轴</div>
         <div class="bh-s">未来 14 天 · ${future.length} 项${overdue ? ` · <span class="t-red">逾期 ${overdue}</span>` : ''}${hidden ? ` · 另有 ${hidden} 项见日历` : ''}</div></div>
-        <button class="pill" data-act="open-cal">打开日历</button></div>
+        <button class="pill" data-act="open-cal">${CAT_ICON.deadline}完整日历</button></div>
       <div class="tlx">
         <div class="tl-track" style="--tl-h:${20 + Math.max(lanes.length, 1) * 34}px">${evs.join('')}
           <div class="tl-now" style="left:${nowPct.toFixed(2)}%"><span class="tl-now-pill">现在 ${nowStr}</span></div>
@@ -155,7 +158,7 @@ export function renderHome() {
   const nowStr = `${pad2(hh)}:${pad2(mm)}`;
   const open = allDeadlines().filter((x) => !dlDone(x));
   const overdue = open.filter((x) => x.days_left < 0).length;
-  const week = open.filter((x) => x.days_left >= 0 && x.days_left <= 7).length;
+  const week = open.filter((x) => x.days_left >= 0 && x.days_left <= soonDays()).length;
   const todayN = open.filter((x) => x.date === t).length;
   const pendingBy = d.staging_pending || {};
   const pending = Object.values(pendingBy).reduce((a, b) => a + b, 0);
@@ -169,6 +172,20 @@ export function renderHome() {
   const topPendingCat = CAT_ORDER.slice().sort((a, b) => (pendingBy[b] || 0) - (pendingBy[a] || 0))[0];
   const topActiveCat = CAT_ORDER.slice().sort((a, b) => stats[b].active - stats[a].active)[0];
 
+  // 文档识别未就绪（2026-11-26）：没装 MinerU 时 AI 读不了扫描件——晨报卡底部放一枚提示胶囊（不另占一行，
+  // 首页保持一屏），点进 设置 → 文档识别；× 不再提示
+  const mu = state.doctor?.mineru || d.doctor?.mineru;
+  let muHidden = false;
+  try { muHidden = localStorage.getItem('lawdesk.hint.mineru') === '1'; } catch { /* */ }
+  const muHint = mu && !mu.ready && !muHidden ? `<span class="chip-hint"><button class="chip warn" data-act="open-ocr-setup" title="装上 MinerU 后，AI 才能读懂扫描件、拍照件和图片里的文字">${ICON.scan}扫描件识别未安装</button><button class="chip-x" data-act="hint-mineru-off" title="不再提示（可在 设置 → 文档识别 安装）" aria-label="不再提示">×</button></span>` : '';
+
+  // 新版本（2026-11-26）：服务端查 GitHub 发布仓库，比当前新才出现；点开 设置 → 关于（更新说明与升级方法），
+  // × 只忽略这一个版本号，再出更新的版本会重新提示
+  const up = d.update;
+  let upSkip = '';
+  try { upSkip = localStorage.getItem('lawdesk.update.skip') || ''; } catch { /* */ }
+  const upHint = up?.status === 'available' && upSkip !== up.latest ? `<span class="chip-hint"><button class="chip" data-act="update-howto" title="当前 ${esc(up.current)}，点开看更新说明与升级方法">${ICON.upgrade}新版本 ${esc(up.latest)}</button><button class="chip-x" data-act="update-skip" data-v="${esc(up.latest)}" title="忽略此版本（可在 设置 → 关于 查看）" aria-label="忽略此版本">×</button></span>` : '';
+
   // ── 晨报：一句无标点的大字结论 + 一排数字指标（大字号不放标点：全角标点占满一格却只画在角上，
   //    字号一大就成了句中空洞；细节拆成「数字 + 标签」，用竖线分隔代替逗号）。全部来自本地数据，不调用大模型
   const needN = recs.length + unreadN;
@@ -178,7 +195,7 @@ export function renderHome() {
   const facts = [];
   if (todayN) facts.push({ n: todayN, label: '项期限今天届满', tone: 'red', act: 'data-act="open-cal"' });
   else if (overdue) facts.push({ n: overdue, label: '项期限逾期未结', tone: 'red', act: 'data-act="open-cal"' });
-  if (week && !todayN) facts.push({ n: week, label: '项期限 7 天内', tone: 'orange', act: 'data-act="open-cal"' });
+  if (week && !todayN) facts.push({ n: week, label: `项期限 ${soonDays()} 天内`, tone: 'orange', act: 'data-act="open-cal"' });
   if (pending) facts.push({ n: pending, label: '件材料待归集', tone: 'clay', act: `data-act="go-cat" data-cat="${topPendingCat}" data-tab="intake"` });
   if (runningN) facts.push({ n: runningN, label: '个会话运行中', tone: 'run' });
   if (unreadN) facts.push({ n: unreadN, label: '个会话待查看', tone: 'ok' });
@@ -191,13 +208,13 @@ export function renderHome() {
       <div class="br-top">
         <span class="av">${ICON.spark}</span>
         <div class="br-who"><b>工作台晨报</b><span>${cnDate(t, false)} 星期${WEEK[now.getDay()]} · ${nowStr} 更新</span></div>
-        <button class="pill" data-act="open-cal">${CAT_ICON.deadline}期限日历</button>
       </div>
       <h2 class="br-head">${headline}</h2>
       <div class="br-facts">${factsHtml}</div>
       ${digestStripHtml()}
       <div class="br-foot">
         <div class="br-chips">
+          ${upHint}${muHint}
           ${pending ? `<button class="chip" data-act="go-cat" data-cat="${topPendingCat}" data-tab="intake">${CAT_ICON.intake}去归集 ${pending} 件</button>` : ''}
           <button class="chip" data-act="dl-new">${CAT_ICON.deadline}登记期限</button>
         </div>
@@ -214,7 +231,7 @@ export function renderHome() {
       ${recs.length ? `<div class="live-scroll">${recs.map((r) => {
         const p = r.p;
         const cat = r.cat || catKey(p.category);
-        const title = p ? `${p.name}${r.rel ? ` / ${r.rel}` : ''}` : r.name;
+        const title = p ? `${p.name}${r.rel ? ` / ${itemLabel(r.rel)}` : ''}` : r.name;
         return `<button class="live-row rec-row" data-act="rec-open" data-id="${esc(p?.id || '')}" data-rel="${esc(r.rel || '')}" data-cat="${esc(r.cat || '')}" data-kind="${esc(r.kind)}" title="${esc(title)}">
         <span class="m-ico sm" style="--tc:var(--cat-${cat})">${KIND_ICON[r.kind] || CAT_ICON[cat] || CAT_ICON.other}</span>
         <span class="live-name">${esc(r.name)}</span>
@@ -269,7 +286,7 @@ export function renderHome() {
   setHtml($('view'), `
     <div class="bx">${brief}${stat1}${stat2}${scheduleHtml(open, nowStr, hh, mm)}
       <section class="card bx-work">${curHtml}${recHtml}</section></div>
-    ${conflicts ? `<button class="doctor-warn" data-act="open-doctor">⚠ ZCode 技能与工作台约定有 ${conflicts} 处冲突，点此查看</button>` : ''}`);
+    ${conflicts ? `<button class="doctor-warn" data-act="open-doctor">⚠ 有 ${conflicts} 个技能与工作台的约定不一致，可能导致文件放错位置——点此查看</button>` : ''}`);
   if (calModalOpen()) renderCalModal(); // 期限日历弹窗开着时跟随数据刷新（内容未变不重绘）
   digestAfterRender(); // 简报卡限高检测：内容超出就挂底部渐隐（dg-clipped）
   // 动效钩子：入场 stagger + 点阵点亮 + 刻度生长（sig=首页关键计数，未变不重播，轮询静默）
@@ -357,7 +374,7 @@ function agendaRow(x, showDate = true) {
       ${showDate ? `<span class="ag-date"><b>${parseYmd(x.date).getDate()}</b><i>${parseYmd(x.date).getMonth() + 1}月</i></span>` : ''}
       <span class="ag-bar t-${dlTone(x)}"></span>
       <span class="ag-body">
-        <span class="ag-title">${esc(x.title)}${x.verified ? '' : '<span class="badge warn-badge" title="日期未回原件核对">未核验</span>'}</span>
+        <span class="ag-title">${esc(x.title)}${x.verified ? '' : '<span class="badge warn-badge" title="日期未回原件核对">待核对</span>'}</span>
         <span class="ag-meta"><span class="cat-dot" style="background:var(--cat-${x.cat})"></span>${esc(x.pname)}</span>
       </span>
       <span class="ag-days t-${dlTone(x)}">${daysLabel(x)}</span>
@@ -414,4 +431,15 @@ on({
   // 兼容旧入口；会话目标统一为：正在跑 → 未读 → 最新。
   'live-open': (el) => { const p = findProject(el.dataset.id); if (p) openProjectSession(p); },
   'new-project': () => document.getElementById('btn-new')?.click(),
+  'update-howto': () => { state.settings = true; state.setTab = 'about'; render(); },
+  'update-skip': (el) => {
+    try { localStorage.setItem('lawdesk.update.skip', el.dataset.v); } catch { /* */ }
+    toast(`不再提示 ${el.dataset.v}；更新的版本发布时会再提示`, 2600);
+    renderHome();
+  },
+  'hint-mineru-off': () => {
+    try { localStorage.setItem('lawdesk.hint.mineru', '1'); } catch { /* */ }
+    toast('不再提示；随时可在 设置 → 文档识别 安装', 2600);
+    renderHome();
+  },
 });

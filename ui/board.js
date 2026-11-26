@@ -14,7 +14,7 @@
 //   focus.js           项目沉浸页、常法事项页、会话入口
 //   intake.js          分类页「文件归集」页签、归集去向弹窗、文件预览
 //   deadlines.js       期限弹窗与期限小工具
-//   settings.js        设置 / 初次配置、技能冲突检查
+//   settings.js        设置（分区：常规 / 外观 / 期限 / 事项类型 / 文档识别 / 技能 / MCP / 简报 / 关于）
 // 各模块在加载时用 on() / onChange() 登记自己的 data-act 处理函数；这里按 data-act 统一分发。
 // 仍是 HTML 字符串注入式渲染、不引入框架；esbuild 打成单文件内联进 dist/board.html。
 //
@@ -25,7 +25,7 @@
 import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
 
 import {
-  $, CAT_LABEL, IN_DRAWER, POLL_MS, applyTheme, changeHandlers, getApp, handlers, initMotion, isTyping, setApp, showErr, state,
+  $, CAT_LABEL, IN_DRAWER, POLL_MS, applyTheme, changeHandlers, getApp, handlers, initMotion, isTyping, prefs, setApp, setPref, showErr, state,
   toInject, toast,
 } from './board/core.js';
 import { closeModal, modalOpen } from './board/modal.js';
@@ -86,6 +86,16 @@ $('btn-close').addEventListener('click', () => {
   toast('请点面板右上角的 × 收起');
 });
 $('btn-settings').addEventListener('click', () => { state.settings = !state.settings; render(); });
+// 外观快捷切换（2026-11-26）：跟随 ZCode → 浅色 → 深色 循环；设置页「外观与动效」里也可选
+$('btn-theme').addEventListener('click', () => {
+  const order = ['auto', 'light', 'dark'];
+  const next = order[(order.indexOf(prefs().theme) + 1) % order.length];
+  setPref('theme', next);
+  toast(next === 'auto' ? '外观：跟随 ZCode' : next === 'light' ? '外观：浅色' : '外观：深色', 1400);
+  if (state.settings) render();
+});
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyTheme());
+matchMedia('(prefers-reduced-motion: reduce)').addEventListener?.('change', () => applyTheme());
 
 // ---------------------------------------------------------------- 启动
 
@@ -112,6 +122,8 @@ window.addEventListener('message', (ev) => {
   // 沉浸式管理这一案（用户定案 2026-11-09：不再是分类页里高亮一张卡）
   go('proj', { pid: p.id });
 });
+
+applyTheme(); // 宿主连上之前先按本机偏好上色，避免首屏闪一下浅色
 
 async function main() {
   const app = new App({ name: 'r-lawdesk-board', version: '0.1.0' }, { availableDisplayModes: ['inline', 'fullscreen'] });

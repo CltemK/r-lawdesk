@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------- 数据刷新
 
 import {
-  $, CAT_ICON, CAT_LABEL, ICON, IN_DRAWER, call, catKey, esc, findProject, isTyping, on, renderSafe, setHtml, showErr, state,
+  $, CAT_ICON, CAT_LABEL, ICON, IN_DRAWER, call, catKey, esc, findProject, isTyping, on, reducedMotion, renderSafe, setHtml, showErr, state,
   toInject, todayStr,
 } from './core.js';
 import { renderItemPage, renderProjectPage } from './focus.js';
@@ -66,7 +66,7 @@ export function render() {
 let flipTimer = 0;
 function renderWithFlip() {
   const sheet = document.querySelector('.atlas-sheet');
-  if (!sheet || matchMedia('(prefers-reduced-motion: reduce)').matches) return render();
+  if (!sheet || reducedMotion()) return render();
   clearTimeout(flipTimer);
   sheet.classList.remove('atlas-flip-in');
   sheet.classList.add('atlas-flip-out');
@@ -227,4 +227,5 @@ on({
   'focus-proj': (el) => { const p = findProject(el.dataset.id); if (p) go('proj', { pid: p.id }); },
   'go-item': (el) => go('item', { pid: el.dataset.id, rel: el.dataset.rel }),
   'rail-settings': () => { state.settings = !state.settings; state.menu = null; renderWithFlip(); },
+  'open-settings': (el) => { state.settings = true; state.setTab = el?.dataset?.tab || state.setTab; state.menu = null; renderWithFlip(); },
 });
