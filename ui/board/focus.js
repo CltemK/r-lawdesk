@@ -57,16 +57,61 @@ function sessionCard(p, sess, movable) {
   return `<div class="sess-scroll">${body}</div>`;
 }
 
-function outputsCard(outputs, p, itemRel = '') {
-  const rows = (outputs || []).map((o) => {
+// ---------------------------------------------------------------- 成果（2026-11-26 重做：按类型分组，不显示登记编号与英文类型）
+
+const FILE_TYPES = [
+  [/\.(docx?|wps|rtf)$/i, 'Word'], [/\.pdf$/i, 'PDF'], [/\.(md|markdown|txt)$/i, '笔记'], [/\.(xlsx?|csv|et)$/i, '表格'],
+  [/\.(pptx?|dps)$/i, '演示'], [/\.(png|jpe?g|webp|gif|bmp|svg)$/i, '图片'], [/\.(html?)$/i, '网页'], [/\.(drawio)$/i, '图表'],
+];
+const fileType = (path) => (FILE_TYPES.find(([re]) => re.test(path)) || [null, '文件'])[1];
+/** 成果分组：登记过的按 kind；未登记的扫描文件按所在文件夹，再退回按文件类型。 */
+const OUT_GROUPS = [['doc', '文书'], ['research', '研究与分析'], ['prep', '材料整理'], ['other', '其他文件']];
+function outGroup(o) {
+  if (o.kind === 'draft' || o.kind === 'final') return 'doc';
+  if (o.kind === 'research' || o.kind === 'analysis') return 'research';
+  if (o.kind === 'prep') return 'prep';
+  const p = String(o.path || '');
+  if (/法律文书|文书与交付|律师函|专项意见|工作报告|03_成果/.test(p)) return 'doc';
+  if (/研究与分析|检索|分析/.test(p)) return 'research';
+  if (/转换件|事实|时间轴|台账/.test(p)) return 'prep';
+  const t = fileType(p);
+  return t === 'Word' || t === 'PDF' ? 'doc' : t === '笔记' ? 'research' : 'other';
+}
+/** 标题去扩展名；文件名式标题再去掉开头的日期/编号噪声（如「261107_」「DR-0002 」）。 */
+function outTitle(o) {
+  let t = String(o.title || '').replace(/\.[a-z0-9]{1,5}$/i, '');
+  if (o.kind === 'file') t = t.replace(/^(\d{6,8}[_-]|[A-Z]{2,4}-\d{3,5}[ _-]+)/, '');
+  return t || o.title;
+}
+function outDate(at) {
+  const d = at ? new Date(at) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  return d.getFullYear() === now.getFullYear() ? `${d.getMonth() + 1}月${d.getDate()}日` : `${d.getFullYear()}年${d.getMonth() + 1}月`;
+}
+
+function outputsCard(outputs, p, loading = false) {
+  const list = outputs || [];
+  const filter = state.outFilter || 'all';
+  const groups = OUT_GROUPS.map(([k, label]) => [k, label, list.filter((o) => outGroup(o) === k)]).filter(([, , xs]) => xs.length);
+  const shown = filter === 'all' ? groups : groups.filter(([k]) => k === filter);
+  const rowHtml = (o) => {
     const abs = /^[a-z]:[\\/]/i.test(o.path) || o.path.startsWith('/') ? o.path : `${p.root}/${o.path}`;
-    return `<button class="ps-row" data-act="pv-reveal" data-p="${esc(abs)}" title="在文件夹中定位：${esc(o.path)}">
-      ${ICON.file}<span class="t">${esc(o.title)}</span>${o.id ? `<span class="muted mono">${esc(o.id)}</span>` : ''}${o.kind ? `<span class="badge">${esc(o.kind)}</span>` : ''}
+    const t = fileType(o.path);
+    return `<button class="ps-row out-row" data-act="pv-reveal" data-p="${esc(abs)}" title="在文件夹中定位：${esc(o.path.split('/').pop())}">
+      <span class="ft-ico ft-${esc(t)}">${t === '笔记' ? ICON.doc : ICON.file}</span><span class="t">${esc(outTitle(o))}</span>
+      ${o.kind === 'final' ? '<span class="tag ok">定稿</span>' : ''}<span class="out-type">${esc(t)}</span><span class="muted out-date">${esc(outDate(o.at))}</span>
     </button>`;
-  }).join('');
-  return `<div class="card">
-    <div class="card-title">成果<span class="muted">${itemRel ? '02_律师工作 · 点一行在文件夹中定位' : '点一行在文件夹中定位'}</span></div>
-    ${rows || '<div class="ag-empty">还没有登记的成果或成果文件</div>'}
+  };
+  const body = loading ? '<div class="ag-empty">正在读取成果…</div>'
+    : !list.length ? '<div class="ag-empty">还没有成果。AI 起草的文书、检索报告登记后会出现在这里，也会收录成果文件夹里的文件</div>'
+      : shown.map(([k, label, xs]) => `<div class="out-group" data-g="${k}">${groups.length > 1 && filter === 'all' ? `<div class="item-group-title">${label}<span>${xs.length}</span></div>` : ''}${xs.map(rowHtml).join('')}</div>`).join('');
+  const tabs = groups.length > 1 ? `<div class="seg sm out-seg">${[['all', '全部', list.length], ...groups.map(([k, label, xs]) => [k, label, xs.length])].map(([k, label, n]) =>
+    `<button class="${filter === k ? 'on' : ''}" data-act="out-filter" data-v="${k}">${label}<span class="n">${n}</span></button>`).join('')}</div>` : '';
+  return `<div class="card out-card">
+    <div class="card-title">成果${list.length ? `<span class="cnt-badge">${list.length}</span>` : ''}<span class="muted">点一行在文件夹中定位</span></div>
+    ${tabs}
+    <div class="card-scroll">${body}</div>
   </div>`;
 }
 
@@ -84,8 +129,8 @@ export function renderProjectPage() {
   const dlRows = dls.length ? dls.slice().sort((a, b) => (a.days_left ?? 999) - (b.days_left ?? 999)).map((d) => {
     const done = dlDone(d);
     return `<div class="dlr ${done ? 'done' : ''}">
-      <div class="dlr-main"><span class="dlr-title">${esc(d.title)}${d.verified ? '<span class="badge ok-badge">已核验</span>' : '<span class="badge warn-badge" title="日期未回原件核对">未核验</span>'}</span>
-      <span class="muted">${esc(d.date)} · <span class="t-${dlTone(d)}">${daysLabel(d)}</span>${d.rule ? ` · ${esc(d.rule)}` : ''}</span></div>
+      <div class="dlr-main"><span class="dlr-title">${esc(d.title)}${d.verified ? '<span class="badge ok-badge">已核对</span>' : '<span class="badge warn-badge" title="推算或填报的日期还没回原件（传票、判决书等）核对">待核对</span>'}</span>
+      <span class="muted">${esc(d.date)} · <span class="t-${dlTone(d)}">${daysLabel(d)}</span></span></div>
     </div>`;
   }).join('') : '<div class="ag-empty">还没有登记期限</div>';
   const itemCard = hasItems(p.category); // 事项卡：常法卷/专项卷同构（0.4.45）
@@ -127,7 +172,7 @@ export function renderProjectPage() {
   const itemRow = (it) => `
       <button class="ps-row${it.attention ? ' item-attention' : ''}${it.isNew || it.hasMaterial ? ' item-new' : ''}" data-act="go-item" data-id="${esc(p.id)}" data-rel="${esc(it.rel)}" title="${esc(it.rel)}">
         <span class="badge">${esc(it.cat)}</span><span class="t">${esc(it.label)}</span>
-        <span class="muted">${esc(it.date)}${it.files?.client ? ` · 客户件 ${it.files.client}` : ''}${it.files?.work ? ` · 工作件 ${it.files.work}` : ''}${it.sessions ? ` · 会话 ${it.sessions}` : ''}</span>
+        <span class="muted">${esc(it.date)}${it.files?.client ? ` · 客户文件 ${it.files.client}` : ''}${it.files?.work ? ` · 工作成果 ${it.files.work}` : ''}${it.sessions ? ` · 会话 ${it.sessions}` : ''}</span>
         ${it.st.running ? RUN_LABEL : it.st.unread ? '<span class="ok-label">待查看</span>' : it.isNew ? '<span class="item-flag">新建待开始</span>' : it.hasMaterial ? '<span class="item-flag">材料待处理</span>' : it.st.last ? `<span class="muted">${timeAgo(it.st.last)}</span>` : ''}
       </button>`;
   const itemGroup = (key, title, list) => list.length ? `<div class="item-group ${key}">
@@ -138,9 +183,41 @@ export function renderProjectPage() {
         ? (decorated.length ? `${itemGroup('attention', '待处理', attentionItems)}${itemGroup('recent', '最近工作', recentItems)}${itemGroup('other', '其他事项', otherItems)}` : '<div class="ag-empty">还没有事项——点「新建事项」建一个</div>')
         : `<div class="ag-empty">${ws?.kind === 'error' ? `事项读取失败：${esc(ws.error)}` : '正在读取事项…'}</div>`)
     : '';
+  const outputs = ws?.kind === 'ok' ? ws.outputs : [];
+  const openDl = dls.filter((d) => !dlDone(d)).sort((a, b) => (a.days_left ?? 999) - (b.days_left ?? 999));
+  const nextDl = openDl[0];
+  const runningN = sess.filter((x) => x.running).length;
+  // 概览条：四个数字一眼看全（期限 / 会话 / 事项 / 成果），点了滚到对应卡
+  const kpis = [
+    ['期限', openDl.length, nextDl ? `下一项 ${daysLabel(nextDl)}` : '暂无待办', nextDl ? `t-${dlTone(nextDl)}` : '', 'pk-dl'],
+    ['会话', sess.length, runningN ? `${runningN} 个运行中` : sess.length ? `最近 ${timeAgo(sess[0]?.updated_at)}` : '还没开始', runningN ? 't-run' : '', 'pk-sess'],
+    ...(itemCard ? [['事项', ws?.kind === 'ok' ? items.length : '…', attentionItems.length ? `${attentionItems.length} 个待处理` : '都已跟进', attentionItems.length ? 't-clay' : '', 'pk-items']] : []),
+    ['成果', ws?.kind === 'ok' ? outputs.length : '…', outputs.length ? `最近 ${outDate(outputs[0]?.at) || '—'}` : '暂无', '', 'pk-out'],
+  ];
+  const kpiHtml = `<div class="proj-kpis">${kpis.map(([label, n, sub, tone, target]) => `<button class="pk" data-act="pk-jump" data-to="${target}">
+      <span class="pk-l">${label}</span><b class="pk-n">${n}</b><span class="pk-s ${tone}">${esc(sub)}</span></button>`).join('')}</div>`;
+  const dlCard = `<div class="card" id="pk-dl">
+    <div class="card-title">期限<span class="muted">最近在前</span>
+      <button class="btn xs outline" data-act="dl-open" data-id="ID">登记 / 管理</button></div>
+    <div class="card-scroll">${dlRows}</div>
+  </div>`;
+  const outCard = `<div id="pk-out" class="pk-anchor">${outputsCard(outputs, p, ws?.kind !== 'ok' && ws?.kind !== 'error')}</div>`;
+  const itemsCardHtml = `<div class="card" id="pk-items">
+    <div class="card-title">事项<span class="muted">点一行进入该事项</span>
+      ${IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}" title="先选事项，新会话自动挂到该事项下">＋ 新会话</button>` : ''}</div>
+    <div class="card-scroll">${itemRows}</div>
+  </div>`;
+  const sessCardHtml = `<div class="card" id="pk-sess">
+    <div class="card-title">会话<span class="muted">${itemCard ? '未归到事项的排在前面 · 「移动」可改归属' : '点一行切到该对话'}</span>
+      ${!itemCard && IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}">＋ 新会话</button>` : ''}</div>
+    ${sessBody}
+  </div>`;
+  // 版面：通栏信息卡 → 两栏等高（左 事项/会话，右 期限）→ 第二排（左 会话，右 成果；诉讼类成果通栏）
+  const grid = itemCard
+    ? `<div class="proj-row">${itemsCardHtml}${dlCard}</div><div class="proj-row">${sessCardHtml}${outCard}</div>`
+    : `<div class="proj-row">${sessCardHtml}${dlCard}</div><div class="proj-row one">${outCard}</div>`;
   setHtml(el, `
-  <div class="proj-grid">
-  <div class="proj-main">
+  <div class="proj-page">
   <div class="card proj-hero">
     <div class="proj-top">
       <span class="cat-dot" style="background:var(--cat-${catKey(p.category)})"></span>
@@ -148,16 +225,17 @@ export function renderProjectPage() {
         ${metaBits.length ? `<div class="proj-meta">${esc(metaBits.join(' · '))}</div>` : ''}</div>
       ${stateBadge(p)}
     </div>
-    <dl class="facts">
-      ${p.court ? `<dt>机构</dt><dd>${esc(p.court)}</dd>` : ''}
-      ${p.stage && p.stage !== 'unknown' && !procLine ? `<dt>阶段</dt><dd>${esc(p.stage)}</dd>` : ''}
-      ${procLine}
-      ${presFact(p)}
-      ${p.lead_lawyer ? `<dt>承办</dt><dd>${esc(p.lead_lawyer)}</dd>` : ''}
-      ${p.notes ? `<dt>备注</dt><dd>${esc(p.notes)}</dd>` : ''}
-      <dt>案卷</dt><dd class="path-line"><span class="path">${esc(p.root)}</span><button class="chip-btn" data-act="copy-path" data-id="${esc(p.id)}">复制路径</button></dd>
+    <dl class="facts facts-grid">
+      ${p.court ? `<div><dt>${p.category === 'litigation' ? '法院 / 机构' : '机构'}</dt><dd>${esc(p.court)}</dd></div>` : ''}
+      ${p.stage && p.stage !== 'unknown' && !procLine ? `<div><dt>阶段</dt><dd>${esc(p.stage)}</dd></div>` : ''}
+      ${procLine ? `<div class="wide">${procLine}</div>` : ''}
+      ${presFact(p) ? `<div class="wide">${presFact(p)}</div>` : ''}
+      ${p.lead_lawyer ? `<div><dt>承办</dt><dd>${esc(p.lead_lawyer)}</dd></div>` : ''}
+      ${p.notes ? `<div class="wide"><dt>备注</dt><dd>${esc(p.notes)}</dd></div>` : ''}
+      <div class="wide"><dt>案卷位置</dt><dd class="path-line"><span class="path" title="${esc(p.root)}">${esc(p.root)}</span><button class="chip-btn" data-act="copy-path" data-id="${esc(p.id)}">复制</button></dd></div>
     </dl>
     ${presBanner(p)}
+    ${kpiHtml}
     <div class="actions proj-actions">
       ${p.category === 'litigation' ? '<button class="btn xs outline" data-act="proc-open" data-id="ID">程序</button>' : ''}
       <button class="btn xs outline" data-act="dl-open" data-id="ID">期限${dls.length ? `<span class="n">${dls.length}</span>` : ''}</button>
@@ -167,28 +245,7 @@ export function renderProjectPage() {
       <button class="btn xs outline" data-act="edit" data-id="ID">编辑信息</button>
     </div>
   </div>
-  ${itemCard ? `<div class="card">
-    <div class="card-title">事项<span class="muted">点一行进入该事项</span>
-      ${IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}" title="先选事项，新会话自动挂到该事项下">＋ 新会话</button>` : ''}</div>
-    ${itemRows}
-  </div>
-  <div class="card">
-    <div class="card-title">会话<span class="muted">未挂事项的在前 · 点「移动」改挂或解除</span></div>
-    ${sessBody}
-  </div>` : `<div class="card">
-    <div class="card-title">会话<span class="muted">点一行切到该对话</span>
-      ${IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}">＋ 新会话</button>` : ''}</div>
-    ${sessBody}
-  </div>`}
-  </div>
-  <div class="proj-side">
-  <div class="card">
-    <div class="card-title">期限<span class="muted">最近在前</span>
-      <button class="btn xs outline" data-act="dl-open" data-id="ID">登记 / 管理</button></div>
-    ${dlRows}
-  </div>
-  ${outputsCard(ws?.kind === 'ok' ? ws.outputs : [], p)}
-  </div>
+  ${grid}
   </div>`.replaceAll('data-id="ID"', `data-id="${esc(p.id)}"`));
 }
 
@@ -207,20 +264,22 @@ export function renderItemPage() {
   const mine = all.filter((s) => s.item_rel === state.itemRel);
   const sessRows = mine.length
     ? `<div class="sess-scroll">${mine.map((s) => sessRow(p, s, { movable: true })).join('')}</div>`
-    : '<div class="ag-empty">这个事项还没有挂会话——点「＋ 新会话」开的会话会自动挂到这里；开在别处的会话，可在项目页会话清单里点「移动」挪过来</div>';
+    : '<div class="ag-empty">这个事项还没有会话——点「＋ 新会话」开的会话会自动归到这里；在别处开的会话，可到项目页点「移动」挪过来</div>';
+  const fmtDate = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); return m ? `${Number(m[1])}年${Number(m[2])}月${Number(m[3])}日` : ''; };
+  const outputs = ws?.kind === 'ok' ? ws.outputs : [];
   setHtml(el, `
-  <div class="proj-grid">
-  <div class="proj-main">
+  <div class="proj-page">
   <div class="card proj-hero">
     <div class="proj-top">
       <span class="cat-dot" style="background:var(--cat-${catKey(p.category)})"></span>
       <div class="proj-namebox"><b class="proj-name" title="${esc(label)}">${esc(label)}</b>
-        <div class="proj-meta">${esc(p.name)} · ${esc(cat)}${info?.date ? ` · ${esc(info.date)}` : ''}</div></div>
+        <div class="proj-meta">${esc(p.name)}</div></div>
       ${p.running ? RUN_LABEL : ''}
     </div>
-    <dl class="facts">
-      <dt>目录</dt><dd><span class="path">${esc(state.itemRel)}</span></dd>
-      ${info ? `<dt>文件</dt><dd>客户件 ${info.files?.client || 0} · 工作件 ${info.files?.work || 0}</dd>` : ''}
+    <dl class="facts facts-grid">
+      <div><dt>事项类型</dt><dd>${esc(cat)}</dd></div>
+      ${info?.date ? `<div><dt>建立于</dt><dd>${esc(fmtDate(info.date))}</dd></div>` : ''}
+      ${info ? `<div><dt>客户文件</dt><dd>${info.files?.client || 0} 份</dd></div><div><dt>工作成果</dt><dd>${info.files?.work || 0} 份</dd></div>` : ''}
     </dl>
     <div class="actions proj-actions">
       <button class="btn xs outline" data-act="go-back" data-to="proj">‹ 项目页</button>
@@ -230,13 +289,12 @@ export function renderItemPage() {
       ${IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new-item" data-id="${esc(p.id)}" data-root="${esc(p.root)}" data-rel="${esc(state.itemRel)}">＋ 新会话</button>` : ''}
     </div>
   </div>
+  <div class="proj-row">
   <div class="card">
-    <div class="card-title">会话<span class="muted">挂在本事项下的对话 · 点「移动」可改挂或移出</span></div>
+    <div class="card-title">会话${mine.length ? `<span class="cnt-badge">${mine.length}</span>` : ''}<span class="muted">本事项下的对话 · 「移动」可改归属</span></div>
     ${sessRows}
   </div>
-  </div>
-  <div class="proj-side">
-  ${outputsCard(ws?.kind === 'ok' ? ws.outputs : [], p, state.itemRel)}
+  ${outputsCard(outputs, p, ws?.kind !== 'ok' && ws?.kind !== 'error')}
   </div>
   </div>`);
 }
@@ -295,6 +353,15 @@ function newSession(root, itemRel = '') {
 }
 
 on({
+  'out-filter': (el) => { state.outFilter = el.dataset.v; renderSafe(() => (state.view === 'item' ? renderItemPage() : renderProjectPage())); },
+  'pk-jump': (el) => {
+    const t = document.getElementById(el.dataset.to);
+    if (!t) return;
+    t.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    t.classList.remove('flash');
+    void t.offsetWidth;
+    t.classList.add('flash');
+  },
   'sess-open': (el) => {
     if (!IN_DRAWER) return toast('原生面板里请在左侧工作台区块切会话');
     toInject({ type: 'lawdesk:open-session', root: el.dataset.root, task_id: el.dataset.task });

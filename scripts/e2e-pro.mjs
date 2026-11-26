@@ -7,7 +7,8 @@
 //   zcode:// 深链只剩 helper 不可用时兜底，正常流程一个都不发；
 //   0.5.15 未读专属行后：侧栏只列「待查看」（运行中/当前案归原生列表），会话跳转走抽屉沉浸页会话卡
 //   （lawdesk:open-session → 代理点击原生行），「＋ 新会话」＝沉浸页会话卡按钮（lawdesk:new-session）。
-//   0.5.31 起「＋新会话」先走官方通道（面板 → 注入层 → helper /api/start-draft → 仿扩展领 startDraft → 仿 ZCode 开草稿预填），
+//   1.1.0 起「＋新会话」不走官方通道（真机 startDraft 不认目标工作区），扩展在线也点分区原生按钮；下行为 0.5.31 旧说明：
+//   （旧）「＋新会话」先走官方通道（面板 → 注入层 → helper /api/start-draft → 仿扩展领 startDraft → 仿 ZCode 开草稿预填），
 //   扩展离线才退回备用路径（点分区原生「新建任务」+ 按主区顶栏 draft 标记认草稿 + 预填）；
 //   会话→事项归属改由 helper 按「会话创建时间不早于意图」配对（④′-1 是旧实现把旧会话改挂的回归）。
 // 用法：node scripts/e2e-pro.mjs [截图目录]
@@ -365,7 +366,7 @@ try {
   await boardFrame.waitForFunction(() => /诉讼/.test(document.querySelector('#crumb')?.textContent || ''), null, { timeout: 8000 });
   await boardFrame.locator('.item', { hasText: '劳动争议' }).locator('.title[data-act="focus-proj"]').click();
   await boardFrame.waitForFunction(() => /劳动争议/.test(document.querySelector('.proj-name')?.textContent || ''), null, { timeout: 8000 });
-  await boardFrame.locator('.proj-grid [data-act="sess-new"]').click();
+  await boardFrame.locator('.proj-page [data-act="sess-new"]').click();
   await page.waitForFunction((n) => window.__ows.length > n, owsBefore, { timeout: 8000 });
   await page.waitForFunction(() => document.getElementById('view').dataset.view.startsWith('newtask:'), null, { timeout: 10000 });
   assert.match(await view(), /^newtask:pid-/, '空工作区经官方事件确认后，最终落到新任务草稿（不再停在 project）');
@@ -376,13 +377,15 @@ try {
 
   // ④ 「＋ 新会话」走面板（v0.5.15 起侧栏不再有 ＋）：回看板 → 分类页进 counsel 沉浸页 →「＋ 新会话」
   //    → 顾问项目先弹「挂在哪个事项」选择器（0.4.22 定案）→ 选季度合同审查 → np-go 带 item_rel
-  //    0.5.31 起先走官方通道：注入层登记意图 → helper /api/start-draft → 仿扩展领到 startDraft →（真机是 ZCode 自己）
-  //    开草稿并预填——全程不点侧栏原生按钮、不往输入框打字
+  //    1.1.0 起（实测 workbench.startDraft 不认目标工作区，会话落到别的工作区挂不上事项）：
+  //    扩展在线也不走官方通道——注入层登记意图 → 点该案分区原生「新建任务」→ 主区草稿 → 预填事项目录；
+  //    扩展照常上报可见会话，helper 据此把意图绑到这张草稿
   //    （0.4.26 起进行中行直通对话，进沉浸页改走分类页项目卡标题）
   helperOrigin = 'http://127.0.0.1:' + fs.readFileSync(path.join(process.env.LAWDESK_HOME, 'helper-port'), 'utf8').trim();
   fakeExt.start();
   const owsBefore4 = await page.evaluate(() => window.__ows.length); // ⑤ 已经 spawn 过一次：这里比的是「没有新增」
   await page.evaluate(() => { window.__cmds.length = 0; window.__nextDraftId = 's_new2'; });
+  for (let i = 0; i < 20; i++) { await page.waitForTimeout(150); } // 让仿扩展先心跳登记上（确认「在线也不派 startDraft」）
   await exitFull();
   await page.click('#lawdesk-block .lw-head');
   await boardFrame.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 8000 });
@@ -390,28 +393,25 @@ try {
   await boardFrame.waitForFunction(() => /顾问/.test(document.querySelector('#crumb')?.textContent || ''), null, { timeout: 8000 });
   await boardFrame.locator('.item', { hasText: '集团' }).locator('.title[data-act="focus-proj"]').click();
   await boardFrame.waitForFunction(() => /集团/.test(document.querySelector('.proj-name')?.textContent || ''), null, { timeout: 8000 });
-  await boardFrame.locator('.proj-grid [data-act="sess-new"]').click();
+  await boardFrame.locator('.proj-page [data-act="sess-new"]').click();
   await boardFrame.waitForSelector('#np-item', { timeout: 8000 });
   await boardFrame.selectOption('#np-item', { label: '合同审核 · 季度合同审查' });
   assert.match(await boardFrame.$eval('#np-item', (e) => e.selectedOptions[0]?.textContent || ''), /季度合同审查/, '选择器可明确选择季度合同审查');
   await boardFrame.click('[data-act="np-go"]');
-  // 仿扩展要先心跳登记上（存活窗口 1.5 秒），helper 才会派指令；领到即为走通
-  for (let i = 0; i < 40 && !fakeExt.cmds.includes('startDraft'); i++) await page.waitForTimeout(250);
-  assert.ok(fakeExt.cmds.includes('startDraft'), `官方通道：helper 把 startDraft 派给了扩展（cmds=${fakeExt.cmds.join(',')}）`);
-  assert.equal(fakeExt.last?.text, `工作目录：${couItem}`, 'startDraft 带事项绝对目录');
-  assert.equal(fakeExt.last?.workspacePath, counsel.root, 'startDraft 指定目标工作区');
+  await page.waitForFunction(() => window.__cmds.includes('native-create-task:pid-cou'), null, { timeout: 6000 });
   await page.waitForFunction(() => document.getElementById('view').dataset.view === 'newtask:pid-cou', null, { timeout: 5000 });
-  await page.waitForFunction((dir) => document.querySelector('textarea')?.value === `工作目录：${dir}`, couItem, { timeout: 5000 });
+  await page.waitForFunction((dir) => document.querySelector('textarea')?.value === `工作目录：${dir}`, couItem, { timeout: 8000 });
   assert.equal(await page.$eval('textarea', (e) => e.value), `工作目录：${couItem}`, '事项新会话自动预填事项绝对目录（不自动发送）');
-  assert.equal(await page.evaluate(() => window.__extDrafts), 1, 'ZCode（仿）自己开了草稿并落了文字');
-  assert.ok(!(await page.evaluate(() => window.__cmds)).some((c) => c === 'native-create-task:pid-cou'), '官方通道不点侧栏原生按钮');
-  assert.equal(await page.evaluate(() => window.__ows.length), owsBefore4, '官方通道零 spawn');
+  assert.ok(!fakeExt.cmds.includes('startDraft'), `扩展在线也不走 startDraft（cmds=${fakeExt.cmds.join(',')}）`);
+  assert.equal(await page.evaluate(() => window.__extDrafts), 0, '没有经官方通道开草稿');
+  assert.equal(await page.evaluate(() => window.__ows.length), owsBefore4, '原生按钮路径零 spawn');
   await page.waitForFunction(() => !document.getElementById('lawdesk-drawer').classList.contains('open'), null, { timeout: 4000 });
-  // 意图已登记，并绑定到刚开的那张草稿
+  // 意图已登记；扩展上报可见草稿（真机是 workbench.onDidChange 推送）→ 绑定到这张草稿
   const intent = store.sessionIntents()[0];
   assert.ok(intent && intent.root === counsel.root && /季度合同审查$/.test(intent.item_rel), '意图已登记到 helper');
+  await fakeExt.report(await page.evaluate(() => mockSessions()));
   for (let i = 0; i < 20 && store.sessionIntents()[0]?.draft_id !== 's_new2'; i++) await page.waitForTimeout(200);
-  assert.equal(store.sessionIntents()[0]?.draft_id, 's_new2', 'startDraft 返回的草稿绑定到意图');
+  assert.equal(store.sessionIntents()[0]?.draft_id, 's_new2', '原生按钮开的草稿经扩展上报绑定到意图');
 
   // ④′-1 乱跑回归（用户 2026-11-24 报）：意图还在等的时候，用户点开了同项目下的旧会话 s_cou、它今天又有更新——
   //    旧实现按「选中行 / 更新时间」认会话，会把 s_cou 改挂到新事项（真机 sess_ae97c11f 就是这样被挂错的）。
@@ -451,7 +451,7 @@ try {
   await boardFrame.locator('.rail-btn[data-cat="counsel"]').click();
   await boardFrame.waitForFunction(() => /顾问/.test(document.querySelector('#crumb')?.textContent || ''), null, { timeout: 8000 });
   await boardFrame.locator('.item', { hasText: '集团' }).locator('.title[data-act="focus-proj"]').click();
-  await boardFrame.waitForSelector('.proj-grid [data-act="go-item"]', { timeout: 10000 });
+  await boardFrame.waitForSelector('.proj-page [data-act="go-item"]', { timeout: 10000 });
   // 事项视觉分组：新建未开工进「待处理」并有状态签；季度事项进最近工作；历史事项进其他且降权
   await boardFrame.waitForSelector('.item-group.attention .item-flag', { timeout: 8000 });
   assert.match(await boardFrame.$eval('.item-group.attention', (e) => e.textContent), /新建施工合同审查/, '新建未开工事项进入待处理组');
@@ -460,9 +460,9 @@ try {
   assert.match(await boardFrame.$eval('.item-group.recent', (e) => e.textContent), /季度合同审查/, '近期有会话事项进入最近工作组');
   assert.match(await boardFrame.$eval('.item-group.other', (e) => e.textContent), /历史合同咨询/, '低优先级事项进入其他事项组');
   assert.ok(await boardFrame.$eval('.item-group.other .ps-row', (e) => Number(getComputedStyle(e).opacity) < 1), '其他事项视觉降权');
-  await boardFrame.locator('.proj-grid [data-act="go-item"][data-rel$="季度合同审查"]').click();
+  await boardFrame.locator('.proj-page [data-act="go-item"][data-rel$="季度合同审查"]').click();
   await boardFrame.waitForFunction(() => /季度合同审查/.test(document.querySelector('.proj-name')?.textContent || ''), null, { timeout: 8000 });
-  await boardFrame.waitForFunction(() => !!document.querySelector('.proj-grid .ps-row[data-task="s_new2"]'), null, { timeout: 12000 });
+  await boardFrame.waitForFunction(() => !!document.querySelector('.proj-page .ps-row[data-task="s_new2"]'), null, { timeout: 12000 });
   assert.match(await boardFrame.$eval('#crumb', (e) => e.textContent), /集团/, '事项页面包屑带项目名');
   // ④″a 会话移动（0.4.49，用户报「会话不能移动到别的事项」）：事项页会话行「移动」→ 挂到别的事项 →
   //     本事项页不再列它 → 项目页「新建施工合同审查」计 1 个会话、会话清单里带事项名
@@ -473,14 +473,14 @@ try {
   await boardFrame.click('[data-act="sess-move-save"]');
   for (let i = 0; i < 20 && !/新建施工合同审查$/.test(store.sessionLinks().s_new2?.item_rel || ''); i++) await page.waitForTimeout(200);
   assert.match(store.sessionLinks().s_new2?.item_rel || '', /新建施工合同审查$/, 'session_link 把会话改挂到别的事项');
-  await boardFrame.waitForFunction(() => !document.querySelector('.ps-row[data-task="s_new2"]') && /可在项目页/.test(document.querySelector('.ag-empty')?.textContent || ''), null, { timeout: 12000 });
+  await boardFrame.waitForFunction(() => !document.querySelector('.ps-row[data-task="s_new2"]') && /可到项目页/.test(document.querySelector('.ag-empty')?.textContent || ''), null, { timeout: 12000 });
   // ④″ 事项页返回项目页（用户报「顾问项目的返回案件失效」回归检查）：
   //     点 hero「‹ 项目页」→ 应回项目专注页（有事项行、无事项页按钮）
   await boardFrame.locator('[data-act="go-back"][data-to="proj"]').first().click();
-  await boardFrame.waitForFunction(() => !!document.querySelector('.proj-grid [data-act="go-item"]') && !document.querySelector('[data-act="item-rename"]'), null, { timeout: 8000 });
+  await boardFrame.waitForFunction(() => !!document.querySelector('.proj-page [data-act="go-item"]') && !document.querySelector('[data-act="item-rename"]'), null, { timeout: 8000 });
   // ④″b 回到项目页：「新建施工合同审查」计 1 个会话；会话清单「已挂事项」组里带着事项名，再把它移回季度合同审查
   await boardFrame.waitForFunction(() => !!document.querySelector('.sess-line.has-move .sess-item-tag'), null, { timeout: 12000 });
-  assert.match(await boardFrame.$eval('.proj-grid [data-act="go-item"][data-rel$="新建施工合同审查"]', (e) => e.textContent), /会话 1/, '目标事项的挂接会话数 +1');
+  assert.match(await boardFrame.$eval('.proj-page [data-act="go-item"][data-rel$="新建施工合同审查"]', (e) => e.textContent), /会话 1/, '目标事项的挂接会话数 +1');
   const movedLine = boardFrame.locator('.sess-line', { has: boardFrame.locator('.sess-move[data-task="s_new2"]') });
   assert.match(await movedLine.locator('.sess-item-tag').textContent(), /新建施工合同审查/, '已挂事项的会话行带事项名');
   await boardFrame.locator('.sess-move[data-task="s_new2"]').click();
@@ -501,7 +501,7 @@ try {
   //     ZCode 开了草稿（主区已是空对话），但上一个工作区那条会话的高亮行还留在侧栏——旧判据「侧栏没有选中行」
   //     整整 8 秒不成立，提示「没确认到空白输入框」。现在按主区顶栏的 draft 标记认草稿，照样预填。
   await page.waitForTimeout(1800); // 扩展存活窗口（测试里 1.5 秒）过去，helper 才按离线处理
-  assert.deepEqual(fakeExt.cmds, ['startDraft'], '此时没有新的指令派给扩展');
+  assert.ok(!fakeExt.cmds.includes('startDraft'), '全程没有 startDraft 派给扩展');
   await page.evaluate(() => { window.__keepSel = true; }); // 仿 ZCode：开新草稿时不清上一个工作区/会话的选中态
   await page.evaluate(() => { const s = SECTIONS.find((x) => x.pid === 'pid-cou'); if (s) { s.open = true; render(); } });
   await page.click('li[data-task-item-key$=":s_cou"]'); // 用户此前停在 counsel 的旧会话上
@@ -514,7 +514,7 @@ try {
   await boardFrame.waitForFunction(() => /顾问/.test(document.querySelector('#crumb')?.textContent || ''), null, { timeout: 8000 });
   await boardFrame.locator('.item', { hasText: '集团' }).locator('.title[data-act="focus-proj"]').click();
   await boardFrame.waitForFunction(() => /集团/.test(document.querySelector('.proj-name')?.textContent || ''), null, { timeout: 8000 });
-  await boardFrame.locator('.proj-grid [data-act="sess-new"]').click();
+  await boardFrame.locator('.proj-page [data-act="sess-new"]').click();
   await boardFrame.waitForSelector('#np-item', { timeout: 8000 });
   await boardFrame.selectOption('#np-item', { label: '不挂事项（项目级会话）' });
   await boardFrame.click('[data-act="np-go"]');
@@ -534,19 +534,19 @@ try {
   await boardFrame.waitForFunction(() => /专项/.test(document.querySelector('#crumb')?.textContent || ''), null, { timeout: 8000 });
   await boardFrame.locator('.item', { hasText: '股权收购尽调' }).locator('.title[data-act="focus-proj"]').click();
   await boardFrame.waitForFunction(() => /股权收购尽调/.test(document.querySelector('.proj-name')?.textContent || ''), null, { timeout: 8000 });
-  await boardFrame.waitForSelector('.proj-grid [data-act="go-item"]', { timeout: 10000 });
-  assert.match(await boardFrame.$eval('.proj-grid [data-act="go-item"]', (e) => e.textContent), /标的公司章程网核/, '专项项目页列事项行');
-  assert.match(await boardFrame.$eval('.proj-grid [data-act="go-item"] .badge', (e) => e.textContent), /研究与分析/, '事项行带类别徽标');
-  await boardFrame.locator('.proj-grid [data-act="sess-new"]').click();
+  await boardFrame.waitForSelector('.proj-page [data-act="go-item"]', { timeout: 10000 });
+  assert.match(await boardFrame.$eval('.proj-page [data-act="go-item"]', (e) => e.textContent), /标的公司章程网核/, '专项项目页列事项行');
+  assert.match(await boardFrame.$eval('.proj-page [data-act="go-item"] .badge', (e) => e.textContent), /研究与分析/, '事项行带类别徽标');
+  await boardFrame.locator('.proj-page [data-act="sess-new"]').click();
   await boardFrame.waitForSelector('#np-item', { timeout: 8000 });
   assert.match(await boardFrame.$eval('#np-item option', (e) => e.textContent), /研究与分析/, '新会话选择器列出专项事项');
   await boardFrame.click('#modal-root .modal-head [data-act="modal-close"]'); // 只验选择器，不真发起（该案没挂 mock 分区）
   await boardFrame.waitForFunction(() => !document.querySelector('#modal-root .modal-overlay'), null, { timeout: 3000 });
-  await boardFrame.locator('.proj-grid [data-act="go-item"]').first().click();
+  await boardFrame.locator('.proj-page [data-act="go-item"]').first().click();
   await boardFrame.waitForFunction(() => /标的公司章程网核/.test(document.querySelector('.proj-name')?.textContent || ''), null, { timeout: 8000 });
   assert.match(await boardFrame.$eval('#crumb', (e) => e.textContent), /股权收购尽调/, '专项事项页面包屑带项目名');
   await boardFrame.locator('[data-act="go-back"][data-to="proj"]').first().click();
-  await boardFrame.waitForFunction(() => !!document.querySelector('.proj-grid [data-act="go-item"]'), null, { timeout: 8000 });
+  await boardFrame.waitForFunction(() => !!document.querySelector('.proj-page [data-act="go-item"]'), null, { timeout: 8000 });
 
   // ⑥ 运行中不占行（原生转圈信号上来了也不占）：挂回 s_new 转圈并展开 lit 分区 → lit 行始终不出现
   //    （① 里 openCaseLatest→openSession 已把 lit 分区展开过，这里直接改 mock 状态重渲染，避免再点 toggle 把它收起）

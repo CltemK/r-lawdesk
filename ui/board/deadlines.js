@@ -76,12 +76,12 @@ function renderDlModal() {
     return `<div class="dlrow ${dlDone(d) ? 'done' : ''} ${s.focus === d.id ? 'focus' : ''}">
       <span class="ag-bar t-${dlTone(d)}"></span>
       <div class="dl-main">
-        <div class="dl-title" title="${esc(d.basis || d.title)}">${esc(d.title)}${d.verified ? '<span class="badge ok-badge">已核验</span>' : '<span class="badge warn-badge" title="日期未回原件核对">未核验</span>'}</div>
-        <div class="muted">${esc(d.date)} · <span class="t-${dlTone(d)}">${daysLabel(d)}</span>${d.rule ? ` · ${esc(d.rule)}` : ''}</div>
+        <div class="dl-title" title="${esc(d.basis || d.title)}">${esc(d.title)}${d.verified ? '<span class="badge ok-badge">已核对</span>' : '<span class="badge warn-badge" title="日期未回原件核对">待核对</span>'}</div>
+        <div class="muted">${esc(d.date)} · <span class="t-${dlTone(d)}">${daysLabel(d)}</span></div>
       </div>
       <div class="dl-ops">
         <button class="btn xs ghost" data-act="dl-toggle" data-dl="${esc(d.id)}" data-st="${dlDone(d) ? 'open' : 'closed'}">${dlDone(d) ? '重开' : '办结'}</button>
-        <button class="btn xs ghost" data-act="dl-edit" data-dl="${esc(d.id)}" title="改日期 / 标记核验">修改</button>
+        <button class="btn xs ghost" data-act="dl-edit" data-dl="${esc(d.id)}" title="改日期 / 标记已核对">修改</button>
         <button class="btn xs ghost danger" data-act="dl-del" data-dl="${esc(d.id)}">${s.armed === d.id ? '确认删除' : '删除'}</button>
       </div>
     </div>`;
@@ -105,7 +105,7 @@ function renderDlModal() {
         </div>
         <div class="dl-calc" id="dl-calc"></div>
         <div class="dl-line"><span class="note" id="dl-basis">非诉讼期限按约定/计划自由登记；改动即时生效</span><button class="btn primary" data-act="dl-rule-add" style="margin-left:auto">登记</button></div>` : `
-        <select id="dl-rule" data-act="dl-rule">${deadlineRules().map((x) => `<option value="${esc(x.id)}" ${x.id === s.rule ? 'selected' : ''}>${esc(`${x.id}  ${x.name}（${shortPeriod(x.period)}）`)}</option>`).join('')}</select>
+        <select id="dl-rule" data-act="dl-rule">${deadlineRules().map((x) => `<option value="${esc(x.id)}" ${x.id === s.rule ? 'selected' : ''}>${esc(`${x.name}（${shortPeriod(x.period)}）`)}</option>`).join('')}</select>
         <div class="dl-grid" id="dl-asset-row" ${r?.auto_by_asset ? '' : 'hidden'}>
           <div><label>财产类型（决定期限长短）</label><select id="dl-asset" data-act="dl-asset">${Object.entries(r?.auto_by_asset || ruleById('R06')?.auto_by_asset || {}).map(([k, v]) => `<option value="${esc(k)}" ${k === s.asset ? 'selected' : ''}>${esc(`${v.label}（${v.n}${v.unit}）`)}</option>`).join('')}</select></div>
           <div class="note" style="align-self:end">一份裁定涉及多类财产的，每类各登记一条</div>
@@ -118,7 +118,7 @@ function renderDlModal() {
         <div class="dl-line"><span class="note" id="dl-basis"></span><button class="btn primary" data-act="dl-rule-add" style="margin-left:auto">登记</button></div>`}
       </div>`}
     </div>
-    <div class="modal-foot"><span class="note">存 _case_state.json（与 lawdesk-casebench 共用）；改动即时生效。推算不顺延节假日，登记后为「未核验」，请回原件核对。</span><button class="btn ghost" data-act="modal-close">关闭</button></div>`;
+    <div class="modal-foot"><span class="note">保存在项目文件夹里，改动即时生效。推算不顺延节假日，登记后为「待核对」，请回原件核对。</span><button class="btn ghost" data-act="modal-close">关闭</button></div>`;
 }
 
 /** 规则 / 日期变动：只改标签与推算结果，不重绘（保住输入）。非诉讼项目自由填报，无规则可同步。 */
@@ -206,7 +206,7 @@ async function registerDeadline(btn) {
     if (!date) return toast(r.auto_by_asset ? '请填查封/冻结实施之日' : auto ? '请填起算日（如判决书送达日）' : '请填文书载明的截止日');
     const assetLabel = r.auto_by_asset ? `保全到期·${auto.label}（届满前办续行）` : '';
     args = { project: s.pid, rule: r.id, title: withNote(assetLabel || r.name), ...(auto ? { event_date: date } : { date }), ...(r.auto_by_asset ? { asset: s.asset } : {}) };
-    if (auto) tail = '（未顺延节假日，请核验）';
+    if (auto) tail = '（未顺延节假日，请回原件核对）';
     ms = 4500;
   }
   await withBtn(btn, async () => {

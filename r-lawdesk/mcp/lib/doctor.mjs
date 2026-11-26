@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { PRESETS, STAGING_DIR } from './presets.mjs';
 import { getConfig, readJson } from './store.mjs';
@@ -72,9 +73,26 @@ function readText(f) {
 }
 
 function frontmatterName(text, fallback) {
-  const m = text.match(/^---\s*\n([\s\S]*?)\n---/);
+  const m = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
   const n = m && m[1].match(/^name:\s*(.+)$/m);
   return n ? n[1].trim().replace(/^["']|["']$/g, '') : fallback;
+}
+
+/** frontmatter 的 description（支持单行与 > / | 折叠块），压成一行、截 160 字。 */
+function frontmatterDesc(text) {
+  const m = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
+  if (!m) return '';
+  const lines = m[1].split(/\r?\n/);
+  const i = lines.findIndex((l) => /^description:/.test(l));
+  if (i < 0) return '';
+  let v = lines[i].replace(/^description:\s*/, '').trim();
+  if (!v || v === '>' || v === '|' || v === '>-' || v === '|-') {
+    const more = [];
+    for (let j = i + 1; j < lines.length && /^\s+\S/.test(lines[j]); j++) more.push(lines[j].trim());
+    v = more.join(' ');
+  }
+  v = v.replace(/^["']|["']$/g, '').replace(/\s+/g, ' ').trim();
+  return v.length > 160 ? `${v.slice(0, 158)}…` : v;
 }
 
 /** 技能目录下要看的文件：SKILL.md + references/*.md + assets/presets/*.json。 */
@@ -99,7 +117,7 @@ function findSkills(libraryRoot) {
       if (seen.has(real)) continue;
       seen.add(real);
       const text = readText(md);
-      skills.push({ name: frontmatterName(text, path.basename(s)), dir: s, scope });
+      skills.push({ name: frontmatterName(text, path.basename(s)), dir: s, scope, root: dir });
     }
   }
   return skills;
@@ -217,6 +235,154 @@ function checkCommands() {
   return issues;
 }
 
+// ---------------------------------------------------------------- 技能清单 / MinerU / MCP（设置页「技能」「MCP 服务」「文档识别」）
+
+const BUNDLED_SKILLS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills');
+const LEGAL_RE = /法律|律师|律所|案件|案卷|诉讼|仲裁|合同|证据|判决|裁判|裁定|检索|尽调|合规|文书|起诉|答辩|法规|类案|执行|工商|企业信息|legal|lawyer|\blaw\b|contract|litigation|court|casebench/i;
+const DOC_RE = /mineru|\bocr\b|pdf|docx|xlsx|pptx|word|excel|文档|扫描|表格|图表|可视化/i;
+/** 用户可停用的技能根：只限用户级与工作区的 .zcode/skills、.agents/skills（插件技能由插件管理，不动）。 */
+const TOGGLE_SCOPES = new Set(['用户', '工作区']);
+const disabledRootOf = (skillsRoot) => path.join(path.dirname(skillsRoot), 'skills-disabled');
+
+function topicOf(name, desc) {
+  const t = `${name} ${desc}`;
+  if (LEGAL_RE.test(t)) return 'legal';
+  if (DOC_RE.test(t)) return 'doc';
+  return 'other';
+}
+
+/** 全部技能（含工作台自带、已停用的），供设置页列表：{name, desc, scope, dir, topic, bundled, disabled, togglable}。 */
+export function skillInventory(libraryRoot) {
+  const out = [];
+  const push = (dir, scope, extra = {}) => {
+    const text = readText(path.join(dir, 'SKILL.md'));
+    if (!text) return;
+    const name = frontmatterName(text, path.basename(dir));
+    const desc = frontmatterDesc(text);
+    out.push({ name, desc, scope, dir, topic: topicOf(name, desc), bundled: false, disabled: false, togglable: false, ...extra });
+  };
+  for (const s of safeDirs(BUNDLED_SKILLS)) push(s, '工作台自带', { bundled: true });
+  for (const s of findSkills(libraryRoot)) {
+    push(s.dir, s.scope, { togglable: TOGGLE_SCOPES.has(s.scope) });
+  }
+  // 已停用（本工作台停用＝把技能目录挪到同级 skills-disabled/，ZCode 不再发现；启用再挪回）
+  const seenRoots = new Set();
+  for (const { dir, scope } of skillRoots(libraryRoot)) {
+    if (!TOGGLE_SCOPES.has(scope)) continue;
+    const off = disabledRootOf(dir);
+    if (seenRoots.has(off)) continue;
+    seenRoots.add(off);
+    for (const s of safeDirs(off)) push(s, scope, { disabled: true, togglable: true, enable_to: path.join(dir, path.basename(s)) });
+  }
+  return out;
+}
+
+/** 停用 / 启用一个用户级或工作区技能（目录在 skills ↔ skills-disabled 之间平移，可逆）。 */
+export function toggleSkill(dir, enable) {
+  const { library_root: libraryRoot } = getConfig();
+  const target = path.resolve(String(dir || ''));
+  const roots = skillRoots(libraryRoot).filter((r) => TOGGLE_SCOPES.has(r.scope));
+  const inRoot = (root) => path.dirname(target) === path.resolve(root);
+  let from;
+  let to;
+  if (enable) {
+    const r = roots.find((x) => inRoot(disabledRootOf(x.dir)));
+    if (!r) throw new Error('这个技能不在可启用的位置（只管理用户级与工作区技能）');
+    from = target;
+    to = path.join(r.dir, path.basename(target));
+  } else {
+    const r = roots.find((x) => inRoot(x.dir));
+    if (!r) throw new Error('只能停用用户级或工作区技能；插件自带的技能请在 ZCode 插件管理里处理');
+    from = target;
+    to = path.join(disabledRootOf(r.dir), path.basename(target));
+  }
+  if (!fs.existsSync(path.join(from, 'SKILL.md'))) throw new Error(`找不到技能：${from}`);
+  if (fs.existsSync(to)) throw new Error(`目标位置已有同名目录：${to}`);
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.renameSync(from, to);
+  cache = { at: 0, key: '', data: null };
+  return { from, to, enabled: !!enable };
+}
+
+/** PATH 上找可执行文件（不起子进程）；另补几处常见的全局安装目录（ZCode 拉起的进程 PATH 可能比终端短）。 */
+function which(bin) {
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  const extra = process.platform === 'win32'
+    ? [process.env.APPDATA && path.join(process.env.APPDATA, 'npm'), process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Python')]
+    : [path.join(os.homedir(), '.npm-global', 'bin'), path.join(os.homedir(), '.local', 'bin'), '/usr/local/bin', '/opt/homebrew/bin'];
+  const dirs = [...String(process.env.PATH || '').split(path.delimiter), ...extra].filter(Boolean);
+  for (const d of dirs) {
+    for (const e of exts) {
+      const f = path.join(d, bin + e);
+      try { if (fs.statSync(f).isFile()) return f; } catch { /* 下一个 */ }
+    }
+  }
+  return '';
+}
+
+/** MinerU 就绪情况：技能（mineru）、云端客户端 mineru-open-api、本机解析 mineru、云端 token。 */
+export function mineruStatus(skills) {
+  const skill = (skills || []).find((s) => /mineru/i.test(s.name) && !s.disabled) || null;
+  const cli = which('mineru-open-api');
+  const local = which('mineru');
+  const token = !!process.env.MINERU_TOKEN || fs.existsSync(path.join(os.homedir(), '.mineru', 'config.yaml'));
+  const level = local ? 'local' : (skill && cli) ? 'cloud' : (skill || cli) ? 'partial' : 'none';
+  return {
+    level, ready: level === 'local' || level === 'cloud',
+    skill: skill ? { name: skill.name, scope: skill.scope, dir: skill.dir } : null,
+    cli, local, token,
+  };
+}
+
+function mcpFiles(libraryRoot) {
+  const files = [];
+  for (const h of homeRoots()) {
+    for (const rel of [
+      ['.zcode', 'mcp.json'], ['.zcode', 'mcp_settings.json'], ['.zcode', 'settings.json'], ['.zcode', 'config.json'],
+      ['.zcode', 'cli', 'mcp.json'], ['.zcode', 'cli', 'settings.json'], ['.zcode', 'cli', 'config.json'], ['.zcode', 'cli', '.claude.json'],
+      ['.zcode.json'],
+    ]) files.push({ file: path.join(h, ...rel), scope: '用户' });
+    const cache = path.join(h, '.zcode', 'cli', 'plugins', 'cache');
+    for (const m of safeDirs(cache)) for (const p of safeDirs(m)) {
+      // 同一插件可能缓存了多个版本：取最近修改的那个
+      const vers = safeDirs(p).map((v) => { try { return [v, fs.statSync(v).mtimeMs]; } catch { return [v, 0]; } }).sort((a, b) => b[1] - a[1]);
+      if (vers[0]) files.push({ file: path.join(vers[0][0], '.mcp.json'), scope: path.basename(p) === 'r-lawdesk' ? '工作台自带' : `插件 ${path.basename(p)}` });
+    }
+  }
+  if (libraryRoot) files.push({ file: path.join(libraryRoot, '.mcp.json'), scope: '工作区' });
+  return files;
+}
+
+/** 已配置的 MCP 服务（只读）：{name, scope, file, kind, target, topic, disabled}。不回传 env / headers（可能含密钥）。 */
+export function mcpInventory(libraryRoot) {
+  const seen = new Set();
+  const out = [];
+  const files = [];
+  for (const { file, scope } of mcpFiles(libraryRoot)) {
+    const j = readJson(file, null);
+    if (!j || typeof j !== 'object') continue;
+    const servers = j.mcpServers || j.mcp?.servers || j.mcp?.mcpServers || null;
+    if (!servers || typeof servers !== 'object') continue;
+    files.push({ file, scope });
+    for (const [name, c] of Object.entries(servers)) {
+      if (!c || typeof c !== 'object') continue;
+      const key = `${scope}|${name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const url = typeof c.url === 'string' ? c.url.replace(/[?#].*$/, '') : '';
+      const cmd = [c.command, ...(Array.isArray(c.args) ? c.args : [])].filter((x) => typeof x === 'string').join(' ');
+      const target = url || cmd;
+      out.push({
+        name, scope, file, kind: url ? (c.type || 'http') : (c.type || 'stdio'),
+        target: target.length > 120 ? `${target.slice(0, 118)}…` : target,
+        topic: topicOf(name, target) === 'other' && /riskbird|tianyancha|qcc|qichacha|alpha|pkulaw|wkinfo|wenshu|lawmcp|lawdesk/i.test(`${name} ${target}`) ? 'legal' : topicOf(name, target),
+        disabled: c.disabled === true || c.enabled === false,
+      });
+    }
+  }
+  return { servers: out, files };
+}
+
 let cache = { at: 0, key: '', data: null };
 
 /** 运行检查（结果缓存 60 秒；force 跳过缓存）。 */
@@ -246,6 +412,7 @@ export function runDoctor({ force = false } = {}) {
   issues.sort((a, b) => order[a.level] - order[b.level]);
   const data = {
     checked_at: new Date().toISOString(),
+    mineru: mineruStatus([...skills, ...safeDirs(BUNDLED_SKILLS).map((d) => ({ name: path.basename(d), dir: d, scope: '工作台自带' }))]),
     skills: skills.map((s) => ({ name: s.name, scope: s.scope, dir: s.dir })),
     issues,
     counts: { conflict: issues.filter((i) => i.level === 'conflict').length, warn: issues.filter((i) => i.level === 'warn').length, info: issues.filter((i) => i.level === 'info').length },

@@ -15,11 +15,12 @@ import { fileURLToPath } from 'node:url';
 import { CATEGORIES, STATUSES, STAGING_DIR, presetOf } from './lib/presets.mjs';
 import * as store from './lib/store.mjs';
 import * as stg from './lib/staging.mjs';
-import { runDoctor } from './lib/doctor.mjs';
+import { mcpInventory, runDoctor, skillInventory, toggleSkill } from './lib/doctor.mjs';
 import { zcodeSessions, normRoot } from './lib/zcode-sessions.mjs';
 import { digestDeps, digestInfo } from './lib/digest.mjs';
+import { refreshUpdate, updateState, updateText } from './lib/update.mjs';
 
-const SERVER_INFO = { name: 'r-lawdesk', version: '1.0.0' };
+const SERVER_INFO = { name: 'r-lawdesk', version: '1.1.0' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BOARD_URI = 'ui://r-lawdesk/board.html';
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,11 +50,12 @@ const TOOLS = [
   },
   {
     name: 'lawdesk_settings',
-    description: '查看或设置工作台配置：案件库根目录 library_root、四类项目存放文件夹 category_dirs（默认 <库根>/<分类>，可分别指定绝对路径）、默认承办律师 default_lawyer、云端 OCR 授权 allow_cloud_ocr（仅限 MinerU 云端 API；本机 mineru CLI 解析不上传数据，不受此开关限制）、昨日简报产物目录 digest_dir。不传参数即查看。',
+    description: '查看或设置工作台配置：案件库根目录 library_root、四类项目存放文件夹 category_dirs（默认 <库根>/<分类>，可分别指定绝对路径）、默认承办律师 default_lawyer、云端 OCR 授权 allow_cloud_ocr（仅限 MinerU 云端 API；本机 mineru CLI 解析不上传数据，不受此开关限制）、昨日简报产物目录 digest_dir、新版本检查开关 check_update。不传参数即查看。',
     inputSchema: {
       type: 'object',
       properties: {
         library_root: S('案件库根目录（绝对路径），不存在会自动创建'),
+        check_update: { type: 'boolean', description: '是否检查新版本（只向 GitHub 查询发布仓库的版本号，不发送任何案件或身份信息）：true（默认）/ false 关闭' },
         allow_cloud_ocr: { type: 'boolean', description: '允许云端 OCR（MinerU 云端 API，原件会上传 mineru.net＝材料外发）一次授权长期有效：false（默认）= 云端识别前先向用户说明「云端识别＝材料外发」并征得同意；true = 已授权，不再逐次询问。只在用户当次明确同意后设 true。本机 mineru CLI 解析不上传数据、不算外发，不受此开关限制' },
         digest_dir: S('「每日简报」产物目录（绝对路径，只登记不创建）；设置后启用首页简报卡与每日首开触发；空字符串或未设置＝不启用'),
         category_dirs: {
@@ -73,6 +75,23 @@ const TOOLS = [
   {
     name: 'lawdesk_doctor',
     description: '检查 ZCode 里装的技能与本工作台约定是否冲突（目录预设、材料整理方式、收料口、目录命名、命令重名），列出技能文件与行号供用户修改。用户问「技能有没有冲突」或工作台行为与技能说法打架时调用。同时附带「每日简报」依赖自检（产物目录、标题带「简报」的自动化任务、himalaya 邮件命令与配置、微信记录工具），用户问简报为什么没出/怎么配置时也可调用。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'skill_toggle',
+    description: '停用或启用一个用户级/工作区技能（把技能目录在 skills 与同级 skills-disabled 之间平移，可逆；插件自带技能不在此管理）。仅在用户于工作台设置页点「停用/启用」或明确要求时调用。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: S('技能目录绝对路径（lawdesk_doctor 返回的 skill_list[].dir）'),
+        enable: { type: 'boolean', description: 'true=启用（从 skills-disabled 挪回）；false=停用' },
+      },
+      required: ['dir', 'enable'],
+    },
+  },
+  {
+    name: 'update_check',
+    description: '检查律所工作台有没有新版本（查 GitHub 发布仓库的 Release/Tag 版本号），有则给出更新说明链接与升级方法。用户问「有没有新版本/怎么升级」时调用。',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -425,7 +444,7 @@ function withPending(p) {
 function doctorSummary() {
   try {
     const d = runDoctor();
-    return { counts: d.counts, checked_at: d.checked_at };
+    return { counts: d.counts, checked_at: d.checked_at, mineru: d.mineru ? { level: d.mineru.level, ready: d.mineru.ready } : null };
   } catch {
     return null;
   }
@@ -444,7 +463,7 @@ function sessionsFor(p, sess, links, runningMap, { full = false } = {}) {
 function boardData(args = {}) {
   const cfg = store.getConfig();
   if (!cfg.library_root) {
-    return { configured: false, config: cfg, categories: CATEGORIES, statuses: STATUSES, projects: [], counts: counts([]), doctor: doctorSummary(), staging_pending: {}, digest: digestInfo() };
+    return { configured: false, update: updateState(SERVER_INFO.version), config: cfg, categories: CATEGORIES, statuses: STATUSES, projects: [], counts: counts([]), doctor: doctorSummary(), staging_pending: {}, digest: digestInfo() };
   }
   const all = store.allProjects(); // 全库只扫一遍：总计数与（过滤后的）列表共用
   // 案件下的 ZCode 会话（案件=项目，案件下多会话；读不到时为空数组，面板安静降级）
@@ -468,6 +487,8 @@ function boardData(args = {}) {
     configured: true, config: cfg, categories: CATEGORIES, statuses: STATUSES,
     projects, counts: counts(all), doctor: doctorSummary(), staging_pending,
     deadline_rules: store.deadlineRules(), generated_at: store.nowIso(),
+    about: { version: SERVER_INFO.version, home: store.HOME, platform: process.platform, node: process.version },
+    update: updateState(SERVER_INFO.version), // 新版本提示（只读缓存，过期才后台补查）
     digest: digestInfo(), // 昨日简报（微信+邮件）摘要，首页简报卡与触发状态
   };
 }
@@ -508,7 +529,7 @@ async function handleCall(name, args = {}) {
     case 'board_data':
       return ok('ok', boardData(args));
     case 'lawdesk_settings': {
-      const has = args.library_root !== undefined || args.default_lawyer !== undefined || args.category_dirs !== undefined || args.allow_cloud_ocr !== undefined || args.digest_dir !== undefined;
+      const has = args.library_root !== undefined || args.default_lawyer !== undefined || args.category_dirs !== undefined || args.allow_cloud_ocr !== undefined || args.digest_dir !== undefined || args.check_update !== undefined;
       const cfg = has ? store.setConfig(args) : store.getConfig();
       const dirs = CATEGORIES
         .map((c) => `  ${c.label}：${cfg.category_dirs?.[c.key] || `${cfg.library_root || '（未设置库根）'}\\${c.folder}（默认）`}`).join('\n');
@@ -519,10 +540,14 @@ async function handleCall(name, args = {}) {
       );
     }
     case 'lawdesk_doctor': {
-      const d = { ...runDoctor({ force: true }), digest_deps: digestDeps() };
+      const libRoot = store.getConfig().library_root || '';
+      const d = { ...runDoctor({ force: true }), digest_deps: digestDeps(), skill_list: skillInventory(libRoot), mcp: mcpInventory(libRoot) };
       const dtag = { ok: '就绪', warn: '缺失', manual: '需自行确认' };
       const depLines = ['', '每日简报依赖：', ...d.digest_deps.items.map((i) => `  【${dtag[i.status]}】${i.title}：${i.detail}${i.fix ? `（${i.fix}）` : ''}`)];
       if (d.digest_deps.last_error) depLines.push(`  上次触发失败：${d.digest_deps.last_error}（日志 ${d.digest_deps.log_file}）`);
+      const mu = d.mineru || {};
+      depLines.push('', '文档识别（MinerU）：', `  技能：${mu.skill ? `已装（${mu.skill.scope}）` : '未装'}；云端客户端 mineru-open-api：${mu.cli || '未装'}；本机解析 mineru：${mu.local || '未装'}；云端 token：${mu.token ? '已配置' : '未配置'}`);
+      if (!mu.ready) depLines.push('  建议：安装 MinerU 技能与 mineru-open-api（npm install -g mineru-open-api），或本机安装 mineru（pip install -U "mineru[all]"）——扫描件、图片才能识别成文字。');
       if (!d.issues.length) return ok([`已检查 ${d.skills.length} 个技能，未发现与工作台冲突的地方。`, ...depLines].join('\n'), d);
       const tag = { conflict: '冲突', warn: '注意', info: '提示' };
       const lines = [`已检查 ${d.skills.length} 个技能：冲突 ${d.counts.conflict}、注意 ${d.counts.warn}、提示 ${d.counts.info}。`];
@@ -531,6 +556,14 @@ async function handleCall(name, args = {}) {
         for (const h of i.hits || []) lines.push(`  - ${h.file}:${h.line}${h.text ? `  ${h.text}` : ''}`);
       }
       return ok([...lines, ...depLines].join('\n'), d);
+    }
+    case 'update_check': {
+      const u = await refreshUpdate(SERVER_INFO.version);
+      return ok(updateText(u), u);
+    }
+    case 'skill_toggle': {
+      const r = toggleSkill(args.dir, !!args.enable);
+      return ok(`${r.enabled ? '已启用' : '已停用'}技能：${path.basename(r.to)}（${r.from} → ${r.to}）。新开的会话生效。`, r);
     }
     case 'deadline_rules': {
       const lib = store.deadlineRules();

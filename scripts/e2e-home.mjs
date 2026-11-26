@@ -171,7 +171,7 @@ try {
   await f.check('#dl-edit-ver');
   await f.click('[data-act="dl-edit-save"]');
   await f.waitForFunction(() => /2026-03-31/.test(document.querySelector('.dl-list .dlrow.focus, .dl-list')?.textContent || ''), null, { timeout: 5000 });
-  assert.match(await f.$eval('.dl-list .dlrow:has-text("e2e")', (e) => e.textContent), /已核验/);
+  assert.match(await f.$eval('.dl-list .dlrow:has-text("e2e")', (e) => e.textContent), /已核对/);
   await f.click('.dl-list .dlrow:has-text("e2e") [data-act="dl-toggle"]');
   await f.waitForSelector('.dl-list .dlrow.done:has-text("e2e")', { timeout: 5000 });
   await f.click('.dl-list .dlrow:has-text("e2e") [data-act="dl-del"]');

@@ -47,7 +47,7 @@ function openItemModal(id) {
         <div><label>事项类别<span class="req">*</span></label><select id="item-cat">${cats.map((c) => `<option>${c}</option>`).join('')}</select></div>
         <div><label>事项名<span class="req">*</span></label><input id="item-name" placeholder="${ITEM_NAME_HINT[p.category] || ''}" /></div>
       </div>
-      <div class="note" style="margin-top:8px">建 <code>YYMMDD_事项名</code>（内含 01_客户文件 / 02_律师工作 / 90_转换件），${ITEM_CAT_NOTE[p.category] || ''}。</div>
+      <div class="note" style="margin-top:8px">会建一个以日期开头的事项文件夹，里面分「客户文件」「律师工作」「转换件」三格，${ITEM_CAT_NOTE[p.category] || ''}。</div>
     </div>
     <div class="modal-foot">
       <button class="btn primary" data-act="item-create" data-id="${esc(p.id)}">新建事项</button>

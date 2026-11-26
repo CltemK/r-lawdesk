@@ -197,6 +197,20 @@ export const ICON = {
   check: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>', 12),
   clock: svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>', 13),
   bolt: svg('<path d="M13 3 5 13.5h6L10 21l8-10.5h-6z"/>', 13),
+  sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>', 15),
+  moon: svg('<path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/>', 15),
+  auto: svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17a8.5 8.5 0 0 0 0-17z" fill="currentColor"/>', 15),
+  doc: svg('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/>'),
+  scale: svg('<path d="M12 3v18M7 21h10"/><path d="M5 7h14"/><path d="m5 7-3 7a3 3 0 0 0 6 0zM19 7l-3 7a3 3 0 0 0 6 0z"/>'),
+  plug: svg('<path d="M9 2v6M15 2v6"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v5"/>'),
+  scan: svg('<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M8 12h8"/>'),
+  palette: svg('<path d="M12 21a9 9 0 1 1 9-9c0 2.5-2 3.5-4 3.5h-1.5a1.5 1.5 0 0 0-1 2.6c.6.6.4 2.9-2.5 2.9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10.5" cy="7" r="1"/><circle cx="15.5" cy="7.5" r="1"/>'),
+  library: svg('<path d="M4 4h4v16H4zM10 4h4v16h-4z"/><path d="m16 5 3.5-1 2.5 15.5-3.5 1z"/>'),
+  list: svg('<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/>'),
+  upgrade: svg('<path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>'),
+  info: svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>'),
+  mail: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6.5 8.5-6.5"/>'),
+  copy: svg('<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>', 13),
 };
 
 export const DOTS = '<span class="timeline-quiet-dots"><span></span><span></span><span></span></span>';
@@ -266,6 +280,19 @@ export function initMotion() {
   addEventListener('pointerover', (e) => {
     target = e.target?.closest?.('.card, .item, .tile') || null;
   }, { passive: true });
+  // 按压水波纹（2026-11-26）：按钮、药丸、分区导航按下时从指针处扩散一圈，给点击一个看得见的回应
+  addEventListener('pointerdown', (e) => {
+    if (reducedMotion() || e.button !== 0) return;
+    const el = e.target?.closest?.('.btn, .pill, .chip, .icon-btn, .sn-btn, .pk');
+    if (!el || el.disabled) return;
+    const r = el.getBoundingClientRect();
+    const size = Math.max(r.width, r.height) * 2.2;
+    const dot = document.createElement('span');
+    dot.className = 'rp';
+    dot.style.cssText = `width:${size}px;height:${size}px;left:${e.clientX - r.left - size / 2}px;top:${e.clientY - r.top - size / 2}px`;
+    el.appendChild(dot);
+    setTimeout(() => dot.remove(), 650);
+  }, { passive: true });
 }
 
 /** 入场 stagger + 数字滚动：sig 未变则跳过（轮询重绘不重播）。 */
@@ -293,7 +320,7 @@ export function animateIfChanged(key, sig, fn) {
 
 /** 数字滚动（tile-num 等纯数字文本；reduced-motion 直接跳过）。 */
 export function countUp(el) {
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (reducedMotion()) return;
   const raw = el.textContent;
   const target = parseInt(raw.replace(/[^\d]/g, ''), 10);
   if (!isFinite(target) || target === 0 || el._counting) return;
@@ -337,6 +364,16 @@ export async function call(name, args = {}) {
   return res.structuredContent ?? JSON.parse(contentText(res) || '{}');
 }
 
+/** 在系统浏览器打开外部链接：优先宿主 openLink（iframe 沙箱里 target=_blank 可能被拦），失败再 window.open，最后复制。 */
+export async function openLink(url) {
+  try {
+    const r = await app.openLink({ url });
+    if (!r?.isError) return;
+  } catch { /* 降级 */ }
+  try { if (window.open(url, '_blank', 'noopener')) return; } catch { /* 降级 */ }
+  await copy(url, '已复制链接，粘贴到浏览器打开');
+}
+
 /** 把一段话交给对话里的 AI：优先 sendMessage，其次附加上下文，最后复制到剪贴板。 */
 export async function askAI(text) {
   try {
@@ -376,10 +413,58 @@ export async function copy(text, okMsg = '已复制') {
   }
 }
 
+// ---------------------------------------------------------------- 外观偏好（2026-11-26）：主题 / 动效
+// 主题：auto＝跟随 ZCode（宿主上下文 theme）；light / dark＝手动指定，覆盖宿主。
+// 动效：full＝始终播放（默认——Windows「显示动画」关掉、远程桌面等环境下系统会报 reduced-motion，
+//   以前面板因此整片失去动效，用户感受「一点动效都没有」）；reduce＝减弱；system＝跟随系统。
+// 偏好存本机 localStorage（只影响这台电脑的面板外观）。
+const PREF_KEY = 'lawdesk.prefs.v1';
+export function prefs() {
+  try { return { theme: 'auto', motion: 'full', soonDays: 7, ...JSON.parse(localStorage.getItem(PREF_KEY) || '{}') }; } catch { return { theme: 'auto', motion: 'full', soonDays: 7 }; }
+}
+export function setPref(k, v) {
+  const p = { ...prefs(), [k]: v };
+  try { localStorage.setItem(PREF_KEY, JSON.stringify(p)); } catch { /* */ }
+  const root = document.documentElement;
+  if (k === 'theme' && !reducedMotion()) {
+    // 深浅色切换时短暂给全部颜色加过渡（不常驻：常驻会拖慢轮询重绘）
+    root.classList.add('theme-anim');
+    clearTimeout(setPref.t);
+    setPref.t = setTimeout(() => root.classList.remove('theme-anim'), 450);
+    const b = document.getElementById('btn-theme');
+    if (b) { b.classList.remove('spin'); void b.offsetWidth; b.classList.add('spin'); }
+  }
+  applyTheme();
+  return p;
+}
+/** 是否减弱动效（取代散落各处的 matchMedia 判断，跟随「动效」偏好）。 */
+export function reducedMotion() {
+  const m = prefs().motion;
+  if (m === 'reduce') return true;
+  if (m === 'system') return matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return false;
+}
+let hostTheme = '';
+export function effectiveTheme() {
+  const t = prefs().theme;
+  if (t === 'light' || t === 'dark') return t;
+  return hostTheme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+}
+
 export function applyTheme() {
-  const ctx = app.getHostContext();
-  if (ctx?.theme) applyDocumentTheme(ctx.theme);
+  const ctx = app?.getHostContext?.();
+  if (ctx?.theme) hostTheme = ctx.theme;
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  applyDocumentTheme(effectiveTheme());
+  const root = document.documentElement;
+  root.dataset.motion = reducedMotion() ? 'reduce' : 'full';
+  root.dataset.themePref = prefs().theme;
+  const b = document.getElementById('btn-theme');
+  if (b) {
+    const t = prefs().theme;
+    b.innerHTML = t === 'dark' ? ICON.moon : t === 'light' ? ICON.sun : ICON.auto;
+    b.title = `外观：${t === 'dark' ? '深色' : t === 'light' ? '浅色' : '跟随 ZCode'}（点击切换）`;
+  }
 }
 
 export function isTyping() {

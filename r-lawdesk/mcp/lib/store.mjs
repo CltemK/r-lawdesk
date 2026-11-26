@@ -197,6 +197,8 @@ export function getConfig() {
     allow_cloud_ocr: cfg.allow_cloud_ocr === true,
     // 每日简报产物目录：null/''=未启用（不内置任何默认路径）、字符串=指定目录
     digest_dir: cfg.digest_dir === undefined ? null : cfg.digest_dir,
+    // 新版本检查（到 GitHub 查发布仓库版本号）：默认开，设置「关于」可关
+    check_update: cfg.check_update !== false,
     suggested_root: defaultLibraryRoot(),
     item_types: allItemTypes(envRoot || cfg.library_root || ''),
   };
@@ -301,6 +303,7 @@ export function setConfig(patch) {
     }
     if (patch.default_lawyer !== undefined) cur.default_lawyer = String(patch.default_lawyer || '').trim();
     if (patch.allow_cloud_ocr !== undefined) cur.allow_cloud_ocr = patch.allow_cloud_ocr === true;
+    if (patch.check_update !== undefined) cur.check_update = patch.check_update !== false;
     if (patch.digest_dir !== undefined) {
       // 简报目录只登记不创建（归自动化任务所有）；''＝显式关闭
       const p = String(patch.digest_dir || '').trim();
@@ -1689,7 +1692,7 @@ const OUTPUT_ROLES = ['drafting', 'research']; // 05_法律文书/04_文书与�
 
 /** 成果：优先 _case_state.json.artifacts[]（lawdesk-casebench artifact register 登记的，带编号/类型/路径），
  *  无登记时退回扫成果目录文件（诉讼/专项=项目级 drafting/research 目录；带 itemRel=事项 02_律师工作）。
- *  返回 [{id?, kind, title, path, at}]，按时间倒序取前 10。path 相对案卷根（面板拼 root 去 reveal）。 */
+ *  返回 [{id?, kind, title, path, at}]，按时间倒序取前 40（面板按类型分组展示）。path 相对案卷根（面板拼 root 去 reveal）。 */
 export function outputsOf(project, itemRel = '') {
   const root = project?.root;
   if (!root) return [];
@@ -1714,7 +1717,7 @@ export function outputsOf(project, itemRel = '') {
 }
 
 function topOutputs(list) {
-  return list.filter((x) => x && x.title).sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, 10);
+  return list.filter((x) => x && x.title).sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, 40);
 }
 
 function scanOutputFiles(dir, root) {
