@@ -155,7 +155,7 @@ export async function startHelper({ port, token, log = () => {} }) {
         projects = store.listProjects({}).map((p) => ({
           root: p.root, folder: path.basename(p.root), name: p.name, client: p.client,
           category: p.category, category_label: p.category_label, status: p.status, status_label: p.status_label,
-          running: p.running, unread: p.unread, unread_sessions: p.unread_sessions, next_deadline: p.next_deadline,
+          running: p.running, running_ids: p.running_ids || [], unread: p.unread, unread_sessions: p.unread_sessions, next_deadline: p.next_deadline,
         }));
       } catch (e) { error = e.message; }
     }

@@ -14,6 +14,7 @@
 //   focus.js           项目沉浸页、常法事项页、会话入口
 //   intake.js          分类页「文件归集」页签、归集去向弹窗、文件预览
 //   deadlines.js       期限弹窗与期限小工具
+//   select.js          主题化下拉浮层（接管所有 <select> 的弹出列表）
 //   settings.js        设置（分区：常规 / 外观 / 期限 / 事项类型 / 文档识别 / 技能 / MCP / 简报 / 关于）
 // 各模块在加载时用 on() / onChange() 登记自己的 data-act 处理函数；这里按 data-act 统一分发。
 // 仍是 HTML 字符串注入式渲染、不引入框架；esbuild 打成单文件内联进 dist/board.html。
@@ -32,6 +33,7 @@ import { closeModal, modalOpen } from './board/modal.js';
 import { go, refresh, render } from './board/nav.js';
 import { renderCreate } from './board/project-modals.js';
 import { renderProjectList } from './board/projects.js';
+import { installSelects } from './board/select.js';
 // 以下模块没有被入口直接引用的导出，但必须加载——它们在加载时登记各自的事件处理函数
 import './board/deadlines.js';
 import './board/digest.js';
@@ -40,6 +42,8 @@ import './board/home.js';
 import './board/intake.js';
 import './board/palette.js';
 import './board/settings.js';
+
+installSelects(); // 所有 <select> 改弹主题化浮层（原生弹出列表与面板风格不符）
 
 // ---------------------------------------------------------------- 事件委托
 

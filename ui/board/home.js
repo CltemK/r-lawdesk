@@ -133,7 +133,7 @@ function scheduleHtml(open, nowStr, hh, mm) {
       <span class="tn-badge t-${dlTone(next)}">${next.days_left === 0 ? '今天' : `${next.days_left}<small>天</small>`}</span>
       <span class="tn-body"><b>下一项：${esc(next.title)}</b><i>${esc(next.pname)} · ${esc(next.date)}${next.verified ? '' : ' · 待核对'}</i></span>
       <span class="tn-go">${ICON.arrow}</span></button>`
-    : '<div class="tl-next quiet"><span class="tn-badge idle">—</span><span class="tn-body"><b>未来 14 天没有期限</b><i>新的期限在日历里登记即可</i></span></div>';
+    : '<div class="tl-next quiet"><span class="tn-badge idle">—</span><span class="tn-body"><b>未来 14 天没有期限</b><i></i></span></div>';
   return `
     <section class="card bx-sched">
       <div class="bx-head"><div><div class="bh-t">期限时间轴</div>
@@ -238,7 +238,7 @@ export function renderHome() {
         <span class="rec-reason" title="${esc(r.reason)}">${esc(r.reason)}</span>
         <span class="rec-go">${esc(r.action)}</span>
       </button>`;
-      }).join('')}</div>` : `<div class="bx-empty">${ICON.check}<span>没有待办提醒——新建、归集与临近期限会出现在这里</span></div>`}
+      }).join('')}</div>` : `<div class="bx-empty">${ICON.check}<span>暂无待办</span></div>`}
     </section>`;
 
   // ── 点阵统计卡：在办合计 / 待归集；刻度尺＝未来 14 天期限分布 / 四分类待归集分布（真实数据）
@@ -251,14 +251,14 @@ export function renderHome() {
       <div class="as-top"><span class="as-label">在办项目</span><span class="as-go">${ICON.upRight}</span></div>
       <div class="mx-num">${mxNum(totalActive)}</div>
       <div class="as-mid"><span class="as-pill">${runningN ? `${runningN} 运行中` : '稳定推进'}</span><span class="as-note">14 天内 ${n14} 项期限</span></div>
-      ${ruler(56, 4, (i) => (i % 4 === 1 || i % 4 === 2 ? dlBars[Math.floor(i / 4)] / dlMax : 0), '刻度＝未来 14 天，每段一天；高刻度＝当天有期限')}
+      ${ruler(56, 4, (i) => (i % 4 === 1 || i % 4 === 2 ? dlBars[Math.floor(i / 4)] / dlMax : 0), '未来 14 天，每天的期限')}
     </section>`;
   const stat2 = `
     <section class="atlas-stat clay bx-s2" data-act="go-cat" data-cat="${topPendingCat}" data-tab="intake" role="button" tabindex="0" title="去${CAT_LABEL[topPendingCat]}中转站归集">
       <div class="as-top"><span class="as-label">材料待归集</span><span class="as-go">${ICON.upRight}</span></div>
       <div class="mx-num">${mxNum(pending)}</div>
       <div class="as-mid"><span class="as-pill">${pending ? '今天清空' : '已清空'}</span><span class="as-note">${CAT_ORDER.filter((k) => pendingBy[k]).length} 个中转站有材料</span></div>
-      ${ruler(56, 14, (i) => { const k = CAT_ORDER[Math.floor(i / 14)]; const n = pendingBy[k] || 0; return n && i % 14 >= 5 && i % 14 <= 8 ? n / pMax : 0; }, '刻度＝诉讼 / 顾问 / 专项 / 其他四个中转站；高刻度＝有待归集材料')}
+      ${ruler(56, 14, (i) => { const k = CAT_ORDER[Math.floor(i / 14)]; const n = pendingBy[k] || 0; return n && i % 14 >= 5 && i % 14 <= 8 ? n / pMax : 0; }, '四个中转站的待归集材料')}
     </section>`;
 
   // ── 正在处理（Today's priorities 式：状态环 + 两行正文 + 状态药丸 + 打开）
@@ -286,7 +286,7 @@ export function renderHome() {
   setHtml($('view'), `
     <div class="bx">${brief}${stat1}${stat2}${scheduleHtml(open, nowStr, hh, mm)}
       <section class="card bx-work">${curHtml}${recHtml}</section></div>
-    ${conflicts ? `<button class="doctor-warn" data-act="open-doctor">⚠ 有 ${conflicts} 个技能与工作台的约定不一致，可能导致文件放错位置——点此查看</button>` : ''}`);
+    ${conflicts ? `<button class="doctor-warn" data-act="open-doctor">⚠ 有 ${conflicts} 个技能设置可能让文件放错位置，点此查看</button>` : ''}`);
   if (calModalOpen()) renderCalModal(); // 期限日历弹窗开着时跟随数据刷新（内容未变不重绘）
   digestAfterRender(); // 简报卡限高检测：内容超出就挂底部渐隐（dg-clipped）
   // 动效钩子：入场 stagger + 点阵点亮 + 刻度生长（sig=首页关键计数，未变不重播，轮询静默）
@@ -354,7 +354,7 @@ function calendarHtml() {
         <button class="icon-btn xs" data-act="cal-next" title="下个月">›</button>
         ${state.calMonth !== t.slice(0, 7) || state.calDay !== t ? '<button class="btn xs ghost" data-act="cal-today">今天</button>' : ''}
       </div>
-      <button class="btn xs primary" data-act="dl-new" title="登记期限（诉讼按 13 项规则；顾问/专项/其他自由填报）">＋ 登记期限</button>
+      <button class="btn xs primary" data-act="dl-new" >＋ 登记期限</button>
     </div>
     <div class="cal-week">${['一', '二', '三', '四', '五', '六', '日'].map((w) => `<span class="cal-w">${w}</span>`).join('')}</div>
     <div class="cal-grid">${cells.join('')}</div>
@@ -392,9 +392,9 @@ function agendaHtml() {
     .sort((a, b) => a.date.localeCompare(b.date)).slice(0, 12);
   return `
     <div class="card-title">${day === t ? '今天' : cnDate(day)}<span class="muted">${day === t ? cnDate(day) : ''}</span>
-      <button class="btn xs outline" data-act="dl-new" data-date="${day}" title="在这一天登记期限（诉讼按规则/文书；顾问/专项/其他自由填报）">＋ 这天</button></div>
+      <button class="btn xs outline" data-act="dl-new" data-date="${day}" title="在这一天登记期限">＋ 这天</button></div>
     ${dayList.length ? dayList.map((x) => agendaRow(x, false)).join('') : '<div class="ag-empty">这天没有期限</div>'}
-    <div class="card-title ct-sub">近期<span class="muted">逾期未办结 + 未来 30 天</span></div>
+    <div class="card-title ct-sub">近期</div>
     ${upcoming.length ? upcoming.map((x) => agendaRow(x)).join('') : '<div class="ag-empty">近 30 天没有待办期限</div>'}`;
 }
 

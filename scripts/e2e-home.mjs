@@ -140,7 +140,7 @@ try {
   await f.click('.cal-head [data-act="dl-new"]');
   await f.waitForSelector('#dl-proj');
   assert.ok(!(await f.$('#dl-rule')), '未选项目不出规则下拉（先提示选项目）');
-  assert.match(await f.textContent('#modal-root'), /先在上面选项目/, '未选项目显示引导文案');
+  assert.match(await f.textContent('#modal-root'), /先在上面选一个项目/, '未选项目显示引导文案');
   const pid = await f.$eval('#dl-proj optgroup[label="诉讼"] option', (o) => o.value);
   await f.selectOption('#dl-proj', pid);
   assert.equal(await f.$$eval('#dl-rule option', (e) => e.length), 13, '13 项期限规则');
@@ -248,6 +248,27 @@ try {
   await f.click('.recommendations .rec-row:has-text("推荐入口回归项目")');
   await f.waitForSelector('.proj-name', { timeout: 8000 });
   assert.match(await f.$eval('.proj-name', (e) => e.textContent), /推荐入口回归项目/, '推荐行一键进入项目');
+
+  // ⑥′ 编辑与新建同一张字段表（2026-11-26 用户报：两边可编辑信息不一致、改简称后大标题不变）
+  const labelsOf = () => f.$$eval('#modal-root .form > div > label', (ls) => ls.map((l) => l.firstChild.textContent.trim()));
+  await f.click('[data-act="edit"]');
+  await f.waitForSelector('#e-name');
+  const editLabels = await labelsOf();
+  await f.click('#modal-root [data-act="modal-close"]');
+  await f.waitForFunction(() => !document.querySelector('#modal-root .modal-overlay'), null, { timeout: 3000 });
+  await f.click('#btn-new');
+  await f.waitForSelector('#f-name');
+  const createLabels = await labelsOf();
+  await f.click('#modal-root .modal-head [data-act="modal-close"]');
+  await f.waitForFunction(() => !document.querySelector('#modal-root .modal-overlay'), null, { timeout: 3000 });
+  const core = (xs) => xs.filter((x) => !/^(年度|案卷文件夹)/.test(x));
+  assert.deepEqual(core(editLabels), core(createLabels), `编辑与新建字段一致：${editLabels} vs ${createLabels}`);
+  await f.click('[data-act="edit"]');
+  await f.waitForSelector('#e-name');
+  await f.fill('#e-name', '推荐入口回归项目（改名）');
+  await f.click('[data-act="edit-save"]');
+  await f.waitForFunction(() => /改名/.test(document.querySelector('#crumb .ct-main')?.textContent || ''), null, { timeout: 8000 });
+  assert.match(await f.$eval('#toast', (e) => e.textContent), /名称 → 推荐入口回归项目（改名）/, '保存提示说清改了什么');
 
   // ⑦ 长列表限高内滚：保留全部条目，不挤占日历；标题固定在滚动体外（.live-scroll），行永远滚不进标题区
   await f.click('#crumb [data-act="go-back"]');

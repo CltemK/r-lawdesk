@@ -93,8 +93,8 @@ function renderDlModal() {
       <div class="dl-proj"><label>项目</label><select id="dl-proj" data-act="dl-proj">${projOpts}</select></div>
       ${p ? (rows ? `<div class="dl-list">${rows}</div>` : '<div class="ag-empty" style="margin:6px 0 10px">这个项目还没有登记期限</div>') : ''}
       <div class="dl-reg">
-        ${!p ? `<div class="dl-form-title">登记期限</div><div class="ag-empty" style="margin:4px 0 2px">先在上面选项目——诉讼按 13 项期限规则推算，顾问 / 专项 / 其他自由填报</div>` : `
-        <div class="dl-form-title">登记期限${p.category === 'litigation' ? '<span class="muted">（按 13 项诉讼期限规则）</span>' : '<span class="muted">（非诉讼项目：自由填报，不套诉讼规则）</span>'}</div>
+        ${!p ? `<div class="dl-form-title">登记期限</div><div class="ag-empty" style="margin:4px 0 2px">先在上面选一个项目</div>` : `
+        <div class="dl-form-title">登记期限</div>
         ${p.category !== 'litigation' ? `
         <div class="dl-grid">
           <div><label>期限标题<span class="req">*</span></label><input id="dl-free-title" placeholder="如：尽调报告提交 / 租赁合同反馈截止" /></div>
@@ -104,7 +104,7 @@ function renderDlModal() {
           <div><label>补充说明（可空）</label><input id="dl-note" placeholder="如：某某项目 / 对接人张总" /></div>
         </div>
         <div class="dl-calc" id="dl-calc"></div>
-        <div class="dl-line"><span class="note" id="dl-basis">非诉讼期限按约定/计划自由登记；改动即时生效</span><button class="btn primary" data-act="dl-rule-add" style="margin-left:auto">登记</button></div>` : `
+        <div class="dl-line"><span class="note" id="dl-basis"></span><button class="btn primary" data-act="dl-rule-add" style="margin-left:auto">登记</button></div>` : `
         <select id="dl-rule" data-act="dl-rule">${deadlineRules().map((x) => `<option value="${esc(x.id)}" ${x.id === s.rule ? 'selected' : ''}>${esc(`${x.name}（${shortPeriod(x.period)}）`)}</option>`).join('')}</select>
         <div class="dl-grid" id="dl-asset-row" ${r?.auto_by_asset ? '' : 'hidden'}>
           <div><label>财产类型（决定期限长短）</label><select id="dl-asset" data-act="dl-asset">${Object.entries(r?.auto_by_asset || ruleById('R06')?.auto_by_asset || {}).map(([k, v]) => `<option value="${esc(k)}" ${k === s.asset ? 'selected' : ''}>${esc(`${v.label}（${v.n}${v.unit}）`)}</option>`).join('')}</select></div>
@@ -118,7 +118,7 @@ function renderDlModal() {
         <div class="dl-line"><span class="note" id="dl-basis"></span><button class="btn primary" data-act="dl-rule-add" style="margin-left:auto">登记</button></div>`}
       </div>`}
     </div>
-    <div class="modal-foot"><span class="note">保存在项目文件夹里，改动即时生效。推算不顺延节假日，登记后为「待核对」，请回原件核对。</span><button class="btn ghost" data-act="modal-close">关闭</button></div>`;
+    <div class="modal-foot"><span class="note">推算未顺延节假日，请回原件核对。</span><button class="btn ghost" data-act="modal-close">关闭</button></div>`;
 }
 
 /** 规则 / 日期变动：只改标签与推算结果，不重绘（保住输入）。非诉讼项目自由填报，无规则可同步。 */
@@ -146,7 +146,7 @@ function syncDlForm() {
       const due = ev ? addPeriod(ev, auto.n, auto.unit) : '';
       const tail = r.auto_by_asset ? '届满前须向法院申请续行（提前天数按受理法院要求，建议 30 日以上）' : '开始日不计入，未顺延节假日';
       calc.innerHTML = due ? `届满日 <b>${due}</b>（${esc(cnDate(due))}）<span class="muted"> · ${auto.n}${auto.unit}，${tail}</span>` : `<span class="muted">填起算日后自动推算届满日（${auto.n}${auto.unit}）</span>`;
-    } else calc.innerHTML = `<span class="muted">此项无自动算法：${esc(r.period)}</span>`;
+    } else calc.innerHTML = `<span class="muted">无法自动推算：${esc(r.period)}</span>`;
   }
   const basis = $('dl-basis');
   if (basis) basis.textContent = r?.basis ? `依据：${r.basis}` : '';
@@ -213,7 +213,7 @@ async function registerDeadline(btn) {
     const res = await call('deadline_save', args);
     s.date = '';
     for (const id of ['dl-date', 'dl-free-title', 'dl-note']) if ($(id)) $(id).value = '';
-    toast(`已登记 ${res.saved.deadline_id || ''}：${res.saved.title} ${res.saved.date}${tail}`, ms);
+    toast(`已登记：${res.saved.title} ${res.saved.date}${tail}`, ms);
     afterDlWrite(s.pid, res.deadlines);
   });
 }

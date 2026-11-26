@@ -57,7 +57,7 @@ function deadlineText(dl) {
   if (!dl) return '';
   const d = dl.days_left;
   const when = d < 0 ? `逾期 ${-d} 天` : d === 0 ? '今天' : `${d} 天`;
-  return `<span class="grade-${d < 0 ? 'overdue' : d <= 3 ? 'red' : d <= 7 ? 'orange' : d <= 15 ? 'yellow' : 'normal'}" title="${esc(dl.title)} ${esc(dl.date)}${dl.verified ? '' : '（未核校）'}">${esc(dl.title)} · ${when}</span>`;
+  return `<span class="grade-${d < 0 ? 'overdue' : d <= 3 ? 'red' : d <= 7 ? 'orange' : d <= 15 ? 'yellow' : 'normal'}" title="${esc(dl.title)} ${esc(dl.date)}${dl.verified ? '' : '（待核对）'}">${esc(dl.title)} · ${when}</span>`;
 }
 
 function since(iso) {
@@ -84,6 +84,15 @@ export function procText(p) {
   return [p.procedure_kind, p.stage !== 'unknown' ? p.stage : ''].filter(Boolean).join(' · ');
 }
 
+/** 历经阶段文案：推断出来的（存量案只登了当前阶段）加「推断」标记，提示去「程序」核对补录。 */
+export function histText(p) {
+  const h = p.procedure_history || [];
+  if (!h.length) return '';
+  return `历经 ${h.join(' → ')}${p.procedure_history_implied ? '（推断）' : ''}`;
+}
+/** 诉讼案要不要显示「程序」行：有程序类型、阶段或历经阶段任一。 */
+export const hasProc = (p) => p.category === 'litigation' && !!(p.procedure_kind || (p.stage && p.stage !== 'unknown') || p.procedure_history?.length);
+
 /** 项目卡上的保全提示（紧凑一行；完整说明在项目页）。 */
 function presLine(p) {
   const ps = p.preservation;
@@ -100,7 +109,7 @@ function card(p) {
   const lastSess = p.sessions?.[0];
   if (lastSess?.updated_at) metaBits.push(`会话 ${timeAgo(lastSess.updated_at)}`);
   const dot = p.running ? 'running' : p.unread ? 'ok' : urgency(p.next_deadline?.days_left);
-  const right = stateBadge(p, `<span class="run-label" title="ZCode 会话正在此项目中工作（${since(p.running_since)}）"><span class="cds-shimmer-text">运行中</span></span>`);
+  const right = stateBadge(p, `<span class="run-label" title="AI 正在处理（${since(p.running_since)}）"><span class="cds-shimmer-text">运行中</span></span>`);
   // 案件下的会话（=这个案件的「事项」形态）：chip 点击切换；抽屉里还能直接新开。
   //  运行中的 chip 行首带转圈点（0.4.24：会话状态在卡片上直接可见）
   const sessChips = (p.sessions || []).slice(0, 5).map((s) => {
@@ -110,7 +119,7 @@ function card(p) {
   const menuOpen = state.menu === p.id;
   const menu = menuOpen ? `<div class="menu" role="menu">
       ${Object.entries(STATUS_LABEL).filter(([k]) => k !== p.status).map(([k, l]) => `<button role="menuitem" data-act="set-status" data-id="${esc(p.id)}" data-v="${k}">设为${l}</button>`).join('')}
-      ${p.running || p.unread ? `<button role="menuitem" data-act="clear-run" data-id="${esc(p.id)}" title="会话已结束但仍显示运行中/未读时清除">清除运行标记</button>` : ''}
+      ${p.running || p.unread ? `<button role="menuitem" data-act="clear-run" data-id="${esc(p.id)}" title="对话已结束却还显示「运行中」时，点这里清除">清除运行标记</button>` : ''}
       <hr/>
       <button role="menuitem" data-act="edit" data-id="${esc(p.id)}">编辑信息</button>
       <button role="menuitem" data-act="copy-path" data-id="${esc(p.id)}">复制路径</button>
@@ -132,16 +141,16 @@ function card(p) {
         ${metaBits.length ? `<div class="meta">${esc(metaBits.join(' · '))}</div>` : ''}
         ${p.next_deadline ? `<div class="meta2 dl-line">${deadlineText(p.next_deadline)}</div>` : '<div class="meta2 dl-line none">暂无待办期限</div>'}
         ${presLine(p)}
-        ${open && p.category === 'litigation' && (p.procedure_kind || p.procedure_history?.length) ? `<div class="meta2"><span class="muted">程序</span>${esc(procText(p) || '—')}${p.procedure_history?.length ? `<span class="muted" title="历经阶段（括号内为该阶段我方地位）">历经 ${esc(p.procedure_history.join(' → '))}</span>` : ''}</div>` : ''}
+        ${open && hasProc(p) ? `<div class="meta2"><span class="muted">程序</span>${esc(procText(p) || '—')}${histText(p) ? `<span class="muted" title="历经阶段（括号内为该阶段我方地位）">${esc(histText(p))}</span>` : ''}</div>` : ''}
       </div>
-      <div class="right">${right}<button class="btn xs outline" data-act="focus-proj" data-id="${esc(p.id)}" title="进入项目页：信息 / 会话 / 期限 / 成果">进入${ICON.chevron}</button><span class="caret" title="${open ? '收起' : '展开快捷操作'}">${ICON.chevron}</span></div>
+      <div class="right">${right}<button class="btn xs outline" data-act="focus-proj" data-id="${esc(p.id)}">进入${ICON.chevron}</button><span class="caret" title="${open ? '收起' : '展开快捷操作'}">${ICON.chevron}</span></div>
     </div>
     <div class="actions">
       ${p.category === 'litigation' ? `<button class="btn xs outline" data-act="proc-open" data-id="${esc(p.id)}">程序</button>` : ''}
       <button class="btn xs outline" data-act="dl-open" data-id="${esc(p.id)}">期限${p.deadlines?.length ? `<span class="n">${p.deadlines.length}</span>` : ''}</button>
       ${hasItems(p.category) ? `<button class="btn xs ghost" data-act="item-new" data-id="${esc(p.id)}">新建事项</button>` : ''}
       <button class="btn xs ghost" data-act="ask" data-id="${esc(p.id)}">交给 AI</button>
-      <span class="menu-wrap"><button class="icon-btn xs" data-act="menu" data-id="${esc(p.id)}" title="更多：状态 / 编辑 / 复制路径 / 删除" aria-haspopup="menu" aria-expanded="${menuOpen}">⋯</button>${menu}</span>
+      <span class="menu-wrap"><button class="icon-btn xs" data-act="menu" data-id="${esc(p.id)}" title="更多" aria-haspopup="menu" aria-expanded="${menuOpen}">⋯</button>${menu}</span>
     </div>
     ${bar}
     ${open && (sessChips || IN_DRAWER) ? `<div class="sub sess-row">${sessChips}${IN_DRAWER ? `<button class="sess-chip add" data-act="sess-new" data-id="${esc(p.id)}" data-root="${esc(p.root)}" title="在此案件下开新会话">＋ 新会话</button>` : ''}</div>` : ''}

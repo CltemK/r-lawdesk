@@ -11,7 +11,7 @@ let hits = [];
 let prevFocus = null;
 
 const COMMANDS = [
-  { id: 'cmd-new', label: '新建项目', hint: '专注弹窗', icon: ICON.bolt, run: () => document.getElementById('btn-new')?.click() },
+  { id: 'cmd-new', label: '新建项目', icon: ICON.bolt, run: () => document.getElementById('btn-new')?.click() },
   { id: 'cmd-dl', label: '登记期限', hint: '诉讼按规则推算，其余自由填报', icon: CAT_ICON.deadline, act: 'dl-new' },
   { id: 'cmd-home', label: '回到看板', hint: '首页', icon: ICON.grid, run: () => go('home', {}, { push: false }) },
 ];

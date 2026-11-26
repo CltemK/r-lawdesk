@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { HOME, getConfig, readJson, writeJsonAtomic, withFileLock } from './store.mjs';
+import { findAutomation } from './zcode-sessions.mjs';
 
 const STATE_FILE = () => path.join(HOME, 'digest-state.json');
 
@@ -103,9 +104,202 @@ function himalayaConfig() {
   return { found: '', cands };
 }
 
+/** 从 himalaya 配置里读出账号（名称、邮箱、是否默认）。轻量 TOML 行扫描：只认表头与 email/default 两个键，
+ *  不读密码等其他字段。新版 [accounts.<名>]，旧版 0.x 顶层 [<名>]（有 email 键才算账号）。 */
+export function himalayaAccounts(file) {
+  let txt = '';
+  try { txt = fs.readFileSync(file, 'utf8'); } catch { return []; }
+  const accs = new Map();
+  let cur = null;
+  for (const raw of txt.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const h = /^\[\s*([^\]]+?)\s*\]/.exec(line);
+    if (h) {
+      const parts = h[1].split('.').map((x) => x.trim().replace(/^["']|["']$/g, ''));
+      if (parts[0] === 'accounts') cur = parts[1] || null;
+      else cur = parts[0];
+      if (cur && !accs.has(cur)) accs.set(cur, { name: cur, email: '', default: false, legacy: parts[0] !== 'accounts' });
+      continue;
+    }
+    const a = cur && accs.get(cur);
+    if (!a) continue;
+    const em = /^email\s*=\s*["']([^"']*)["']/.exec(line);
+    if (em && !a.email) a.email = em[1];
+    if (/^default\s*=\s*true\b/.test(line)) a.default = true;
+  }
+  return [...accs.values()].filter((a) => !a.legacy || a.email).map(({ legacy, ...a }) => a);
+}
+
+// ---- 微信记录读取工具（wechat-decrypt 类：config.json 里 db_dir / keys_file / decrypted_dir，
+//      find_all_keys.py 从运行中的微信进程取密钥写 all_keys.json，decrypt_db.py 解密到 decrypted/）
+
+const WX_MARKERS = ['find_all_keys.py', 'decrypt_db.py', 'all_keys.json'];
+
+/** 这个目录像不像 wechat-decrypt 类工具：有标志脚本/密钥文件，或 config.json 里有 db_dir。 */
+function looksLikeWechatTool(dir) {
+  try { if (!fs.statSync(dir).isDirectory()) return false; } catch { return false; }
+  if (WX_MARKERS.some((n) => fs.existsSync(path.join(dir, n)))) return true;
+  try { return !!JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'))?.db_dir; } catch { return false; }
+}
+
+/** 找工具目录：设置里登记的 → 环境变量 WECHAT_DECRYPT_DIR → 简报目录本身/上级/同级里名字带 wechat/wx 的 → 家目录与各盘根下的 wechat-decrypt。 */
+function findWechatTool() {
+  const cfgDir = String(getConfig().wechat_tool_dir || '').trim();
+  if (cfgDir) return { dir: looksLikeWechatTool(cfgDir) ? cfgDir : '', configured: cfgDir };
+  const cands = [];
+  const push = (d) => { if (d && !cands.includes(d)) cands.push(d); };
+  push(process.env.WECHAT_DECRYPT_DIR);
+  const dd = digestDir();
+  if (dd) {
+    push(dd);
+    const up = path.dirname(dd);
+    push(up);
+    try { for (const e of fs.readdirSync(up, { withFileTypes: true })) if (e.isDirectory() && /wechat|weixin|wx/i.test(e.name)) push(path.join(up, e.name)); } catch { /* */ }
+  }
+  for (const name of ['wechat-decrypt', 'wechat_decrypt', 'WeChatDecrypt']) {
+    push(path.join(os.homedir(), name));
+    push(path.join(os.homedir(), 'Documents', name));
+    if (process.platform === 'win32') for (const drv of 'CDEFG') push(`${drv}:\\${name}`);
+  }
+  return { dir: cands.find(looksLikeWechatTool) || '', configured: '' };
+}
+
+/** 从 db_dir 认微信账号目录（WeChat 4：…/xwechat_files/<wxid_xxx_后缀>/db_storage；3.x：…/WeChat Files/<wxid>/Msg）。 */
+function wechatAccountOf(dbDir) {
+  const segs = String(dbDir || '').split(/[\\/]+/).filter(Boolean);
+  const i = segs.findIndex((x) => /^(db_storage|Msg)$/i.test(x));
+  if (i > 0) return segs[i - 1];
+  return segs.find((x) => /^wxid_/i.test(x)) || '';
+}
+
+/** 本机登录过的微信账号目录（只列文件夹名，不读任何聊天内容）。 */
+function wechatAccountsOnDisk(hintDbDir) {
+  const roots = new Set();
+  const segs = String(hintDbDir || '').split(/[\\/]+/);
+  const i = segs.findIndex((x) => /^(db_storage|Msg)$/i.test(x));
+  if (i > 1) roots.add(segs.slice(0, i - 1).join(path.sep) || path.sep);
+  const docs = path.join(os.homedir(), 'Documents');
+  roots.add(path.join(docs, 'xwechat_files'));
+  roots.add(path.join(docs, 'WeChat Files'));
+  const out = [];
+  for (const r of roots) {
+    try {
+      for (const e of fs.readdirSync(r, { withFileTypes: true })) {
+        if (!e.isDirectory() || /^(all_users|Applet|WMPF|Backup)$/i.test(e.name)) continue;
+        const d = path.join(r, e.name);
+        if (fs.existsSync(path.join(d, 'db_storage')) || fs.existsSync(path.join(d, 'Msg'))) if (!out.includes(e.name)) out.push(e.name);
+      }
+    } catch { /* */ }
+  }
+  return out;
+}
+
+function newestMtime(dir) {
+  let best = 0;
+  try {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true }).slice(0, 400)) {
+      try { best = Math.max(best, fs.statSync(path.join(dir, e.name)).mtimeMs); } catch { /* */ }
+    }
+  } catch { /* */ }
+  return best;
+}
+
+const ymdHm = (ms) => { const d = new Date(ms); return `${localYmd(d)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+
+export function wechatStatus() {
+  const { dir, configured } = findWechatTool();
+  const base = { key: 'wechat', title: '微信', url: 'https://github.com/search?q=wechat-decrypt&type=repositories' };
+  if (!dir) {
+    const onDisk = wechatAccountsOnDisk('');
+    return {
+      ...base,
+      status: configured ? 'warn' : 'manual',
+      detail: [
+        configured ? '填写的位置里没有找到微信工具' : '还没有安装读取微信记录的工具',
+        onDisk.length ? `本机的微信账号：${onDisk.join('、')}` : '',
+      ].filter(Boolean).join('；'),
+      fix: '点「让 AI 帮我部署」；仅限读取你本人的微信',
+      // tech：给 AI（部署提示词、lawdesk_doctor）看的技术细节，面板不显示
+      tech: configured ? `登记的 wechat_tool_dir 不是可识别的工具目录：${configured}` : '没找到 wechat-decrypt 类工具（查过简报目录、家目录与各盘根下的 wechat-decrypt）',
+    };
+  }
+  let conf = null;
+  try { conf = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')); } catch { /* */ }
+  const dbDir = String(conf?.db_dir || '');
+  const rel = (p, def) => { const v = String(p || def); return path.isAbsolute(v) ? v : path.join(dir, v); };
+  const keysFile = rel(conf?.keys_file, 'all_keys.json');
+  const decDir = rel(conf?.decrypted_dir, 'decrypted');
+  const dbOk = !!dbDir && fs.existsSync(dbDir);
+  const keysOk = fs.existsSync(keysFile);
+  const decAt = fs.existsSync(decDir) ? newestMtime(decDir) : 0;
+  const account = wechatAccountOf(dbDir);
+  const onDisk = wechatAccountsOnDisk(dbDir);
+  const others = onDisk.filter((a) => a !== account);
+  const problems = [];
+  if (!conf) problems.push('没有 config.json（首次运行工具会生成，或照工具 README 手写）');
+  else if (!dbDir) problems.push('config.json 里没填 db_dir（微信设置 → 文件管理 里能看到数据目录）');
+  else if (!dbOk) problems.push(`db_dir 指向的目录不存在：${dbDir}`);
+  if (!keysOk) problems.push('还没取到密钥（微信登录状态下，以管理员身份运行 find_all_keys.py）');
+  return {
+    ...base,
+    status: problems.length ? 'warn' : 'ok',
+    detail: [
+      account ? `读取的微信账号：${account}` : '还没设置读取哪个微信账号',
+      others.length ? `本机另有账号：${others.join('、')}` : '',
+      decAt ? `最近读取：${ymdHm(decAt)}` : '',
+    ].filter(Boolean).join('；'),
+    fix: problems.length ? '工具还没设置完，点「让 AI 帮我部署」' : '',
+    tech: [`工具目录：${dir}`, keysOk ? '密钥已取得' : '', ...problems].filter(Boolean).join('；'),
+  };
+}
+
+export function himalayaStatus() {
+  const bin = whichCmd('himalaya');
+  const cfg = himalayaConfig();
+  const accs = cfg.found ? himalayaAccounts(cfg.found) : [];
+  const accText = accs.map((a) => `${a.name}${a.email && a.email !== a.name ? `（${a.email}）` : ''}${a.default ? '·默认' : ''}`).join('、');
+  return {
+    key: 'himalaya', title: '邮件',
+    status: bin && cfg.found && accs.length ? 'ok' : 'warn',
+    detail: !bin ? '还没有安装读取邮件的工具' : accs.length ? `邮箱：${accText}` : '还没有设置邮箱',
+    fix: !bin || !accs.length ? '点「让 AI 帮我部署」' : '',
+    tech: [
+      bin ? `himalaya 命令：${bin}` : 'PATH 上没找到 himalaya（github.com/pimalaya/himalaya）',
+      cfg.found ? `配置：${cfg.found}${accs.length ? '' : '（没有邮箱账号，需 himalaya account configure）'}` : `没找到 config.toml（查过 ${cfg.cands.join('、')}）`,
+    ].join('；'),
+    accounts: accs,
+    url: 'https://github.com/pimalaya/himalaya',
+  };
+}
+
+function automationStatus(st) {
+  const autoErr = /自动化任务/.test(String(st.error || '')) ? st.error : '';
+  const base = { key: 'automation', title: '简报定时任务' };
+  const a = findAutomation('简报');
+  if (!a.available) {
+    return { ...base, status: autoErr ? 'warn' : 'manual',
+      detail: autoErr ? '找不到简报任务' : '无法自动检查，请确认 ZCode「自动化」里有标题带「简报」的任务',
+      fix: autoErr ? '在 ZCode「自动化」里新建或恢复该任务' : '',
+      tech: autoErr || `读不到 ZCode 自动化列表（${a.reason || '未知原因'}）；首开触发器按标题匹配「简报」，复用它的 prompt / 工作区 / 模型` };
+  }
+  if (!a.found) {
+    return { ...base, status: 'warn', detail: 'ZCode「自动化」里还没有简报任务', fix: '点「让 AI 帮我部署」，或在「自动化」里新建一个标题带「简报」的任务' };
+  }
+  const f = a.found;
+  const outcome = f.last_run ? (/success|ok|done|complete/i.test(f.last_run.outcome) ? '成功' : /skip/i.test(f.last_run.outcome) ? '跳过' : /fail|error/i.test(f.last_run.outcome) ? '失败' : f.last_run.outcome || '未知') : '';
+  return { ...base, status: 'ok',
+    detail: [
+      `任务：${f.title}`,
+      f.last_run?.at ? `最近运行：${ymdHm(f.last_run.at)}${outcome ? ` · ${outcome}` : ''}` : '还没有运行过',
+    ].filter(Boolean).join('；'),
+    fix: '',
+    tech: [f.enabled === false ? '定时已停用（不影响每日首开触发）' : '', f.workspace_path ? `工作区：${f.workspace_path}` : ''].filter(Boolean).join('；') };
+}
+
 /**
  * 简报依赖清单。status：ok 就绪 / warn 缺失或有问题 / manual 无法自动检测、需自行确认。
- * 不读任何邮件/聊天内容，只看文件与命令在不在。
+ * 不读任何邮件/聊天内容，只看文件、命令、配置里的账号名在不在。
  */
 export function digestDeps() {
   const dir = digestDir();
@@ -115,41 +309,14 @@ export function digestDeps() {
   let dirOk = false;
   if (dir) { try { dirOk = fs.statSync(dir).isDirectory(); } catch { /* */ } }
   items.push({
-    key: 'dir', title: '简报产物目录',
+    key: 'dir', title: '简报文件夹',
     status: !dir ? 'warn' : dirOk ? 'ok' : 'warn',
-    detail: !dir ? '未填写：首页不显示简报卡，每日首开也不触发'
-      : dirOk ? dir : `目录不存在：${dir}（自动化任务第一次落盘后会出现，或手动建好）`,
-    fix: !dir ? '在上方「每日简报产物目录」填自动化任务落盘的目录并保存' : '',
+    detail: !dir ? '还没有填写' : dirOk ? dir : `文件夹还不存在：${dir}`,
+    fix: !dir ? '在上方「简报文件夹」填好并保存' : dirOk ? '' : '第一次生成简报后会自动出现，也可以手动建好',
   });
-
-  const autoErr = /自动化任务/.test(String(st.error || '')) ? st.error : '';
-  items.push({
-    key: 'automation', title: '「简报」自动化任务',
-    status: autoErr ? 'warn' : 'manual',
-    detail: autoErr || 'ZCode 自动化里要有一个标题带「简报」二字的任务（首开触发器按标题匹配，复用它的 prompt / 工作区 / 模型）',
-    fix: autoErr ? '在 ZCode「自动化」里新建或恢复该任务' : '',
-  });
-
-  const bin = whichCmd('himalaya');
-  const cfg = himalayaConfig();
-  items.push({
-    key: 'himalaya', title: '邮件：himalaya',
-    status: bin && cfg.found ? 'ok' : 'warn',
-    detail: [
-      bin ? `命令：${bin}` : '命令：PATH 上没找到 himalaya',
-      cfg.found ? `配置：${cfg.found}` : `配置：没找到 config.toml（查过 ${cfg.cands.join('、')}）`,
-    ].join('；'),
-    fix: !bin ? '安装 himalaya（github.com/soywod/himalaya）并加入 PATH，再运行 himalaya 配好工作邮箱账号'
-      : !cfg.found ? '运行 himalaya 按向导配好工作邮箱账号（IMAP）' : '',
-    url: 'https://github.com/soywod/himalaya',
-  });
-
-  items.push({
-    key: 'wechat', title: '微信记录读取工具',
-    status: 'manual',
-    detail: '方案不固定（wechat-decrypt 类开源工具），工作台无法自动检测；仅用于你自己的账号，注意合规',
-    fix: '自行部署后，在自动化任务的 prompt 里写明调用方式',
-  });
+  items.push(automationStatus(st));
+  items.push(himalayaStatus());
+  items.push(wechatStatus());
 
   return { items, log_file: path.join(HOME, 'digest-run.log'), last_error: st.phase === 'error' ? (st.error || '') : '' };
 }

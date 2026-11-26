@@ -19,7 +19,7 @@ export function presBanner(p) {
       <div>冻结银行存款最长 1 年、查封动产 2 年、查封不动产与冻结其他财产权 3 年，到期前不申请续行，保全即失效。</div>
       <div class="pres-ops">
         <button class="btn xs primary" data-act="pres-dl" data-id="${id}">登记保全期限</button>
-        <button class="btn xs outline" data-act="pres-ai" data-id="${id}" title="把保全裁定放进右侧文件夹后，让 AI 读取裁定、识别财产类型与实施日并登记">让 AI 读保全裁定</button>
+        <button class="btn xs outline" data-act="pres-ai" data-id="${id}" title="把保全裁定放进对应文件夹后，让 AI 读取并登记期限">让 AI 读保全裁定</button>
         <button class="btn xs ghost" data-act="pv-reveal" data-p="${esc(ps.abs_dir)}" title="${esc(ps.abs_dir)}">打开 ${esc(ps.dir)}</button>
         <button class="btn xs ghost" data-act="pres-set" data-id="${id}" data-v="not_applied" title="点错了：改回未申请">未申请</button>
       </div>

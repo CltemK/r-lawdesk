@@ -112,3 +112,31 @@ export function zcodeSessions({ maxAgeMs = 2500 } = {}) {
 }
 
 export function normRoot(root) { return norm(root); }
+
+/** ZCode「自动化」里标题含 keyword 的最新一条任务（只读；简报依赖自检用）。
+ *  @returns {{ available: boolean, found?: {title, enabled, workspace_path, last_run?: {at, outcome}}, reason?: string }} */
+export function findAutomation(keyword) {
+  const file = freshestTasksDb();
+  if (!fs.existsSync(file)) return { available: false, reason: 'tasks-index.sqlite 不存在' };
+  if (!DatabaseSync) return { available: false, reason: '运行时无 node:sqlite' };
+  let db;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+    try { db.exec('PRAGMA busy_timeout = 2000'); } catch { /* */ }
+    const cols = new Set(db.prepare('PRAGMA table_info(automations)').all().map((c) => c.name));
+    if (!cols.size) return { available: false, reason: '这个版本的 ZCode 没有自动化表' };
+    const pick = (c, alias) => (cols.has(c) ? c : `NULL AS ${alias || c}`);
+    const row = db.prepare(`SELECT automation_id, title, ${pick('enabled')}, ${pick('workspace_path')} FROM automations WHERE title LIKE ? ORDER BY ${cols.has('updated_at') ? 'updated_at' : 'rowid'} DESC LIMIT 1`).get(`%${keyword}%`);
+    if (!row) return { available: true };
+    let last = null;
+    try {
+      const r = db.prepare('SELECT scheduled_at, outcome FROM automation_runs WHERE automation_id=? ORDER BY scheduled_at DESC LIMIT 1').get(row.automation_id);
+      if (r) last = { at: Number(r.scheduled_at) || 0, outcome: String(r.outcome || '') };
+    } catch { /* 没有运行记录表 */ }
+    return { available: true, found: { title: String(row.title || ''), enabled: row.enabled == null ? null : !!row.enabled, workspace_path: String(row.workspace_path || ''), last_run: last } };
+  } catch (e) {
+    return { available: false, reason: String(e?.message || e).slice(0, 120) };
+  } finally {
+    try { db?.close(); } catch { /* */ }
+  }
+}

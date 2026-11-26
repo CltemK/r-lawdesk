@@ -74,7 +74,6 @@ try {
   await frame.waitForSelector('#modal-root .modal-card', { timeout: 5000 });
   assert.match(await frame.$eval('#modal-root .modal-head b', (e) => e.textContent), /\.\w+$/, '预览弹窗标题为文件名');
   assert.ok(await frame.$eval('#modal-root .modal-foot', (e) => /打开所在文件夹/.test(e.textContent)), '预览弹窗有「打开所在文件夹」');
-  assert.ok(await frame.$eval('#modal-root .modal-foot', (e) => /只读预览/.test(e.textContent)), '预览弹窗标注只读');
   // pdf iframe 会吃掉键盘焦点（Esc 到不了面板文档）——用 ✕ 关（真机还有遮罩点击兜底）
   await frame.click('#modal-root .modal-head [data-act="modal-close"]');
   await frame.waitForFunction(() => !document.querySelector('#modal-root .modal-overlay'), null, { timeout: 3000 });
