@@ -4,7 +4,7 @@
 // 技能、MCP、MinerU、简报依赖都来自 lawdesk_doctor（进设置页拉一次，各分区「重新检查」再拉）。
 
 import {
-  $, CAT_LABEL, CAT_ORDER, DOTS, ICON, askAI, call, esc, joinPath, on, openLink, prefs, setHtml, setPref, state, toast, toastErr,
+  $, CAT_LABEL, CAT_ORDER, DOTS, ICON, askAI, call, esc, joinPath, on, openLink, prefs, setHtml, setPref, state, toast, toastErr, withBtn,
 } from './core.js';
 import { refresh, render, renderCrumb } from './nav.js';
 
@@ -14,6 +14,7 @@ const SECTIONS = [
   ['deadlines', '期限与提醒', ICON.clock, '首页临近提醒的口径与法定期限规则'],
   ['items', '事项类型', ICON.list, '顾问 / 专项项目可选的事项类型'],
   ['ocr', '文档识别', ICON.scan, '扫描件、图片转文字（MinerU）'],
+  ['inbox', '收件', ICON.mail, '邮箱与飞书 12368 短信怎么进工作台'],
   ['skills', '技能', ICON.scale, '办案技能的启用、停用与冲突检查'],
   ['mcp', '数据服务', ICON.plug, '法规检索、企业信息查询'],
   ['digest', '每日简报', ICON.mail, '首页「昨日简报」的数据来源'],
@@ -53,9 +54,12 @@ export function renderSetup(force = false) {
   const tab = SECTIONS.some(([k]) => k === state.setTab) ? state.setTab : 'general';
   state.setTab = tab;
   if (!state.doctor && !state.doctorBusy) loadDoctor(false);
+  if (tab === 'inbox' && !state.inboxCh && !state.inboxChBusy) loadChannels(false);
   const d = state.doctor;
+  const ch = state.inboxCh;
   const badge = {
     ocr: d && !d.mineru?.ready ? '<i class="sn-dot warn" title="尚未就绪"></i>' : '',
+    inbox: ch && (!ch.mail?.ok || (!ch.feishu?.ok && !ch.feishu?.off)) ? '<i class="sn-dot warn" title="尚未就绪"></i>' : '',
     skills: d?.counts?.conflict ? `<i class="sn-n">${d.counts.conflict}</i>` : '',
   };
   const [, title, , desc] = SECTIONS.find(([k]) => k === tab);
@@ -65,6 +69,7 @@ export function renderSetup(force = false) {
     deadlines: deadlineGroups,
     items: () => itemTypesGroups(cfg),
     ocr: () => ocrGroups(cfg),
+    inbox: () => inboxGroups(cfg),
     skills: skillGroups,
     mcp: mcpGroups,
     digest: () => digestGroups(cfg),
@@ -101,6 +106,101 @@ async function loadDoctor(force) {
   state.doctorBusy = false;
   if (state.settings) renderSetup(true);
   renderCrumb();
+}
+
+/** 收件渠道自检（inbox_channels）：force=true 时真连一次（himalaya --version、飞书换凭证）。 */
+async function loadChannels(test) {
+  // 先置忙再 refresh：库根未设置时 refresh 会调 renderSetup，忙标志不先立起来就会再进 loadChannels，反复刷新
+  state.inboxChBusy = true;
+  await refresh({ quiet: true, force: true }); // 重绘前同步 state.data，刚保存的设置才不会在表单里回退成旧值
+  try {
+    state.inboxCh = await call('inbox_channels', { test: !!test });
+    if (test) {
+      const { mail, feishu } = state.inboxCh;
+      const fsFine = feishu?.ok || feishu?.off;
+      toast(mail?.ok && fsFine ? (feishu?.off ? '邮箱已连通（飞书未使用）' : '两个渠道都连通') : `有渠道没连通：${!mail?.ok ? mail?.error : feishu?.error}`, 5000);
+    }
+  } catch (e) {
+    state.inboxCh = { error: e.message };
+  }
+  state.inboxChBusy = false;
+  if (state.settings) renderSetup(true);
+  renderCrumb();
+}
+
+// ---------------------------------------------------------------- 收件（邮箱 + 飞书 12368）
+
+function inboxGroups(cfg) {
+  const ch = state.inboxCh;
+  // 只查配置＝「已配置」，点过「测试连接」真连通过＝「已连通」；飞书停用或没配＝不用，不算未就绪
+  const chipOf = (x) => (x?.ok ? stat('ok', x.verified ? '已连通' : '已配置') : x?.off ? stat('', '未使用') : x ? stat('warn', '未就绪') : '');
+  const mail = ch?.mail;
+  const fs = ch?.feishu;
+  const fsSrc = fs?.source === 'direct' ? '设置里的 App ID' : '凭证文件';
+  const fsStatus = fs ? (fs.ok ? `${fs.verified ? '已连通' : '已配置，点「测试连接」验证'}（${fsSrc}，群 ${esc(fs.chat_id || '')}）` : fs.off ? `${esc(fs.error)}：「收取」只收邮箱` : esc(fs.error || '未配置')) : '检查中…';
+  const mailStatus = mail ? (mail.ok ? (mail.verified ? `himalaya ${esc(mail.version || '')} 已连通` : '找到 himalaya，点「测试连接」验证') : esc(mail.error || '未就绪')) : '检查中…';
+  const secretSet = cfg.feishu?.app_secret_set;
+  const chats = state.feishuChats;
+  return `
+    ${group('邮箱（himalaya）', `
+      ${row('邮箱渠道', mailStatus, chipOf(mail))}
+      ${row('收件账号', '留空＝用 himalaya 的默认账号（与每日简报同一个）',
+        `<input id="s-mail-account" class="set-input" value="${esc(cfg.mail?.account || '')}" placeholder="himalaya 默认账号" />`)}
+      ${row('收件文件夹', '一般保持 INBOX 不动',
+        `<input id="s-mail-mailbox" class="set-input" value="${esc(cfg.mail?.mailbox || 'INBOX')}" />`)}
+      ${row('首次收取回看', '第一次点「收取」最多往前找多少天（1–60）',
+        `<input id="s-mail-since" class="set-input" type="number" min="1" max="60" value="${cfg.mail?.since_days ?? 3}" />`)}
+      ${row('自动收取间隔', 'ZCode 开着时每隔多少分钟自动收一次；0＝关（5–1440）',
+        `<input id="s-mail-auto" class="set-input" type="number" min="0" max="1440" value="${cfg.mail?.auto_minutes ?? 15}" />`)}
+      <div class="set-actions in-card"><button class="btn primary" data-act="save-mail">保存</button></div>`)}
+    ${group('飞书 12368 短信群', `
+      ${row('飞书渠道', fsStatus, `${chipOf(fs)} <button class="btn xs outline" data-act="feishu-test" title="真连一次：用下面的凭证换飞书凭证验证">测试连接</button>`)}
+      ${row('启用', '关掉后「收取」只收邮箱，不再读飞书群',
+        `<label class="switch"><input type="checkbox" id="s-fs-enabled" ${cfg.feishu?.enabled !== false ? 'checked' : ''} /><span></span></label>`)}
+      ${row('App ID', '飞书开放平台 open.feishu.cn → 开发者后台 → 你的应用 → 「凭证与基础信息」页复制（cli_ 开头）',
+        `<input id="s-fs-appid" class="set-input" value="${esc(cfg.feishu?.app_id || '')}" placeholder="cli_xxxxxxxx" />`, 'stack')}
+      ${row('App Secret', secretSet ? '已保存（重新粘贴会覆盖）' : '同一页「App Secret」点复制，粘贴到这里；只存在本机，不会显示出来',
+        `<input id="s-fs-secret" class="set-input" type="password" value="" placeholder="${secretSet ? '已保存，可留空' : '粘贴 Secret'}" />`, 'stack')}
+      ${row('收短信的群', '点「检测群」让工作台读出应用所在的群自动填；或把群设置里看到的 id 粘进来',
+        `<input id="s-fs-chat" class="set-input" value="${esc(cfg.feishu?.chat_id || '')}" placeholder="oc_ 开头" />
+         <button class="btn xs outline" data-act="feishu-chats" title="读出这个应用所在的飞书群，自动填入" style="margin-left:8px">检测群</button>`, 'stack')}
+      ${chats ? (chats.ok
+        ? (chats.chats.length
+          ? `<div class="set-note">检测到 ${chats.chats.length} 个群：${chats.chats.map((c) => `<button class="btn xs ghost" data-act="feishu-pick-chat" data-v="${esc(c.chat_id)}">${esc(c.name || c.chat_id)}</button>`).join(' ')}</div>`
+          : '<div class="set-note">这个应用还没被拉进任何群：先到群设置 → 群机器人里把它添加进去，再点「检测群」。</div>')
+        : `<div class="err-text">${esc(chats.error || '检测失败')}</div>`) : ''}
+      <div class="set-actions in-card"><button class="btn primary" data-act="save-feishu">保存</button></div>`)}
+    ${group('整条链路是怎么走的', `
+      <div class="set-note" style="margin-bottom:10px">手机收到 12368 短信 → 手机上的转发 App 自动发进飞书群 → 工作台用下面的飞书应用读群 → 认出「来源：12368」的短信自动下载文书、按案号归到项目。第 2 步在工作台之外，一次配好即可；其余都在这一页完成。</div>
+      <div class="set-steps">
+        <div class="step"><i>1</i><div><b>装 himalaya 并配好工作邮箱</b><span>开源邮件命令行客户端（github.com/pimalaya/himalaya）。装好后运行 himalaya account configure，邮箱授权码自己输入。已经能收每日简报的话这步跳过。</span></div></div>
+        <div class="step"><i>2</i><div><b>建飞书应用（读取用）</b><span>飞书开放平台 → 开发者后台 → 创建企业自建应用；「权限管理」里开通「读取用户发给机器人的单聊消息」和「获取群组中所有消息」（im:message 相关）；「版本管理与发布」里创建版本并发布；到「12368短信收取」群的设置 → 群机器人 → 添加这个应用。然后把上面两个框填好。</span></div></div>
+        <div class="step"><i>3</i><div><b>把短信转发进群（webhook，与工作台无关）</b><span>群设置 → 群机器人 → 添加「自定义机器人」，复制它的 webhook 地址；手机上装短信转发类 App（如短信转发器、Macrodroid），转发规则匹配「12368」，发到这个 webhook，模板一行不差：「来源：12368」空行「短信正文：…」空行「接收时间：…」（少了开头那句，工作台不会认）。</span></div></div>
+        <div class="step"><i>4</i><div><b>保存并验证</b><span>点「检测群」自动填群 id（检测不到就手动粘贴）→ 「测试连接」绿灯 → 回首页点「收取」，法院短信会自动下载归到项目。</span></div></div>
+      </div>`, '', '<span class="sg-acts"><button class="btn xs outline" data-act="inbox-ask" title="让 AI 一步步帮你配好两个渠道">让 AI 帮我配置</button><button class="btn xs ghost" data-act="feishu-test">重新检查</button></span>')}
+  `;
+}
+
+/** 「让 AI 帮我配置」：带当前自检结果，只补缺的部分；Secret 由用户自己在设置页填，不经过对话。 */
+function inboxAskPrompt() {
+  const ch = state.inboxCh;
+  const now = ch ? `工作台自检现状：邮箱渠道${ch.mail?.ok ? '已就绪' : `未就绪（${ch.mail?.error || '未配置'}）`}；飞书渠道${ch.feishu?.ok ? `已连通（${ch.feishu.source === 'direct' ? '设置里的 App ID' : '凭证文件'}，群 ${ch.feishu.chat_id}）` : `未就绪（${ch.feishu?.error || '未配置'}）`}。` : '先调用 inbox_channels 看两个渠道的现状。';
+  return [
+    '请帮我把律所工作台的「收件」渠道配好（收取邮箱新邮件＋飞书 12368 短信群）。我是技术小白，每一步都要说清去哪个网页、点哪个按钮。',
+    now,
+    '要求：',
+    '1. 只处理没就绪的渠道；每一步先说明要做什么、会改动哪里，等我确认后再继续。',
+    '2. 邮箱渠道：himalaya（github.com/pimalaya/himalaya）没装就按本机系统给安装方式；装好后引导我运行 himalaya account configure 配置工作邮箱——授权码由我自己在终端输入，不要让我发在对话里。',
+    '3. 飞书渠道（读取用应用，按顺序引导我在飞书开放平台操作）：',
+    '   a. open.feishu.cn → 开发者后台 → 创建企业自建应用（名字如「律所工作台收件」）；',
+    '   b. 「权限管理」开通读消息相关权限（获取群组中所有消息等 im:message 只读权限）；',
+    '   c. 「版本管理与发布」创建版本并发布（企业自建应用发布后才能进群）；',
+    '   d. 到「12368短信收取」群 → 设置 → 群机器人 → 添加这个应用；',
+    '   e. 让我在开放平台「凭证与基础信息」页复制 App ID 和 App Secret，填到工作台 设置 → 收件 → 飞书 的两个输入框里点「保存」——Secret 只存本机，绝不要让我把 Secret 发到对话里；',
+    '   f. 群 id 优先用 inbox_channels（test=true, list_chats=true）检测帮我在检测结果里选；不行再让我从群设置复制。',
+    '4. 手机短信转发进群那步（webhook 自定义机器人＋手机转发 App）与工作台无关：如我需要，给一段简明说明（建自定义机器人拿 webhook、转发 App 规则匹配「12368」、模板为「来源：12368／短信正文：…／接收时间：…」），但不替我操作手机。',
+    '5. 配完调用 inbox_channels（test=true）复查，两个渠道都就绪后告诉我回首页点「收取」试一次。',
+  ].join('\n');
 }
 
 // ---------------------------------------------------------------- 常规
@@ -478,4 +578,47 @@ on({
   },
   'it-del': (el) => itemTypesCall({ category: el.dataset.cat, action: 'remove', label: el.dataset.label }, `已删除「${el.dataset.label}」（已有事项不受影响）`),
   'it-reset': (el) => itemTypesCall({ category: el.dataset.cat, action: 'reset' }, '已恢复默认'),
+  'save-mail': async () => {
+    const num = (id, lo, hi) => { const n = Number($(id)?.value); return Number.isInteger(n) && n >= lo && n <= hi ? n : null; };
+    const since = num('s-mail-since', 1, 60);
+    const auto = num('s-mail-auto', 0, 1440);
+    if (since === null || auto === null) return toast('回看天数 1–60、间隔 0 或 5–1440 分钟');
+    try {
+      await call('lawdesk_settings', { mail: { account: $('s-mail-account').value.trim(), mailbox: $('s-mail-mailbox').value.trim() || 'INBOX', since_days: since, auto_minutes: auto } });
+      toast('已保存');
+      loadChannels(false);
+    } catch (e) { toastErr(e); }
+  },
+  'save-feishu': async () => {
+    const patch = { enabled: $('s-fs-enabled')?.checked !== false, app_id: ($('s-fs-appid')?.value || '').trim(), chat_id: ($('s-fs-chat')?.value || '').trim() };
+    const secret = ($('s-fs-secret')?.value || '').trim();
+    if (secret) patch.app_secret = secret; // 留空＝不改动已保存的 Secret
+    try {
+      await call('lawdesk_settings', { feishu: patch });
+      toast('已保存');
+      state.feishuChats = null;
+      loadChannels(false);
+    } catch (e) { toastErr(e); }
+  },
+  'feishu-test': (el) => withBtn(el, () => loadChannels(true)),
+  'feishu-chats': (el) => withBtn(el, async () => {
+    // 先把 App ID / Secret 保存（检测要用），再拉群列表
+    const patch = { enabled: $('s-fs-enabled')?.checked !== false, app_id: ($('s-fs-appid')?.value || '').trim(), chat_id: ($('s-fs-chat')?.value || '').trim() };
+    const secret = ($('s-fs-secret')?.value || '').trim();
+    if (secret) patch.app_secret = secret;
+    try { await call('lawdesk_settings', { feishu: patch }); } catch (e) { return toastErr(e); }
+    state.feishuChats = await call('inbox_channels', { test: true, list_chats: true })
+      .then((r) => (r.feishu.chats_error || !r.feishu.chats ? { ok: false, error: r.feishu.chats_error || r.feishu.error || '没读到群列表' } : { ok: true, chats: r.feishu.chats }))
+      .catch((e) => ({ ok: false, error: e?.message || String(e) }));
+    // 只有一个群就直接填上（仍要点「保存」）
+    const only = state.feishuChats.ok && state.feishuChats.chats.length === 1 && !patch.chat_id ? state.feishuChats.chats[0] : null;
+    await refresh({ quiet: true, force: true }); // 同步刚保存的设置，重绘表单不回退
+    renderSetup(true);
+    if (only && $('s-fs-chat')) { $('s-fs-chat').value = only.chat_id; toast(`只有一个群「${only.name || only.chat_id}」，已填入，记得点「保存」`, 3500); }
+  }),
+  'feishu-pick-chat': (el) => {
+    $('s-fs-chat').value = el.dataset.v;
+    toast('已填入，记得点「保存」', 2500);
+  },
+  'inbox-ask': () => askAI(inboxAskPrompt()),
 });

@@ -177,6 +177,20 @@ function suggestFor(root, matter, fileName) {
   return null;
 }
 
+/** 法院送达文书在某诉讼项目里的去向：按文件名规则落到法院文件目录的子类（程序性文件/裁判与实体文书/执行文件/保全裁定），
+ *  规则没命中或命中到别的目录时一律退回法院文件目录本身——来源已确定是法院送达，不让关键词把它分到别处。
+ *  party=true（法院转来的对方起诉状/上诉状/答辩状副本）归「对方提交」，上诉类进二审子目录、其余按文件名判审级。 */
+export function courtDestFor(root, fileName, { party = false } = {}) {
+  const matter = loadMatter(root);
+  if (party) {
+    const opp = dirOfRole(root, matter, 'opponent');
+    if (opp) return `${opp}/${/上诉/.test(fileName) || stageOf(fileName) === 'second' ? '二审' : '一审'}`;
+  }
+  const base = dirOfRole(root, matter, 'court') || '07_法院文件';
+  const sug = suggestFor(root, matter, fileName)?.suggest || '';
+  return sug === base || sug.startsWith(`${base}/`) ? sug : base;
+}
+
 function safeRel(base, rel) {
   const r = String(rel || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
   if (!r || r.includes('\0')) return null;

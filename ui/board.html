@@ -1310,6 +1310,7 @@
   .tag.legal { background: color-mix(in oklch, var(--cat-litigation) 13%, transparent); color: var(--cat-litigation); }
   .tag.doc { background: color-mix(in oklch, var(--cat-special) 13%, transparent); color: var(--cat-special); }
   .tag.ok { background: var(--st-done-bg); color: var(--st-done-fg); }
+  .tag.warn { background: var(--st-due-bg, color-mix(in oklch, var(--warning, #d97706) 15%, transparent)); color: var(--st-due-fg, var(--warning, #b45309)); }
   .cnt-badge { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--secondary); color: var(--muted-foreground); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
   .switch { position: relative; display: inline-block; width: 42px; height: 24px; flex: none; cursor: pointer; }
   .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; z-index: 1; }
@@ -1406,6 +1407,15 @@
   .step > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .step b { font-weight: 500; font-size: var(--fs-md); }
   .step span { color: var(--muted-foreground); font-size: var(--fs-xs); line-height: 1.6; }
+  .fm-bar { height: 8px; border-radius: 4px; background: var(--surface-3); overflow: hidden; }
+  .fm-bar i { display: block; height: 100%; border-radius: 4px; background: var(--primary); transition: width .4s ease; }
+  .fm-list { margin-top: 10px; border: 1px solid var(--border); border-radius: 10px; max-height: 300px; overflow: auto; }
+  .fm-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 12px; }
+  .fm-row + .fm-row { border-top: 1px dashed var(--border); }
+  .fm-row .tag { flex: none; margin-top: 2px; }
+  .fm-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .fm-main b { font-weight: 500; font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fm-main span { color: var(--muted-foreground); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .set-cmd { display: flex; align-items: center; gap: 8px; margin-top: 4px; padding: 6px 6px 6px 12px; border-radius: 10px; background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--border); }
   .set-cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font: 12px/1.6 var(--font-mono); }
   .btn.icon-only { width: 28px; padding: 0; }

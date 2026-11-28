@@ -378,3 +378,22 @@ export function digestInfo({ briefingMaxChars = 12000 } = {}) {
   }
   return out;
 }
+
+/** 微信账号目录（找聊天里收到的文件用）：wechat-decrypt 的 db_dir 上一级；没配工具时本机只有一个账号就用它。只返回路径，不读内容。 */
+export function wechatAccountDir() {
+  const { dir } = findWechatTool();
+  let dbDir = '';
+  if (dir) { try { dbDir = String(JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'))?.db_dir || ''); } catch { /* */ } }
+  if (dbDir && fs.existsSync(dbDir)) return path.dirname(path.resolve(dbDir));
+  const docs = path.join(os.homedir(), 'Documents');
+  const found = [];
+  for (const r of [path.join(docs, 'xwechat_files'), path.join(docs, 'WeChat Files')]) {
+    try {
+      for (const e of fs.readdirSync(r, { withFileTypes: true })) {
+        const d = path.join(r, e.name);
+        if (e.isDirectory() && (fs.existsSync(path.join(d, 'db_storage')) || fs.existsSync(path.join(d, 'Msg')))) found.push(d);
+      }
+    } catch { /* */ }
+  }
+  return found.length === 1 ? found[0] : '';
+}

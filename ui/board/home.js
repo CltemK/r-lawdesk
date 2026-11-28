@@ -6,6 +6,7 @@ import {
 } from './core.js';
 import { allDeadlines, daysLabel, dlDone, dlTone } from './deadlines.js';
 import { digestAfterRender, digestStripHtml } from './digest.js';
+import { mailRecs, openMailModal, openReplyModal } from './mail.js';
 import { modalHead, openModal, setModalBody } from './modal.js';
 import { go, itemLabel, render } from './nav.js';
 
@@ -78,11 +79,13 @@ function recommendations(openDeadlines) {
   for (const [cat, n] of Object.entries(d.staging_pending || {})) {
     if (n) add({ cat, kind: 'intake', score: 85, reason: `${n} 件材料待归集`, name: `${CAT_LABEL[cat] || '其他'}文件归集`, action: '去归集' });
   }
+  // 收件待确认（2026-11-27）：邮件任务、没能自动归位的法院送达
+  for (const m of mailRecs()) add({ ...m, cat: m.reason.startsWith('法院送达') ? 'litigation' : 'counsel' });
   rows.sort((a, b) => b.score - a.score || String(b.at).localeCompare(String(a.at)) || String(a.name).localeCompare(String(b.name), 'zh'));
   const seen = new Set();
   const out = [];
   for (const r of rows) {
-    const key = r.kind === 'intake' ? `cat:${r.cat}` : `${r.p.id}|${r.rel || ''}`;
+    const key = r.kind === 'intake' ? `cat:${r.cat}` : ['mail', 'reply'].includes(r.kind) ? `mail:${r.mail}` : `${r.p.id}|${r.rel || ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(r);
@@ -91,6 +94,20 @@ function recommendations(openDeadlines) {
 }
 
 const pad2 = (n) => String(n).padStart(2, '0');
+
+/** 晨报卡「收取」：带待确认数；悬停看自动收取状态；自动收取上次失败时标黄。 */
+function mailChip(ib) {
+  const a = ib?.auto;
+  const hm = (iso) => { const t = Date.parse(iso); return t ? timeAgo(t) : ''; };
+  const failed = a?.last_auto && !['ok', 'running', 'busy'].includes(a.last_auto.status);
+  const tip = [
+    '收取邮箱新邮件与飞书 12368 短信（法院送达自动处理，其他邮件等你确认）',
+    !a ? '' : !a.minutes ? '自动收取：已关' : !a.baseline ? '自动收取：先手动点一次「收取」后开始' : `自动收取：ZCode 开着时每 ${a.minutes} 分钟`,
+    a?.last_fetch_at ? `上次收取：${hm(a.last_fetch_at)}` : '',
+    failed ? `上次自动收取失败：${a.last_auto.error || a.last_auto.status}` : '',
+  ].filter(Boolean).join('\n');
+  return `<button class="chip ${failed ? 'warn' : ''}" data-act="mail-fetch" title="${esc(tip)}">${ICON.mail}收取${ib?.open ? ` ${ib.open}` : ''}</button>`;
+}
 
 /** 刻度尺：n 根细刻度，heights[i]（0–1）给出数据峰值；每 step 根一根长刻度做分段。 */
 function ruler(n, step, peak = () => 0, tip = '') {
@@ -217,22 +234,23 @@ export function renderHome() {
           ${upHint}${muHint}
           ${pending ? `<button class="chip" data-act="go-cat" data-cat="${topPendingCat}" data-tab="intake">${CAT_ICON.intake}去归集 ${pending} 件</button>` : ''}
           <button class="chip" data-act="dl-new">${CAT_ICON.deadline}登记期限</button>
+          ${mailChip(d.inbox)}
         </div>
         <button class="br-link" data-act="go-cat" data-cat="${topActiveCat}">查看全部项目 ${ICON.arrow}</button>
       </div>
     </section>`;
 
   // ── 接下来处理（首行为焦点行：黑主药丸）
-  const KIND_ICON = { intake: CAT_ICON.intake, deadline: CAT_ICON.deadline };
+  const KIND_ICON = { intake: CAT_ICON.intake, deadline: CAT_ICON.deadline, mail: ICON.mail, reply: ICON.mail };
   const recHtml = `
     <section class="live recommendations bw-col">
       <div class="card-title bx-head"><div><div class="bh-t">接下来处理${recs.length ? `<span class="cnt">${recs.length}</span>` : ''}</div>
-        <div class="bh-s">新建、归集与期限</div></div></div>
+        <div class="bh-s">收件、新建、归集与期限</div></div></div>
       ${recs.length ? `<div class="live-scroll">${recs.map((r) => {
         const p = r.p;
         const cat = r.cat || catKey(p.category);
         const title = p ? `${p.name}${r.rel ? ` / ${itemLabel(r.rel)}` : ''}` : r.name;
-        return `<button class="live-row rec-row" data-act="rec-open" data-id="${esc(p?.id || '')}" data-rel="${esc(r.rel || '')}" data-cat="${esc(r.cat || '')}" data-kind="${esc(r.kind)}" title="${esc(title)}">
+        return `<button class="live-row rec-row" data-act="rec-open" data-id="${esc(p?.id || '')}" data-rel="${esc(r.rel || '')}" data-cat="${esc(r.cat || '')}" data-kind="${esc(r.kind)}" data-mail="${esc(r.mail || '')}" title="${esc(title)}">
         <span class="m-ico sm" style="--tc:var(--cat-${cat})">${KIND_ICON[r.kind] || CAT_ICON[cat] || CAT_ICON.other}</span>
         <span class="live-name">${esc(r.name)}</span>
         <span class="rec-reason" title="${esc(r.reason)}">${esc(r.reason)}</span>
@@ -422,6 +440,8 @@ on({
   'current-open': (el) => { const p = findProject(el.dataset.id); if (p) openProjectSession(p, el.dataset.task || ''); },
   'rec-open': (el) => {
     if (el.dataset.kind === 'intake') return go('cat', { cat: el.dataset.cat, tab: 'intake' });
+    if (el.dataset.kind === 'mail') return openMailModal(el.dataset.mail);
+    if (el.dataset.kind === 'reply') return openReplyModal(el.dataset.mail);
     const p = findProject(el.dataset.id);
     if (!p) return;
     const rel = el.dataset.rel || '';

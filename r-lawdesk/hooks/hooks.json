@@ -1,5 +1,5 @@
 {
-  "description": "律所工作台「运行中」标记：UserPromptSubmit 时记录当前会话所在项目（向上找 matter.json），Stop 时转为「运行完未读」（在 ZCode 里打开该会话即清除）；侧栏与面板据此置顶、突出运行中项目，并自动隐藏既不在运行也无未读的项目。跨平台双入口（POSIX 走 runtime.sh、Windows 走 runtime-win.cmd，各平台恰好一个可用）；fail-open，任何异常静默放行、无输出。",
+  "description": "律所工作台「运行中」标记：UserPromptSubmit 时记录当前会话所在项目（向上找 matter.json），Stop 时转为「运行完未读」（在 ZCode 里打开该会话即清除）；侧栏与面板据此置顶、突出运行中项目，并自动隐藏既不在运行也无未读的项目。跨平台双入口（POSIX 走 runtime.sh、Windows 走 runtime-win.cmd，各平台恰好一个可用）；fail-open，任何异常静默放行、无输出。 另有 PreToolUse 护栏：只对工作台起的邮件首轮初稿无头会话（环境变量 LAWDESK_DRAFT）生效，拦联网、收发邮件、外部检索与写出项目目录（退出码 2＝拦截）；普通会话在启动器里直接放行。",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -49,6 +49,31 @@
               "${ZCODE_PLUGIN_ROOT}\\hooks\\runtime-win.cmd",
               "${ZCODE_PLUGIN_ROOT}\\hooks\\running.mjs",
               "stop"
+            ],
+            "timeoutMs": 5000
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "/bin/sh",
+            "args": [
+              "${ZCODE_PLUGIN_ROOT}/hooks/guard.sh",
+              "${ZCODE_PLUGIN_ROOT}/hooks/draft-guard.mjs"
+            ],
+            "timeoutMs": 5000
+          },
+          {
+            "type": "process",
+            "command": "cmd.exe",
+            "args": [
+              "/c",
+              "${ZCODE_PLUGIN_ROOT}\\hooks\\guard-win.cmd",
+              "${ZCODE_PLUGIN_ROOT}\\hooks\\draft-guard.mjs"
             ],
             "timeoutMs": 5000
           }
