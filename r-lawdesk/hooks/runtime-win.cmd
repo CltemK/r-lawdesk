@@ -18,7 +18,8 @@ if not defined ZBIN if exist "D:\Program Files\ZCode\ZCode.exe" set "ZBIN=D:\Pro
 if not defined ZBIN exit /b 0
 set "ELECTRON_RUN_AS_NODE=1"
 "%ZBIN%" %*
-exit /b 0
+exit /b %ERRORLEVEL%
 :run
 "%NODE_BIN%" %*
-exit /b 0
+rem pass the exit code through: the draft guard uses 2 to block (running.mjs always exits 0)
+exit /b %ERRORLEVEL%

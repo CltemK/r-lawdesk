@@ -32,16 +32,17 @@ export function updateRepo() {
 }
 const valid = (r) => /^[\w.-]+\/[\w.-]+$/.test(String(r || '').trim());
 
-/** 'v1.2.10' → [1,2,10]；不是三段数字（含预发布后缀）返回 null。 */
-export function parseVersion(v) {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(v || '').trim());
-  return m ? m.slice(1).map(Number) : null;
+/** 'v1.2.10' → [1,2,10]；不是三段数字（含预发布后缀）返回 null。loose＝允许预发布后缀（只给「当前版本」用）。 */
+export function parseVersion(v, { loose = false } = {}) {
+  const m = (loose ? /^v?(\d+)\.(\d+)\.(\d+)(-[\w.]+)?$/ : /^v?(\d+)\.(\d+)\.(\d+)$/).exec(String(v || '').trim());
+  return m ? m.slice(1, 4).map(Number) : null;
 }
+/** a（发布仓库的正式版）比 b（当前装的，可以是 1.2.0-dev.1 这类开发版）新？同号时开发版算旧（1.2.0 正式版 > 1.2.0-dev.1）。 */
 export function newer(a, b) {
-  const x = parseVersion(a); const y = parseVersion(b);
+  const x = parseVersion(a); const y = parseVersion(b, { loose: true });
   if (!x || !y) return false;
   for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
-  return false;
+  return /-/.test(String(b));
 }
 
 async function getJson(url) {

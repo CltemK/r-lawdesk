@@ -113,6 +113,9 @@ export function zcodeSessions({ maxAgeMs = 2500 } = {}) {
 
 export function normRoot(root) { return norm(root); }
 
+/** ZCode 任务索引库路径（取最新的那个；无头会话要与桌面端用同一数据目录）。 */
+export const tasksDbFile = () => freshestTasksDb();
+
 /** ZCode「自动化」里标题含 keyword 的最新一条任务（只读；简报依赖自检用）。
  *  @returns {{ available: boolean, found?: {title, enabled, workspace_path, last_run?: {at, outcome}}, reason?: string }} */
 export function findAutomation(keyword) {

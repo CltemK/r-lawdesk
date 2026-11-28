@@ -3,3 +3,6 @@ node_modules/
 __pycache__/
 *.pyc
 .zcode/
+# mineru 4.x 本地服务在当前目录留下的运行文件
+.mineru-service.lock
+blobs/

@@ -1,0 +1,88 @@
+#!/usr/bin/env node
+// r-lawdesk · RSY
+// 首轮初稿会话的护栏（PreToolUse）：只管带 LAWDESK_DRAFT 环境变量的无头会话（工作台起的邮件首轮初稿），
+// 普通会话由启动器 guard.sh / guard-win.cmd 在起 node 之前就放行。
+// 联网与外部检索放行（用户 2026-11-27 定：起草要能查法条类案）。
+// 拦：收发邮件、把材料往外发（上传/推送类命令）、未授权的云端 OCR、工作台里改收件箱/发信/设置的工具、写出项目目录、改客户原件目录。
+// 拦截方式：退出码 2 + stderr 说明原因（与 Claude Code 钩子同约定）；其余一律退出 0 放行，不输出任何内容。
+// 本文件导出 decide() 供自检直接调用。
+
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// 发信：邮件客户端与发信命令一律不许（回信只能由用户在看板上预览后点发送）
+const MAIL_CMD = /(^|[\s;&|(`"'])(himalaya|Send-MailMessage|sendmail|mutt|msmtp|swaks|blat)(\.exe)?(?=$|[\s;&|)`"'])|smtps?:\/\/|\bSmtpClient\b|\bnodemailer\b|\bsmtplib\b/i;
+// 往外发材料：上传、推送、远程拷贝（只读的下载、检索不拦）
+const UPLOAD_CMD = /(^|[\s;&|(`"'])(scp|sftp|ftp|rsync|ssh)(\.exe)?(?=$|[\s;&|)`"'])|\bgit\s+push\b|\bcurl\b[^|;&]*\s(-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|-X\s*(POST|PUT|PATCH))\b|\bwget\b[^|;&]*--post-(data|file)|\b(Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b[^|;&]*-(Method\s+(Post|Put|Patch)|InFile|Body)\b/i;
+// 云端 OCR（mineru.net）＝材料外发，须设置里已授权
+const CLOUD_OCR_CMD = /(^|[\s;&|(`"'])mineru-open-api(\.cmd|\.exe)?(?=$|[\s;&|)`"'])|\bmineru\b[^|;&]*--remote\b/i;
+const SHELL_TOOL = /bash|shell|terminal|powershell|command|exec/i;
+const WRITE_TOOL = /write|edit|create|delete|remove|move|rename|notebook/i;
+// 工作台自己的工具里会收发邮件、动收件箱、删项目或改设置的
+const LAWDESK_DENY = /mail_fetch|court_fetch|inbox_accept|inbox_dismiss|draft_start|reply_preview|reply_send|project_delete|update_check|skill_toggle|lawdesk_settings/i;
+// 外部 MCP 里明显是发消息/发邮件的工具
+const SEND_TOOL = /send|mail|email|smtp|message_create|post_message|reply/i;
+
+const within = (root, p) => {
+  const r = path.resolve(root);
+  const f = path.resolve(r, p);
+  const a = process.platform === 'win32' ? r.toLowerCase() : r;
+  const b = process.platform === 'win32' ? f.toLowerCase() : f;
+  return b === a || b.startsWith(a + path.sep);
+};
+
+/** 判定：返回 '' 放行，否则返回拦截原因。 */
+export function decide(payload, env = process.env, { cloudOcr = false } = {}) {
+  if (!env.LAWDESK_DRAFT) return '';
+  const name = String(payload?.tool_name || payload?.toolName || payload?.tool?.name || payload?.name || '');
+  const input = payload?.tool_input || payload?.toolInput || payload?.input || payload?.arguments || {};
+  const root = env.LAWDESK_DRAFT_ROOT || payload?.cwd || '';
+  const why = (s) => `【律所工作台】首轮初稿会话不允许${s}。需要的内容请写进初稿末尾「待确认事项」，由律师处理。`;
+
+  if (/^mcp__/i.test(name) || name.includes('__')) {
+    if (/lawdesk/i.test(name)) return LAWDESK_DENY.test(name) ? why(`调用 ${name}（收发邮件、改收件箱或改设置）`) : '';
+    return SEND_TOOL.test(name.split('__').pop()) ? why(`调用 ${name}（发消息/发邮件）`) : '';
+  }
+  if (SHELL_TOOL.test(name)) {
+    const cmd = String(input.command || input.cmd || input.script || input.commandLine || '');
+    if (MAIL_CMD.test(cmd)) return why('收发邮件（回信由律师在看板上预览后发送）');
+    if (UPLOAD_CMD.test(cmd)) return why('把文件或数据上传、推送到外部');
+    if (!cloudOcr && CLOUD_OCR_CMD.test(cmd)) return why('用云端 OCR（会把材料上传到 mineru.net，设置里尚未授权；请用本机 mineru）');
+    return '';
+  }
+  if (WRITE_TOOL.test(name)) {
+    const targets = [input.file_path, input.path, input.notebook_path, input.filePath, input.target, input.destination].filter((x) => typeof x === 'string' && x);
+    for (const t of targets) {
+      if (root && !within(root, t)) return why(`写项目目录以外的文件（${t}）`);
+      if (/[\\/]01_客户文件[\\/]/.test(path.resolve(root || '.', t))) return why('改动客户原件目录 01_客户文件');
+    }
+  }
+  return '';
+}
+
+function readStdin(timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    let buf = '';
+    const t = setTimeout(() => resolve(buf), timeoutMs);
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (c) => { buf += c; });
+    process.stdin.on('end', () => { clearTimeout(t); resolve(buf); });
+    process.stdin.on('error', () => { clearTimeout(t); resolve(buf); });
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  let code = 0;
+  try {
+    if (process.env.LAWDESK_DRAFT) {
+      const raw = await readStdin();
+      let payload = {};
+      try { payload = raw ? JSON.parse(raw) : {}; } catch { payload = {}; }
+      let cloudOcr = false;
+      try { cloudOcr = (await import('../mcp/lib/store.mjs')).getConfig().allow_cloud_ocr === true; } catch { /* 读不到按未授权 */ }
+      const reason = decide(payload, process.env, { cloudOcr });
+      if (reason) { process.stderr.write(reason); code = 2; }
+    }
+  } catch { code = 0; }
+  process.exit(code);
+}

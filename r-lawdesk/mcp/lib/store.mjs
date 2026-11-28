@@ -201,6 +201,32 @@ export function getConfig() {
     wechat_tool_dir: typeof cfg.wechat_tool_dir === 'string' ? cfg.wechat_tool_dir : '',
     // 新版本检查（到 GitHub 查发布仓库版本号）：默认开，设置「关于」可关
     check_update: cfg.check_update !== false,
+    // 法院送达核验（zxfw 要求输入受送达人手机号或证件号后四位）：只回「是否已设置」，值本身只在 courtVerifyCode() 里读
+    court_verify: { type: cfg.court_verify?.type === 'zjhm' ? 'zjhm' : 'sjhm', set: /^[0-9Xx]{4}$/.test(String(cfg.court_verify?.last4 || '')) },
+    // 邮件收件（himalaya）：账号名 ''＝用 himalaya 的默认账号（与每日简报同一个）；只收这一个邮箱的这一个文件夹
+    mail: {
+      account: typeof cfg.mail?.account === 'string' ? cfg.mail.account : '',
+      mailbox: typeof cfg.mail?.mailbox === 'string' && cfg.mail.mailbox ? cfg.mail.mailbox : 'INBOX',
+      since_days: Number.isInteger(cfg.mail?.since_days) && cfg.mail.since_days > 0 ? cfg.mail.since_days : 3,
+      // 自动收取间隔（分钟）：0＝关；默认 15。只在 ZCode 开着时由插件服务定时收，且要先手动成功收过一次
+      auto_minutes: Number.isInteger(cfg.mail?.auto_minutes) && cfg.mail.auto_minutes >= 0 ? cfg.mail.auto_minutes : 15,
+    },
+    // 飞书 12368 短信群：凭证直接填在设置里（用户从开放平台「凭证与基础信息」复制）。
+    // app_secret 只写不回显（app_secret_set=true）；config_path 是兼容模式（转发机器人在用的 feishu_bot.json），两者都给时直接凭证优先
+    feishu: {
+      enabled: cfg.feishu?.enabled !== false,
+      app_id: typeof cfg.feishu?.app_id === 'string' ? cfg.feishu.app_id : '',
+      app_secret_set: !!String(cfg.feishu?.app_secret || '').trim(),
+      chat_id: typeof cfg.feishu?.chat_id === 'string' ? cfg.feishu.chat_id : '',
+      config_path: typeof cfg.feishu?.config_path === 'string' ? cfg.feishu.config_path : '',
+    },
+    // 微信疑似任务：关注的会话（群名/联系人名，包含即算）；auto_clients＝在办项目的客户简称也算关注
+    wechat: {
+      chats: Array.isArray(cfg.wechat?.chats) ? cfg.wechat.chats.filter((x) => typeof x === 'string' && x.trim()) : [],
+      auto_clients: cfg.wechat?.auto_clients !== false,
+    },
+    // 首轮初稿护栏本机实测通过的时间（scripts/draft-try.mjs 写入）；''＝没验证过，draft_start 拒绝运行
+    draft_guard_ok: typeof cfg.draft_guard_ok === 'string' ? cfg.draft_guard_ok : '',
     suggested_root: defaultLibraryRoot(),
     item_types: allItemTypes(envRoot || cfg.library_root || ''),
   };
@@ -306,6 +332,62 @@ export function setConfig(patch) {
     if (patch.default_lawyer !== undefined) cur.default_lawyer = String(patch.default_lawyer || '').trim();
     if (patch.allow_cloud_ocr !== undefined) cur.allow_cloud_ocr = patch.allow_cloud_ocr === true;
     if (patch.check_update !== undefined) cur.check_update = patch.check_update !== false;
+    if (patch.court_verify !== undefined && patch.court_verify && typeof patch.court_verify === 'object') {
+      const next = { ...(cur.court_verify || {}) };
+      if (patch.court_verify.type !== undefined) {
+        if (!['sjhm', 'zjhm'].includes(patch.court_verify.type)) throw new UserError('核验方式只能是 sjhm（手机号）或 zjhm（证件号）');
+        next.type = patch.court_verify.type;
+      }
+      if (patch.court_verify.last4 !== undefined) {
+        const v = String(patch.court_verify.last4 || '').trim().toUpperCase();
+        if (v && !/^[0-9X]{4}$/.test(v)) throw new UserError('后四位须为 4 位数字（证件号末位可为 X）');
+        if (v) next.last4 = v; else delete next.last4;
+      }
+      cur.court_verify = next;
+    }
+    if (patch.mail !== undefined && patch.mail && typeof patch.mail === 'object') {
+      const next = { ...(cur.mail || {}) };
+      if (patch.mail.account !== undefined) next.account = String(patch.mail.account || '').trim();
+      if (patch.mail.mailbox !== undefined) next.mailbox = String(patch.mail.mailbox || '').trim() || 'INBOX';
+      if (patch.mail.since_days !== undefined) {
+        const n = Number(patch.mail.since_days);
+        if (!Number.isInteger(n) || n < 1 || n > 60) throw new UserError('首次收取的回看天数须为 1–60 的整数');
+        next.since_days = n;
+      }
+      if (patch.mail.auto_minutes !== undefined) {
+        const n = Number(patch.mail.auto_minutes);
+        if (!Number.isInteger(n) || n < 0 || n > 1440 || (n > 0 && n < 5)) throw new UserError('自动收取间隔须为 0（关）或 5–1440 分钟');
+        next.auto_minutes = n;
+      }
+      cur.mail = next;
+    }
+    if (patch.feishu !== undefined && patch.feishu && typeof patch.feishu === 'object') {
+      const next = { ...(cur.feishu || {}) };
+      if (patch.feishu.enabled !== undefined) next.enabled = patch.feishu.enabled !== false;
+      if (patch.feishu.app_id !== undefined) {
+        const v = String(patch.feishu.app_id || '').trim();
+        if (v && !/^cli_[a-z0-9]+$/i.test(v)) throw new UserError(`App ID 应是 cli_ 开头（在飞书开放平台「凭证与基础信息」页复制），收到：${v}`);
+        next.app_id = v;
+      }
+      if (patch.feishu.app_secret !== undefined) {
+        const v = String(patch.feishu.app_secret || '').trim();
+        if (v) next.app_secret = v; else delete next.app_secret;
+      }
+      if (patch.feishu.chat_id !== undefined) next.chat_id = String(patch.feishu.chat_id || '').trim();
+      if (patch.feishu.config_path !== undefined) {
+        const p = String(patch.feishu.config_path || '').trim();
+        if (p && !path.isAbsolute(p)) throw new UserError(`飞书凭证文件路径必须是绝对路径：${p}`);
+        next.config_path = p;
+      }
+      cur.feishu = next;
+    }
+    if (patch.wechat !== undefined && patch.wechat && typeof patch.wechat === 'object') {
+      const next = { chats: [], auto_clients: true, ...(cur.wechat || {}) };
+      if (Array.isArray(patch.wechat.chats)) next.chats = [...new Set(patch.wechat.chats.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 200);
+      if (patch.wechat.auto_clients !== undefined) next.auto_clients = patch.wechat.auto_clients !== false;
+      cur.wechat = next;
+    }
+    if (patch.draft_guard_ok !== undefined) cur.draft_guard_ok = String(patch.draft_guard_ok || '');
     if (patch.digest_dir !== undefined) {
       // 简报目录只登记不创建（归自动化任务所有）；''＝显式关闭
       const p = String(patch.digest_dir || '').trim();
@@ -334,6 +416,13 @@ export function setConfig(patch) {
     writeJsonAtomic(CONFIG_FILE(), cur);
     return getConfig();
   });
+}
+
+/** 法院送达核验码（本机配置原值）：{type: sjhm|zjhm, last4} 或 null。只给 court.mjs 用，不进任何返回值。 */
+export function courtVerifyCode() {
+  const v = (readJson(CONFIG_FILE(), {}) || {}).court_verify;
+  const last4 = String(v?.last4 || '');
+  return /^[0-9X]{4}$/.test(last4) ? { type: v.type === 'zjhm' ? 'zjhm' : 'sjhm', last4 } : null;
 }
 
 /** 某类项目的存放文件夹（默认 <库根>/<分类>，可在设置里改）。 */
@@ -545,6 +634,18 @@ export function scanProjects(root = libraryRoot()) {
 }
 
 const STATUS_ORDER = { active: 0, paused: 1, closed: 2 };
+
+/** 飞书凭证的库内原始视图（含 app_secret）：只给发请求的 lib 用；getConfig() 对 UI/AI 永远脱敏。 */
+export function feishuSettings() {
+  const raw = readJsonStrict(CONFIG_FILE())?.feishu || {};
+  return {
+    enabled: raw.enabled !== false,
+    app_id: typeof raw.app_id === 'string' ? raw.app_id : '',
+    app_secret: typeof raw.app_secret === 'string' ? raw.app_secret : '',
+    chat_id: typeof raw.chat_id === 'string' ? raw.chat_id : '',
+    config_path: typeof raw.config_path === 'string' ? raw.config_path : '',
+  };
+}
 
 /** 看板排序：运行中 → 运行完未读 → 在办 → 暂停 → 结案；同组内期限近的、最近活动的在前。 */
 export function sortProjects(list) {

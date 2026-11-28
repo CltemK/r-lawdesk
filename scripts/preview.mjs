@@ -73,6 +73,39 @@ if (!real) {
     fs.writeFileSync(path.join(dg, `briefing_${yMMdd}fullday.txt`), '【昨日工作简报 · 演示全文】\n■ 邮件：某某贸易举证通知。\n■ 微信：租赁合同审查交付、采购合同归集。');
     await c('lawdesk_settings', { digest_dir: dg });
   }
+  // 收件待确认（2026-11-27）：假 himalaya 收两封——一封已分诊的合同审核任务、一封未分诊的咨询
+  {
+    const inbox = await import(pathToFileURL(path.join(root, 'r-lawdesk', 'mcp', 'lib', 'inbox.mjs')).href);
+    const b64 = (t) => Buffer.from(t).toString('base64');
+    const mails = {
+      1: { mid: 'demo1@x', from: '王经理 <wang@jituan.example>', subject: '采购合同请审核', at: 2, body: '律师好，附件是采购合同，请本周五前给修改意见。\n某某集团有限公司 法务部', att: '采购合同.docx' },
+      2: { mid: 'demo2@x', from: 'li@wuliu.example', subject: '员工辞退的问题咨询', at: 5, body: '有个员工长期旷工，我们能否直接解除劳动合同？' },
+    };
+    const raw = (m) => Buffer.from([`Message-ID: <${m.mid}>`, `From: ${m.from}`, `Subject: =?utf-8?B?${b64(m.subject)}?=`, `Date: ${new Date(Date.now() - m.at * 3600e3).toUTCString()}`,
+      'Content-Type: multipart/mixed; boundary="B"', '', '--B', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', b64(m.body),
+      ...(m.att ? ['--B', `Content-Disposition: attachment; filename*=utf-8''${encodeURIComponent(m.att)}`, 'Content-Transfer-Encoding: base64', '', b64('PK')] : []), '--B--', ''].join('\r\n'));
+    const runImpl = async (bin, args) => {
+      if (args.includes('--version')) return { code: 0, stdout: 'himalaya 3.0.0' };
+      if (args.includes('list')) return { code: 0, stdout: JSON.stringify({ envelopes: Object.entries(mails).map(([id, m]) => ({ id, messageId: m.mid, subject: m.subject, from: [{ email: m.from }], date: new Date(Date.now() - m.at * 3600e3).toISOString() })) }) };
+      return { code: 0, stdout: raw(mails[args.at(-1)]) };
+    };
+    const r = await inbox.mailFetch({}, { runImpl, bin: 'himalaya', courtImpl: async () => ({ status: 'no_link' }) });
+    const t1 = r.added.find((m) => m.subject === '采购合同请审核');
+    await c('inbox_triage', { id: t1.id, is_task: true, task_type: '合同审核', summary: '审核采购合同，本周五前出修改意见', client: '某某集团有限公司', project: b.project.id, item_category: '合同审核', item_name: '采购合同审核' });
+    // 待定稿回信：再收一封、归入事项、伪造一轮已结束的首轮初稿（回信草稿 + 定稿文件）；发件账号用演示 himalaya 配置
+    mails[3] = { mid: 'demo3@x', from: '赵总 <zhao@jituan.example>', subject: '租赁合同补充协议', at: 1, body: '请看下补充协议能不能签。', att: '补充协议.docx' };
+    const r3 = await inbox.mailFetch({}, { runImpl, bin: 'himalaya', courtImpl: async () => ({ status: 'no_link' }) });
+    const t3 = r3.added[0];
+    const acc = await c('inbox_accept', { id: t3.id, project: b.project.id, item: { category: '合同审核', name: '补充协议审核' } });
+    const work = path.join(path.dirname(acc.accepted.dest), '02_律师工作');
+    fs.writeFileSync(path.join(work, '261127_回信草稿.md'), '# 回信草稿\n\n赵总您好：\n\n补充协议已审，修订稿见附件。主要两点：一是租金调整条款需写明计算基数；二是提前解约的违约金建议设上限。\n\n如无异议即可安排签署。');
+    fs.writeFileSync(path.join(work, '补充协议（定稿）.docx'), 'final');
+    fs.writeFileSync(path.join(work, '补充协议审查意见.docx'), 'opinion');
+    inbox.updateMeta(t3.id, (m) => { m.draft = { pid: 0, started_at: new Date(Date.now() - 3600e3).toISOString(), out_dir: work, brief: path.join(work, '00_首轮任务书.md'), log: '' }; return m; });
+    const hc = path.join(tmp, 'himalaya.toml');
+    fs.writeFileSync(hc, '[accounts.work]\nemail = "lawyer@law.example"\ndefault = true\n');
+    process.env.HIMALAYA_CONFIG = hc;
+  }
   console.log(`演示数据：${tmp}`);
 }
 
