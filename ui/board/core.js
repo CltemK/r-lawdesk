@@ -225,6 +225,7 @@ export const ICON = {
   upgrade: svg('<path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>'),
   info: svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>'),
   mail: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6.5 8.5-6.5"/>'),
+  x: svg('<path d="M18 6 6 18M6 6l12 12"/>', 13),
   copy: svg('<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>', 13),
 };
 
@@ -514,6 +515,17 @@ export async function reveal(absPath, { what = '文件', okMsg = '已在资源�
     const r = await fetch(`/api/reveal?t=${encodeURIComponent(t)}&p=${encodeURIComponent(absPath || '')}`, { headers: { 'x-lawdesk-token': t } });
     const j = await r.json().catch(() => ({}));
     toast(j.error || okMsg, j.error ? 4500 : 2200);
+  } catch { toast('打开失败，请稍后再试', 4000); }
+}
+
+/** 用默认程序打开文件（Word、PDF 阅读器等；经 helper /api/reveal?open=1，仅 Windows）。 */
+export async function openFile(absPath) {
+  const t = helperToken();
+  if (!t) return toast('请在左侧「律所工作台」里打开文件');
+  try {
+    const r = await fetch(`/api/reveal?open=1&t=${encodeURIComponent(t)}&p=${encodeURIComponent(absPath || '')}`, { headers: { 'x-lawdesk-token': t } });
+    const j = await r.json().catch(() => ({}));
+    toast(j.error || '正在用默认程序打开…', j.error ? 4500 : 2200);
   } catch { toast('打开失败，请稍后再试', 4000); }
 }
 

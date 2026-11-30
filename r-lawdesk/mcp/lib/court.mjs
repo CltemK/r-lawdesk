@@ -132,6 +132,65 @@ export function hearingOf(text) {
   return { date, time, place };
 }
 
+/** 案号里的程序代字 → 阶段：民初→一审、民终→二审、执（含执恢/执异/执复）→执行、民再/民申/民监→再审；认不出返回空。 */
+export function stageOfCaseNo(caseNo) {
+  const c = normCaseNo(caseNo);
+  if (!c) return '';
+  const code = c.replace(/^（\d{4}）/, '').replace(/\d+号.*$/, '').replace(/^[一-龥]?\d+/, '');
+  if (/执/.test(code)) return '执行';
+  if (/终/.test(code)) return '二审';
+  if (/再|申|监/.test(code)) return '再审';
+  if (/初/.test(code)) return '一审';
+  return '';
+}
+
+const PLAINTIFF_LABELS = '原告|上诉人|申请人|申请执行人|再审申请人|起诉人';
+const DEFENDANT_LABELS = '被告|被上诉人|被申请人|被执行人';
+const cutName = (s) => String(s || '').trim()
+  .replace(/(?:男|女)(?:[，,、\s]|汉族|\d|$).*$/, '') // 自然人：「张三，男，汉族…」「张三男1980年…」
+  .replace(/(?:住所地|住址|地址|统一社会信用代码|法定代表人|负责人|委托诉讼代理人|身份证号|公民身份号码).*$/, '')
+  .replace(/[，,。；;：:、\s]+$/, '').slice(0, 40);
+
+/** 从传票、起诉状、应诉/受理通知书正文里取当事人与案由（只认带标签的写法，取不到就空着，交用户核对）。
+ *  返回 {plaintiffs[], defendants[], cause, summoned 被传唤人}。 */
+export function caseInfoOf(text) {
+  const t = tidyCjk(text);
+  const grab = (labels) => {
+    const out = [];
+    const re = new RegExp(`(?:^|[\\n\\s])(?:${labels})[\\s：:]+([^\\n，,。；;（(]{2,60})`, 'g');
+    for (const m of t.matchAll(re)) {
+      const n = cutName(m[1]);
+      if (n.length >= 2 && !out.includes(n) && !/^(?:人|称|方)/.test(n)) out.push(n);
+    }
+    return out.slice(0, 6);
+  };
+  let plaintiffs = grab(PLAINTIFF_LABELS);
+  let defendants = grab(DEFENDANT_LABELS);
+  // 通知书常见句式：「原告某某与（诉）被告某某买卖合同纠纷一案」
+  const pair = /(?:原告|上诉人|申请人)([^\s，,。、]{2,40}?)(?:与|诉)(?:被告|被上诉人|被申请人)([^\s，,。、]{2,40}?)([一-龥]{2,20}纠纷)一案/.exec(t);
+  let pairCause = '';
+  if (pair) {
+    // 被告名与案由紧挨着没有分隔：按单位名后缀切（「某某公司金融借款合同纠纷」→ 某某公司 / 金融借款合同纠纷）；自然人名取最短
+    let dName = pair[2];
+    pairCause = pair[3];
+    const joined = `${pair[2]}${pair[3]}`;
+    let cut = -1;
+    for (const m of joined.matchAll(/(?:有限责任公司|股份有限公司|有限公司|公司|集团|银行|分行|支行|合作社|委员会|中心|厂|局|所|店|院)/g)) {
+      const end = m.index + m[0].length;
+      if (end >= 2 && joined.length - end >= 4) cut = end;
+    }
+    if (cut > 0) { dName = joined.slice(0, cut); pairCause = joined.slice(cut); }
+    if (!plaintiffs.length) plaintiffs = [cutName(pair[1])];
+    if (!defendants.length) defendants = [cutName(dName)];
+  }
+  const cause = /案\s*由[\s：:]*([一-龥]{2,24}?(?:纠纷|争议))/.exec(t)?.[1] || pairCause || /([一-龥]{2,20}纠纷)一案/.exec(t)?.[1] || '';
+  const summoned = cutName(/被传唤人[\s：:]*([^\n，,；;（(]{2,60})/.exec(t)?.[1] || '');
+  return { plaintiffs, defendants, cause, summoned };
+}
+
+/** 读出来的东西有没有用（任一字段非空）。 */
+export const hasInfo = (i) => !!(i && (i.plaintiffs?.length || i.defendants?.length || i.cause || i.summoned));
+
 /** 本机 pdftotext 读前两页正文：{ran 工具是否跑起来, text}。
  *  实测 zxfw 的 PDF 退出码 0 但输出为空（无 ToUnicode 映射；poppler 装在中文路径下时编码表也会加载失败），
  *  所以「读到了」以实际文字量为准，不看退出码。 */
@@ -251,6 +310,19 @@ function appendLog(entry) {
 
 const yymmdd = (d = new Date()) => `${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
 
+/** 传票读到的开庭时间登记成项目期限（未核验）；同日已有未结的开庭期限不重复登记。返回 {deadline|null, notes[]}。 */
+export function registerHearing(root, h, court = '', { ocrEngine = '' } = {}) {
+  const notes = [];
+  if (!h?.date) return { deadline: null, notes };
+  const exists = (deadlinesOf(root) || []).some((x) => (x.status || 'open') === 'open' && x.date === h.date && /开庭/.test(x.title || ''));
+  if (exists) return { deadline: null, notes: [`开庭期限 ${h.date} 已登记过，未重复登记`] };
+  try {
+    const r = deadlineSave(root, { title: `开庭${h.time ? ` ${h.time}` : ''}${court || h.place ? `（${[court, h.place].filter(Boolean).join(' ')}）` : ''}`, date: h.date });
+    if (ocrEngine) notes.push(`开庭时间是 OCR（${ocrEngine}）识别的，数字可能认错，务必回传票原件核对后再标已核验`);
+    return { deadline: { id: r.saved.id, title: r.saved.title, date: r.saved.date }, notes };
+  } catch (e) { return { deadline: null, notes: [`开庭期限登记失败：${e.message}`] }; }
+}
+
 // ---------------------------------------------------------------- 主流程
 
 /**
@@ -344,6 +416,7 @@ export async function courtFetch(args = {}, { fetchImpl = globalThis.fetch, wait
       }
       item.type = docType(d.c_wsmc, text);
       if (item.type === '传票') item.hearing = hearingOf(text);
+      if (text) { const info = caseInfoOf(text); if (hasInfo(info)) item.info = info; } // 留在中转站时「据此新建项目」预填当事人、案由
       let name = docFileName(d, item.type, item.hearing, ext);
       for (let n = 2; fs.existsSync(path.join(dir, name)); n++) name = docFileName(d, item.type, item.hearing, `-${n}${ext}`);
       fs.renameSync(tmp, path.join(dir, name));
@@ -369,16 +442,9 @@ export async function courtFetch(args = {}, { fetchImpl = globalThis.fetch, wait
     for (const e of collected.errors) notes.push(`归集失败：${e.rel}（${e.error}），文件留在诉讼中转站`);
     const summons = got.find((x) => x.type === '传票' && x.hearing?.date);
     if (summons) {
-      const h = summons.hearing;
-      const exists = (deadlinesOf(hit.root) || []).some((x) => (x.status || 'open') === 'open' && x.date === h.date && /开庭/.test(x.title || ''));
-      if (exists) notes.push(`开庭期限 ${h.date} 已登记过，未重复登记`);
-      else {
-        try {
-          const r = deadlineSave(hit.root, { title: `开庭${h.time ? ` ${h.time}` : ''}${court ? `（${court}${h.place ? ` ${h.place}` : ''}）` : ''}`, date: h.date });
-          deadline = { id: r.saved.id, title: r.saved.title, date: r.saved.date };
-          if (summons.text_status === 'ocr') notes.push(`开庭时间是 OCR（${summons.ocr_engine}）识别的，数字可能认错，务必回传票原件核对后再标已核验`);
-        } catch (e) { notes.push(`开庭期限登记失败：${e.message}`); }
-      }
+      const h = registerHearing(hit.root, summons.hearing, court, { ocrEngine: summons.text_status === 'ocr' ? summons.ocr_engine : '' });
+      deadline = h.deadline;
+      notes.push(...h.notes);
     } else if (got.some((x) => x.type === '传票')) {
       const s0 = got.find((x) => x.type === '传票');
       if (s0.ocr_needs_auth) {
@@ -391,8 +457,8 @@ export async function courtFetch(args = {}, { fetchImpl = globalThis.fetch, wait
   }
   if (got.length && !collected) {
     notes.push(base.match.status === 'multiple'
-      ? '案号对上了多个项目，文件留在诉讼中转站，请确认归到哪个项目（intake_collect）'
-      : `案件库里没有案号 ${base.case_number || '（未识别）'} 的项目：文件留在诉讼中转站。是新案件的话可以先建诉讼项目（project_create，带 case_number/court），再归集`);
+      ? '案号对上了多个项目，文件留在诉讼中转站：请在看板这条送达上点「归入已有项目」选定（或 court_place 带 project）'
+      : `案件库里没有案号 ${base.case_number || '（未识别）'} 的项目：文件留在诉讼中转站。新案件在看板这条送达上点「据此新建诉讼项目」；同一案件进了新程序（二审、执行换了案号）点「归入已有项目」（对话里用 court_prefill → 用户确认 → court_place）`);
   }
 
   const status = got.length === documents.length && documents.length ? 'done' : got.length ? 'partial' : 'download_failed';
@@ -400,6 +466,40 @@ export async function courtFetch(args = {}, { fetchImpl = globalThis.fetch, wait
   appendLog({ at: nowIso(), sdbh: params.sdbh, court, case_number: base.case_number, status, identity, folder,
     project: hit ? hit.folder : '', batch: collected?.batch || null, deadline: deadline?.id || null, documents: documents.map(strip) });
   return { ...base, status, identity, court, staging_dir: stg, folder, documents: documents.map(strip), collected: collected && { batch: collected.batch, moved: collected.moved, project: hit.name }, deadline };
+}
+
+/** courtFetch 的结果 → 收件条目里记的送达摘要（看板送达弹窗、留在中转站后的建项目/归入用）。 */
+export function courtMetaOf(r) {
+  return {
+    status: r.status, court: r.court || r.sms?.court || '', case_number: r.case_number || '',
+    documents: (r.documents || []).length, project: r.collected?.project || '', batch: r.collected?.batch || '',
+    deadline: r.deadline ? `${r.deadline.date} ${r.deadline.title}` : '', notes: r.notes || [], error: r.error || '',
+    folder: r.collected ? '' : r.folder || r.previous?.folder || '',
+    match: r.match?.status || '', candidates: (r.match?.projects || []).map((x) => ({ id: x.id, name: x.name })),
+  };
+}
+
+/** 改台账里某次送达（按中转站目录名找最近一条）：留在中转站的批次后来归了项目时补记项目与批次。 */
+export function courtLogUpdate(folder, patch) {
+  if (!folder || !fs.existsSync(logPath())) return null;
+  return withFileLock(logPath(), () => {
+    const j = readLog();
+    const d = [...j.deliveries].reverse().find((x) => x.folder === folder);
+    if (!d) return null;
+    Object.assign(d, patch);
+    writeJsonAtomic(logPath(), j);
+    return d;
+  });
+}
+
+/** 某次送达的台账条目：先按目录名，再按案号（只取目录还在中转站里的那条）。 */
+export function courtLogFind({ folder = '', case_number = '' } = {}) {
+  const list = readLog().deliveries.slice().reverse();
+  const stg = sharedStagingDir('litigation');
+  const alive = (d) => d.folder && fs.existsSync(path.join(stg, d.folder));
+  if (folder) { const d = list.find((x) => x.folder === folder); if (d) return d; }
+  const key = case_number ? caseKey(case_number) : '';
+  return key ? list.find((x) => x.case_number && caseKey(x.case_number) === key && alive(x)) || null : null;
 }
 
 /** 最近的送达台账（看板/对话查「最近收到哪些法院文书」）。 */

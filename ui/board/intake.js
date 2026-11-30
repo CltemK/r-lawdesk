@@ -10,7 +10,7 @@
 // 抽屉里与 helper 同源且拿得到 token；原生面板/预览环境不同源——降级为提示（不动文件）。
 
 import {
-  $, ICON, DOTS, IN_DRAWER, call, consumeNext, esc, fmtSize, hasItems, helperToken, joinPath, norm, on, onChange, rememberNext, reveal, setHtml, state, toast,
+  $, ICON, DOTS, IN_DRAWER, call, consumeNext, esc, fmtSize, hasItems, helperToken, joinPath, norm, on, onChange, openFile, rememberNext, reveal, setHtml, state, toast,
   toastErr, withBtn,
 } from './core.js';
 import { closeModal, modalHead, openModal, setModalBody } from './modal.js';
@@ -22,7 +22,8 @@ const PV_IMG = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp']);
 const PV_FRAME = new Set(['pdf', 'txt', 'md', 'csv']); // PDF 与纯文本都交给 iframe 就地显示
 
 /** 点文件名 → 预览弹窗（只读）。 */
-function openPreview(absPath) {
+/** opts.back＝{act, label}：弹窗底部加一个「返回」按钮（从回信弹窗点进来时回到回信）。 */
+export function openPreview(absPath, opts = {}) {
   const p = String(absPath || '');
   const name = p.split(/[\\/]/).pop();
   const ext = (name.match(/\.([^.]+)$/)?.[1] || '').toLowerCase();
@@ -38,7 +39,9 @@ function openPreview(absPath) {
     <div class="modal-head"><b title="${esc(p)}">${esc(name)}</b><button class="icon-btn" data-act="modal-close" title="关闭">✕</button></div>
     <div class="modal-body">${body}</div>
     <div class="modal-foot">
-      <button class="btn outline" data-act="pv-reveal" data-p="${esc(p)}">打开所在文件夹</button>
+      ${opts.back ? `<button class="btn primary" data-act="${esc(opts.back.act)}">${esc(opts.back.label)}</button>` : ''}
+      <button class="btn outline" data-act="pv-open" data-p="${esc(p)}">用默认程序打开</button>
+      <button class="btn ghost" data-act="pv-reveal" data-p="${esc(p)}">打开所在文件夹</button>
       <button class="btn ghost" data-act="copy-text" data-text="${esc(p)}">复制路径</button>
       <button class="btn ghost" data-act="modal-close">关闭</button>
     </div>`, { width: 780 });
@@ -729,6 +732,7 @@ on({
   // 文件预览（只读）：点文件名开弹窗；「打开所在文件夹」经 helper 调 explorer /select（成果卡也用它定位）
   pv: (el) => openPreview(el.dataset.p || ''),
   'pv-reveal': (el) => reveal(el.dataset.p || ''),
+  'pv-open': (el) => openFile(el.dataset.p || ''),
   // 批次行「打开」：开这一批的去向文件夹（dest 公共前缀；旧批次没记 root 时提示到项目页）
   'ic-open': (el) => {
     const b = (state.intake?.data?.batches || []).find((x) => x.id === el.dataset.batch);

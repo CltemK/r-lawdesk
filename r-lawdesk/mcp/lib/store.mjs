@@ -185,6 +185,42 @@ export function defaultLibraryRoot() {
   return path.join(fs.existsSync(docs) ? docs : os.homedir(), '律所案件库');
 }
 
+// ---------------------------------------------------------------- 回信署名
+
+const SIG_TEXT = ['name', 'title', 'firm', 'phone', 'email', 'address'];
+const LOGO_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif' };
+const LOGO_MAX = 200 * 1024; // 内嵌进每封回信，图越小越好；收件端对 200KB 以下的内嵌图不当附件
+
+/** 合并署名改动：单行项压掉换行；extra 最多 5 行；logo_data（data: 地址）存成 HOME/signature-logo.*，logo 给绝对路径则复制进来，空字符串＝去掉。 */
+function patchSignature(cur, p) {
+  const sig = { ...cur };
+  for (const k of SIG_TEXT) if (p[k] !== undefined) sig[k] = String(p[k] || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 120);
+  if (p.extra !== undefined) sig.extra = String(p.extra || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean).slice(0, 5).map((x) => x.slice(0, 120)).join('\n');
+  let img = null;
+  if (p.logo_data) {
+    const m = /^data:(image\/(?:png|jpeg|gif));base64,([A-Za-z0-9+/=\s]+)$/.exec(String(p.logo_data));
+    if (!m) throw new UserError('logo 只支持 PNG、JPG、GIF 图片');
+    img = { ext: LOGO_EXT[m[1]], data: Buffer.from(m[2], 'base64') };
+  } else if (p.logo) {
+    const src = String(p.logo).trim();
+    const ext = path.extname(src).toLowerCase().replace('.jpeg', '.jpg');
+    if (!path.isAbsolute(src) || !fs.existsSync(src)) throw new UserError(`logo 图片不存在：${src}`);
+    if (!Object.values(LOGO_EXT).includes(ext)) throw new UserError('logo 只支持 PNG、JPG、GIF 图片');
+    img = { ext, data: fs.readFileSync(src) };
+  } else if (p.logo === '') {
+    for (const e of Object.values(LOGO_EXT)) fs.rmSync(path.join(HOME, `signature-logo${e}`), { force: true });
+    sig.logo = '';
+  }
+  if (img) {
+    if (img.data.length > LOGO_MAX) throw new UserError(`logo 图片 ${Math.ceil(img.data.length / 1024)}KB，请压到 200KB 以内（高 100 像素左右就够）`);
+    fs.mkdirSync(HOME, { recursive: true });
+    for (const e of Object.values(LOGO_EXT)) fs.rmSync(path.join(HOME, `signature-logo${e}`), { force: true });
+    sig.logo = path.join(HOME, `signature-logo${img.ext}`);
+    fs.writeFileSync(sig.logo, img.data);
+  }
+  return sig;
+}
+
 export function getConfig() {
   const cfg = readJson(CONFIG_FILE(), {}) || {};
   const envRoot = process.env.LAWDESK_LIBRARY_ROOT;
@@ -210,6 +246,10 @@ export function getConfig() {
       since_days: Number.isInteger(cfg.mail?.since_days) && cfg.mail.since_days > 0 ? cfg.mail.since_days : 3,
       // 自动收取间隔（分钟）：0＝关；默认 15。只在 ZCode 开着时由插件服务定时收，且要先手动成功收过一次
       auto_minutes: Number.isInteger(cfg.mail?.auto_minutes) && cfg.mail.auto_minutes >= 0 ? cfg.mail.auto_minutes : 15,
+      // 本地桥启动命令（himalaya 的 imap.server 指向 127.0.0.1 一类前置服务的部署才填）：「测试连接」探不到端口时按它拉起一次；空＝没有桥
+      bridge_start: typeof cfg.mail?.bridge_start === 'string' ? cfg.mail.bridge_start : '',
+      // 回信署名（定稿回信末尾的署名块，弹窗里可选不带）：姓名缺省＝默认承办律师；logo＝HOME 下的一张图（设置页上传）
+      signature: Object.fromEntries([...SIG_TEXT, 'extra', 'logo'].map((k) => [k, typeof cfg.mail?.signature?.[k] === 'string' ? cfg.mail.signature[k] : ''])),
     },
     // 飞书 12368 短信群：凭证直接填在设置里（用户从开放平台「凭证与基础信息」复制）。
     // app_secret 只写不回显（app_secret_set=true）；config_path 是兼容模式（转发机器人在用的 feishu_bot.json），两者都给时直接凭证优先
@@ -359,6 +399,8 @@ export function setConfig(patch) {
         if (!Number.isInteger(n) || n < 0 || n > 1440 || (n > 0 && n < 5)) throw new UserError('自动收取间隔须为 0（关）或 5–1440 分钟');
         next.auto_minutes = n;
       }
+      if (patch.mail.bridge_start !== undefined) next.bridge_start = String(patch.mail.bridge_start || '').trim().slice(0, 500);
+      if (patch.mail.signature !== undefined && patch.mail.signature && typeof patch.mail.signature === 'object') next.signature = patchSignature(next.signature || {}, patch.mail.signature);
       cur.mail = next;
     }
     if (patch.feishu !== undefined && patch.feishu && typeof patch.feishu === 'object') {

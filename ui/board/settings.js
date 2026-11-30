@@ -1,12 +1,13 @@
 // 设置页（2026-11-26 重做）：左侧分区导航 + 右侧分组卡片（标签与说明在左、控件在右）。
-// 分区：常规 / 外观与动效 / 期限与提醒 / 事项类型 / 文档识别（MinerU）/ 技能 / MCP 服务 / 每日简报 / 关于。
+// 分区：常规 / 外观与动效 / 期限与提醒 / 事项类型 / 文档识别（MinerU）/ 技能 / MCP 服务 / 每日简报 / AI 额度 / 关于。
 // 首次配置（还没设库根）只显示「常规」一张卡。
 // 技能、MCP、MinerU、简报依赖都来自 lawdesk_doctor（进设置页拉一次，各分区「重新检查」再拉）。
 
 import {
-  $, CAT_LABEL, CAT_ORDER, DOTS, ICON, askAI, call, esc, joinPath, on, openLink, prefs, setHtml, setPref, state, toast, toastErr, withBtn,
+  $, CAT_LABEL, CAT_ORDER, DOTS, ICON, askAI, call, esc, joinPath, on, onChange, openLink, prefs, setHtml, setPref, state, toast, toastErr, withBtn,
 } from './core.js';
 import { refresh, render, renderCrumb } from './nav.js';
+import { quotaSettingsGroups } from './quota.js';
 
 const SECTIONS = [
   ['general', '常规', ICON.library, '案件库位置与默认承办律师'],
@@ -18,6 +19,7 @@ const SECTIONS = [
   ['skills', '技能', ICON.scale, '办案技能的启用、停用与冲突检查'],
   ['mcp', '数据服务', ICON.plug, '法规检索、企业信息查询'],
   ['digest', '每日简报', ICON.mail, '首页「昨日简报」的数据来源'],
+  ['quota', 'AI 额度', ICON.bolt, 'GLM / Kimi / DeepSeek / MiniMax 订阅余额，Key 只存本机'],
   ['about', '关于', ICON.info, '版本与更新、数据位置与诊断'],
 ];
 
@@ -73,6 +75,7 @@ export function renderSetup(force = false) {
     skills: skillGroups,
     mcp: mcpGroups,
     digest: () => digestGroups(cfg),
+    quota: () => quotaSettingsGroups({ group, row }),
     about: () => aboutGroups(cfg),
   })[tab]();
   setHtml($('view'), `<div class="set-wrap">
@@ -138,8 +141,10 @@ function inboxGroups(cfg) {
   const fs = ch?.feishu;
   const fsSrc = fs?.source === 'direct' ? '设置里的 App ID' : '凭证文件';
   const fsStatus = fs ? (fs.ok ? `${fs.verified ? '已连通' : '已配置，点「测试连接」验证'}（${fsSrc}，群 ${esc(fs.chat_id || '')}）` : fs.off ? `${esc(fs.error)}：「收取」只收邮箱` : esc(fs.error || '未配置')) : '检查中…';
-  const mailStatus = mail ? (mail.ok ? (mail.verified ? `himalaya ${esc(mail.version || '')} 已连通` : '找到 himalaya，点「测试连接」验证') : esc(mail.error || '未就绪')) : '检查中…';
+  const mailStatus = mail ? (mail.ok ? (mail.verified ? `himalaya ${esc(mail.version || '')} 已连通${mail.note ? `（${esc(mail.note)}）` : ''}` : '找到 himalaya，点「测试连接」验证') : esc(mail.error || '未就绪')) : '检查中…';
   const secretSet = cfg.feishu?.app_secret_set;
+  const sig = cfg.mail?.signature || {};
+  setTimeout(loadSigPreview, 0);
   const chats = state.feishuChats;
   return `
     ${group('邮箱（himalaya）', `
@@ -152,7 +157,25 @@ function inboxGroups(cfg) {
         `<input id="s-mail-since" class="set-input" type="number" min="1" max="60" value="${cfg.mail?.since_days ?? 3}" />`)}
       ${row('自动收取间隔', 'ZCode 开着时每隔多少分钟自动收一次；0＝关（5–1440）',
         `<input id="s-mail-auto" class="set-input" type="number" min="0" max="1440" value="${cfg.mail?.auto_minutes ?? 15}" />`)}
+      ${row('本地桥启动命令', 'himalaya 配置把收发指到本机前置服务（TLS 桥）才填：「测试连接」探不到端口时按它自动拉起一次。没配桥的留空',
+        `<input id="s-mail-bridge" class="set-input" value="${esc(cfg.mail?.bridge_start || '')}" placeholder="如：cscript //nologo C:\\bridge\\mail-tls-bridge.vbs" />`, 'stack')}
       <div class="set-actions in-card"><button class="btn primary" data-act="save-mail">保存</button></div>`)}
+    ${group('回信署名', `
+      ${row('姓名', `回信末尾的署名块，发信前在弹窗里可选不带${cfg.default_lawyer ? `；留空＝用默认承办律师「${esc(cfg.default_lawyer)}」` : ''}`,
+        `<input id="s-sig-name" class="set-input" value="${esc(sig.name || '')}" placeholder="${esc(cfg.default_lawyer || '如：张某')}" />`)}
+      ${row('职务', '跟在姓名后面，如：律师、合伙人',
+        `<input id="s-sig-title" class="set-input" value="${esc(sig.title || '')}" placeholder="律师" />`)}
+      ${row('律所', '律所全称', `<input id="s-sig-firm" class="set-input" value="${esc(sig.firm || '')}" placeholder="某某律师事务所" />`)}
+      ${row('电话', '', `<input id="s-sig-phone" class="set-input" value="${esc(sig.phone || '')}" />`)}
+      ${row('邮箱', '', `<input id="s-sig-email" class="set-input" value="${esc(sig.email || '')}" />`)}
+      ${row('地址', '', `<input id="s-sig-address" class="set-input" value="${esc(sig.address || '')}" />`)}
+      ${row('补充行', '网址、执业证号、免责声明等，一行一项，最多 5 行',
+        `<textarea id="s-sig-extra" class="set-input" rows="3">${esc(sig.extra || '')}</textarea>`)}
+      ${row('律所 logo', 'PNG/JPG，200KB 以内，高 100 像素左右即可；随每封回信内嵌发出',
+        `${sig.logo ? '<span class="note">已上传</span> <button class="btn xs ghost" data-act="sig-logo-del">去掉</button>' : ''}
+         <label class="btn xs outline" style="cursor:pointer">${sig.logo ? '换一张' : '上传图片'}<input type="file" id="s-sig-logo" data-act="sig-logo" accept="image/png,image/jpeg,image/gif" style="display:none" /></label>`)}
+      <div id="s-sig-pv" style="margin:6px 0 0"></div>
+      <div class="set-actions in-card"><button class="btn primary" data-act="save-sig">保存</button></div>`)}
     ${group('飞书 12368 短信群', `
       ${row('飞书渠道', fsStatus, `${chipOf(fs)} <button class="btn xs outline" data-act="feishu-test" title="真连一次：用下面的凭证换飞书凭证验证">测试连接</button>`)}
       ${row('启用', '关掉后「收取」只收邮箱，不再读飞书群',
@@ -225,6 +248,11 @@ function generalGroups(cfg, first) {
 
 function appearanceGroups() {
   const p = prefs();
+  if (!state.uiPrefs && !state.uiPrefsBusy) {
+    state.uiPrefsBusy = true;
+    call('ui_prefs', {}).then((r) => { state.uiPrefs = r; }).catch(() => { state.uiPrefs = { stats_bar: true }; })
+      .finally(() => { state.uiPrefsBusy = false; if (state.settings && state.setTab === 'appearance') renderSetup(true); });
+  }
   const swatch = (k, label) => `<button class="theme-card${p.theme === k ? ' on' : ''}" data-act="set-theme" data-v="${k}" aria-pressed="${p.theme === k}">
       <span class="tc-art ${k}"><i></i><i></i><i></i></span><span class="tc-label">${label}</span></button>`;
   return `
@@ -232,7 +260,11 @@ function appearanceGroups() {
       '页头右上角的 ◐ 按钮也能随时切换。')}
     ${group('动效', `
       ${row('界面动画', '页面切换、卡片入场、按钮按压与悬停反馈', pills([['full', '标准'], ['reduce', '减弱'], ['system', '跟随系统']], p.motion, 'set-motion'))}
-    `)}`;
+    `)}
+    ${group('会话界面', `
+      ${row('会话统计条', '输入框下方一排小胶囊：生成速度（tok/s）、本会话 Token 用量与缓存命中、上下文占用、当前模型对应的订阅余量；点胶囊看明细。需用「ZCode 律所版」打开',
+        state.uiPrefs ? `<label class="switch"><input type="checkbox" data-act="ui-statsbar" ${state.uiPrefs.stats_bar ? 'checked' : ''} /><span></span></label>` : DOTS)}
+    `, '数据只读取本机 ZCode 会话库，不联网；订阅余量来自 设置 → AI 额度 配的账号。')}`;
 }
 
 // ---------------------------------------------------------------- 期限与提醒
@@ -242,7 +274,10 @@ function deadlineGroups() {
   const rules = state.data?.deadline_rules?.rules || [];
   const cats = [...new Set(rules.map((r) => r.category || '其他'))];
   return `
-    ${group('首页提醒', row('「临近」口径', '多少天内到期算作「临近」', pills([['3', '3 天'], ['7', '7 天'], ['15', '15 天']], String(p.soonDays), 'set-soon')))}
+    ${group('首页提醒', `
+      ${row('「临近」口径', '多少天内到期算作「临近」', pills([['3', '3 天'], ['7', '7 天'], ['15', '15 天']], String(p.soonDays), 'set-soon'))}
+      ${row('期限时间轴样式', '日历条（默认）：一天一格，点格看当天；时间轴：期限标签铺在轴上；聚合轴：同日合成一枚计数圆点，点开看当天。期限多时后两种更清爽',
+        pills([['strip', '日历条'], ['axis', '时间轴'], ['cluster', '聚合轴']], ['axis', 'cluster'].includes(p.tlStyle) ? p.tlStyle : 'strip', 'set-tlstyle'))}`)}
     ${group(`法定期限规则<span class="sg-n">${rules.length}</span>`, rules.length ? `<div class="rule-list">${cats.map((c) => `<div class="rule-cat">${esc(c)}</div>${rules.filter((r) => (r.category || '其他') === c).map((r) => `<div class="rule-row" title="${esc(r.text || '')}">
         <b>${esc(r.name)}</b><span class="rule-p">${String(r.period || '—').split(/；/).filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('')}</span><span class="rule-from">${r.start_from ? `自${esc(r.start_from)}起算` : ''}</span><span class="rule-basis">${esc(r.basis || '')}</span>
       </div>`).join('')}`).join('')}</div>` : '<div class="set-empty">规则表未加载</div>',
@@ -488,6 +523,13 @@ function updateGroup(cfg) {
 // ---------------------------------------------------------------- 事件
 
 on({
+  'ui-statsbar': async (el) => {
+    try {
+      state.uiPrefs = await call('ui_prefs', { stats_bar: !!el.checked });
+      toast(state.uiPrefs.stats_bar ? '会话统计条已打开（几秒内出现在输入框下方）' : '会话统计条已关闭');
+    } catch (e) { toastErr(e); el.checked = !el.checked; }
+  },
+  'set-tlstyle': (el) => { setPref('tlStyle', el.dataset.v); renderSetup(true); toast('已切换，回首页查看'); },
   'set-tab': (el) => { state.setTab = el.dataset.v; renderSetup(true); document.querySelector('.set-body')?.scrollTo?.({ top: 0 }); },
   doctor: () => loadDoctor(true),
   'digest-deps': () => loadDoctor(true),
@@ -584,10 +626,22 @@ on({
     const auto = num('s-mail-auto', 0, 1440);
     if (since === null || auto === null) return toast('回看天数 1–60、间隔 0 或 5–1440 分钟');
     try {
-      await call('lawdesk_settings', { mail: { account: $('s-mail-account').value.trim(), mailbox: $('s-mail-mailbox').value.trim() || 'INBOX', since_days: since, auto_minutes: auto } });
+      await call('lawdesk_settings', { mail: { account: $('s-mail-account').value.trim(), mailbox: $('s-mail-mailbox').value.trim() || 'INBOX', since_days: since, auto_minutes: auto, bridge_start: $('s-mail-bridge')?.value.trim() || '' } });
       toast('已保存');
       loadChannels(false);
     } catch (e) { toastErr(e); }
+  },
+  'save-sig': async () => {
+    const v = (id) => ($(id)?.value || '').trim();
+    try {
+      await call('lawdesk_settings', { mail: { signature: { name: v('s-sig-name'), title: v('s-sig-title'), firm: v('s-sig-firm'), phone: v('s-sig-phone'), email: v('s-sig-email'), address: v('s-sig-address'), extra: $('s-sig-extra')?.value || '' } } });
+      toast('已保存，以后的回信会自动带上');
+      await refresh({ quiet: true, force: true });
+      loadSigPreview();
+    } catch (e) { toastErr(e); }
+  },
+  'sig-logo-del': async () => {
+    try { await call('lawdesk_settings', { mail: { signature: { logo: '' } } }); toast('已去掉 logo'); await refresh({ quiet: true, force: true }); render(); } catch (e) { toastErr(e); }
   },
   'save-feishu': async () => {
     const patch = { enabled: $('s-fs-enabled')?.checked !== false, app_id: ($('s-fs-appid')?.value || '').trim(), chat_id: ($('s-fs-chat')?.value || '').trim() };
@@ -621,4 +675,34 @@ on({
     toast('已填入，记得点「保存」', 2500);
   },
   'inbox-ask': () => askAI(inboxAskPrompt()),
+});
+
+/** 署名预览：按已保存的设置渲染（改了先点保存）。 */
+async function loadSigPreview() {
+  const el = $('s-sig-pv');
+  if (!el || el.dataset.busy) return;
+  el.dataset.busy = '1';
+  try {
+    const r = await call('reply_signature_preview', {});
+    const doc = `<body style="margin:0;font-family:sans-serif">${r.html.replace('margin-top:28px', 'margin-top:4px')}</body>`.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    el.innerHTML = r.set ? `<div class="note">预览（已保存的署名）：</div><iframe sandbox="" srcdoc="${doc}" style="width:100%;height:120px;border:1px dashed var(--line, #ddd);border-radius:8px;background:#fff"></iframe>` : '';
+  } catch { el.innerHTML = ''; } finally { delete el.dataset.busy; }
+}
+
+onChange({
+  'sig-logo': (el) => {
+    const file = el.files?.[0];
+    if (!file) return;
+    if (file.size > 200 * 1024) { toast(`图片 ${Math.ceil(file.size / 1024)}KB，请压到 200KB 以内`, 4000); return; }
+    const rd = new FileReader();
+    rd.onload = async () => {
+      try {
+        await call('lawdesk_settings', { mail: { signature: { logo_data: String(rd.result) } } });
+        toast('logo 已上传');
+        await refresh({ quiet: true, force: true });
+        render();
+      } catch (e) { toastErr(e); }
+    };
+    rd.readAsDataURL(file);
+  },
 });

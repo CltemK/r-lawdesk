@@ -16,7 +16,7 @@
 # (mixing them nests the source inside a generated shell class -> compile error).
 # ASCII-only on purpose: this file must survive editors without BOM.
 
-param([Parameter(Mandatory = $true)][string]$Target)
+param([Parameter(Mandatory = $true)][string]$Target, [switch]$Open)
 
 $ErrorActionPreference = 'SilentlyContinue'
 # Diagnostic transcript (ASCII, appended): read %TEMP%\lawdesk-reveal.log when
@@ -29,6 +29,13 @@ Log ("start target=" + $Target)
 if (-not $Target) { exit 1 }
 $item = Get-Item -LiteralPath $Target
 if (-not $item) { Log 'no-target'; exit 1 }
+
+# -Open: open a FILE with its default app (Word etc.); the app brings itself to front.
+if ($Open -and -not $item.PSIsContainer) {
+  Start-Process -FilePath $item.FullName
+  Log 'opened'
+  exit 0
+}
 
 $dir = if ($item.PSIsContainer) { $item.FullName } else { $item.DirectoryName }
 if (-not $dir) { exit 1 }

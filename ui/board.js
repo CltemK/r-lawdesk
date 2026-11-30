@@ -9,6 +9,7 @@
 //   nav.js             render 统一入口、refresh 轮询、go / goBack 导航栈、面包屑
 //   home.js            首页看板（抬头、分类入口卡、进行中、期限日历）
 //   digest.js          首页「昨日简报」卡（微信+邮件摘要、生成状态、手动触发）
+//   quota.js           首页「AI 额度」卡与 设置 → AI 额度（GLM/Kimi/DeepSeek/MiniMax 账号）
 //   projects.js        分类页「项目」页签（项目卡、菜单、筛选）
 //   project-modals.js  新建 / 编辑 / 删除项目、程序、新建事项
 //   focus.js           项目沉浸页、常法事项页、会话入口
@@ -38,6 +39,7 @@ import { installSelects } from './board/select.js';
 import './board/deadlines.js';
 import './board/digest.js';
 import './board/focus.js';
+import './board/quota.js';
 import './board/home.js';
 import './board/intake.js';
 import './board/palette.js';

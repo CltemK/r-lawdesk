@@ -1,7 +1,7 @@
 // 律所工作台 Pro 启动器：
 // 1. 找到 ZCode；CDP 端口没开时以 --remote-debugging-port 启动它（ZCode 已在运行但没开端口：只提示，绝不杀进程）
 // 2. 起本地辅助服务（127.0.0.1，随机 token）
-// 3. 连 CDP，向 ZCode 应用页面注入 inject.js（新文档自动注入 + 已打开页面立即注入）
+// 3. 连 CDP，向 ZCode 应用页面注入 inject.js + stats-bar.js（新文档自动注入 + 已打开页面立即注入）
 // 4. 常驻；CDP 断开自动重连，ZCode 退出后启动器随之退出
 import { spawn, execSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -17,6 +17,7 @@ import { maybeTriggerDailyDigest } from './digest-trigger.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const INJECT = path.resolve(here, '..', 'inject', 'inject.js');
+const STATS_BAR = path.resolve(here, '..', 'inject', 'stats-bar.js'); // 会话统计条（与 inject.js 同源注入，独立版本与清理）
 const LOG = path.join(process.env.LAWDESK_HOME || path.join(os.homedir(), '.zcode', 'r-lawdesk'), 'lawdesk-pro.log');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -151,7 +152,11 @@ export async function run(argv) {
     maybeTriggerDailyDigest({ log }).catch((e) => log(`简报触发异常：${e?.stack || e}`));
   }, 20000);
 
-  const source = () => `window.__LAWDESK__=${JSON.stringify({ helper: helperOrigin, token })};\n${fs.readFileSync(INJECT, 'utf8')}`;
+  const source = () => {
+    let bar = '';
+    try { bar = fs.readFileSync(STATS_BAR, 'utf8'); } catch { /* 统计条缺失不影响侧栏增强 */ }
+    return `window.__LAWDESK__=${JSON.stringify({ helper: helperOrigin, token })};\n${fs.readFileSync(INJECT, 'utf8')}\n;${bar}`;
+  };
 
   async function attach() {
     const cdp = new Cdp(await browserWsUrl(args.cdpPort));

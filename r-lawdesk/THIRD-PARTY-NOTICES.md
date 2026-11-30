@@ -9,6 +9,10 @@
 - `esbuild`（构建工具，不随产物分发）—— MIT
 - 面板 UI 的线描图标为 lucide（ISC）风格的自行绘制路径
 - 看板视觉参考 open-claude-ui（MIT, Copyright (c) 2026 Caho1），出处见 `ui/board.html` 头注释
+- 会话统计条（`lawdesk-pro/src/inject/stats-bar.js`、`lawdesk-pro/src/host/session-stats.mjs`）的统计口径与输入框锚定方法
+  参照 zcode-token-bar（MIT, Copyright (c) 2026 Angelholl, https://github.com/Angelholl/zcode-token-bar），
+  其胶囊表达又参照 DeepSeek Harness StatsPills（MIT, Copyright (c) 2026 DeepSeek）；代码为重写
+- AI 额度各家接口口径参照 zcode-fox-widget（pigeon189）的公开实现，代码为重写
 
 随插件分发的通用版技能（`r-lawdesk/skills/`）各自在其目录内的 `NOTICE.md` 声明方法来源与许可，
 其中包括：`lawdesk-drafting/scripts/style_guard.py` 移植自 sloptrim（Apache-2.0）；

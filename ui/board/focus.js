@@ -10,6 +10,7 @@ import { closeModal, modalHead, openModal } from './modal.js';
 import { go, itemLabel, refresh } from './nav.js';
 import { hasProc, procText, projMeta, stateBadge } from './projects.js';
 import { presBanner, presFact } from './preservation.js';
+import { draftLabel, draftsOfItem } from './mail.js';
 
 /** 沉浸页/事项页的工作区数据（事项清单 + 成果）：按 pid+rel 拉取，命中缓存直接用；
  *  未命中先渲染占位再异步补（renderSafe 重绘），刷新按钮/6 秒轮询不重拉（stale 由手动刷新清）。 */
@@ -284,6 +285,7 @@ export function renderItemPage() {
     </div>
     <dl class="facts facts-grid">
       <div><dt>事项类型</dt><dd>${esc(cat)}</dd></div>
+      ${draftsOfItem(p.id, state.itemRel).map((m) => `<div><dt>首轮初稿</dt><dd><button class="btn xs ${m.draft?.status === 'running' ? 'ghost' : 'outline'}" data-act="draft-open" data-id="${esc(m.id)}" title="${esc(m.subject || '')}">${esc(draftLabel(m.draft).replace(/^首轮初稿/, '') || '查看')}</button></dd></div>`).join('')}
       ${info?.date ? `<div><dt>建立于</dt><dd>${esc(fmtDate(info.date))}</dd></div>` : ''}
       ${info ? `<div><dt>客户文件</dt><dd>${info.files?.client || 0} 份</dd></div><div><dt>工作成果</dt><dd>${info.files?.work || 0} 份</dd></div>` : ''}
     </dl>
