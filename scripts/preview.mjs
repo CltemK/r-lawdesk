@@ -37,6 +37,15 @@ if (!real) {
   const soonStr = `${soon.getFullYear()}-${String(soon.getMonth() + 1).padStart(2, '0')}-${String(soon.getDate()).padStart(2, '0')}`;
   await c('deadline_save', { project: a.project.id, title: '举证期限届满', date: soonStr, verified: true });
   await c('deadline_save', { project: a.project.id, rule: 'R01', event_date: soonStr });
+  // 时间轴排布回归（2026-11-30 文字重叠）：长标题、同日两项、贴右缘的期限
+  {
+    const dstr = (n) => { const t = new Date(Date.now() + n * 86400000); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+    await c('deadline_save', { project: a.project.id, title: '884号、972号案完成集中补证、原件核对和提交价值初判意见', date: dstr(5) });
+    await c('deadline_save', { project: a.project.id, title: '开庭 15:00（山东省淄博市张店区人民法院第三法庭）', date: dstr(9) });
+    await c('deadline_save', { project: a.project.id, title: '我方上诉期届满（2026-12 判决书送达起算）', date: dstr(12) });
+    await c('deadline_save', { project: a.project.id, title: '对方举证期限届满', date: dstr(12) });
+    await c('deadline_save', { project: a.project.id, title: '缴纳上诉费', date: dstr(13) });
+  }
   const litStg = a.staging_dir; // 诉讼类公共中转站
   for (const f of [`${a.folder}_开庭传票.pdf`, '民事起诉状.pdf', '民事答辩状（我方）.docx', 'IMG_2031.jpg']) fs.writeFileSync(path.join(litStg, f), f);
   fs.mkdirSync(path.join(litStg, '客户微信截图'), { recursive: true });
@@ -55,6 +64,31 @@ if (!real) {
   fs.writeFileSync(path.join(litStg, '授权委托书.pdf'), 'z');
   await c('intake_collect', { category: '诉讼', by: 'lawyer', items: [{ rel: '授权委托书.pdf', project: a.project.id, dest: '01_委托材料' }] });
   store.markRunning('sess_demo', path.join(b.project.root, '01_合同审核'), '审一下这份采购合同');
+  // AI 额度卡（2026-11-30）：演示账号 + 只拦四家上游域名的假 fetch（预览离线、不碰真实 Key）
+  await c('ai_quota_accounts', { accounts: [
+    { provider: 'glm', label: 'GLM 主账号', key: 'demo-glm-key-0001' },
+    { provider: 'kimi', label: 'Kimi Coding', key: 'sk-kimi-demo-0002' },
+    { provider: 'deepseek', label: 'DeepSeek', key: 'sk-demo-0003' },
+    { provider: 'minimax', label: 'MiniMax', key: 'demo-minimax-0004', enabled: true },
+  ] });
+  {
+    const realFetch = globalThis.fetch;
+    const H = 3600000;
+    const DEMO = {
+      'open.bigmodel.cn': { success: true, data: { level: 'pro', limits: [
+        { type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: 38, nextResetTime: Date.now() + 2.3 * H },
+        { type: 'TOKENS_LIMIT', unit: 6, number: 1, percentage: 71, nextResetTime: Date.now() + 52 * H },
+        { type: 'TIME_LIMIT', unit: 5, number: 1, percentage: 12, usage: 1000, remaining: 880 } ] } },
+      'api.kimi.com': { usages: { limit_5h: { used_ratio: '0.88', reset_time: new Date(Date.now() + 0.6 * H).toISOString() }, limit_7d: { used_ratio: 0.42, reset_time: new Date(Date.now() + 96 * H).toISOString() } } },
+      'api.deepseek.com': { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '86.42', granted_balance: '10.00', topped_up_balance: '76.42' }] },
+    };
+    globalThis.fetch = async (url, opts) => {
+      const host = new URL(String(url)).hostname;
+      if (host === 'api.minimaxi.com') return new Response('{}', { status: 401 });
+      if (DEMO[host]) { await new Promise((r) => setTimeout(r, 400)); return new Response(JSON.stringify(DEMO[host]), { status: 200, headers: { 'content-type': 'application/json' } }); }
+      return realFetch(url, opts);
+    };
+  }
   // 昨日简报夹具（0.4.39 首页简报卡）：今天跑批、覆盖昨天，caption/全文/图卡齐全——确定性数据供预览与 e2e 断言
   {
     const p2 = (n) => String(n).padStart(2, '0');
@@ -102,9 +136,46 @@ if (!real) {
     fs.writeFileSync(path.join(work, '补充协议（定稿）.docx'), 'final');
     fs.writeFileSync(path.join(work, '补充协议审查意见.docx'), 'opinion');
     inbox.updateMeta(t3.id, (m) => { m.draft = { pid: 0, started_at: new Date(Date.now() - 3600e3).toISOString(), out_dir: work, brief: path.join(work, '00_首轮任务书.md'), log: '' }; return m; });
+    // 首轮初稿失败（进程退出、没写出回信草稿）与运行中各一条：看板显示「看日志/重跑」与运行分钟数
+    mails[4] = { mid: 'demo4@x', from: '钱经理 <qian@jituan.example>', subject: '劳动合同模板修改', at: 0.5, body: '劳动合同模板请帮忙更新。', att: '劳动合同模板.docx' };
+    mails[5] = { mid: 'demo5@x', from: '孙主管 <sun@jituan.example>', subject: '供应商保密协议', at: 0.3, body: '请审一下保密协议。', att: '保密协议.docx' };
+    const r4 = await inbox.mailFetch({}, { runImpl, bin: 'himalaya', courtImpl: async () => ({ status: 'no_link' }) });
+    const dlog = path.join(process.env.LAWDESK_HOME, 'draft-run.log');
+    fs.writeFileSync(dlog, `\n===== ${new Date(Date.now() - 40 * 60000).toISOString()} 无头会话 cwd=演示 =====\n（没找到 zcode-builtin.json，CLI 可能报「无法定位 Built-in Provider Config」）\nError: 无法定位 Built-in Provider Config\n`);
+    for (const [t, item, o] of [[r4.added.find((m) => m.subject.includes('劳动')), '劳动合同模板修改', { pid: 0, ago: 40 }], [r4.added.find((m) => m.subject.includes('保密')), '保密协议审核', { pid: process.pid, ago: 12 }]]) {
+      const a = await c('inbox_accept', { id: t.id, project: b.project.id, item: { category: '合同审核', name: item } });
+      const w = path.join(path.dirname(a.accepted.dest), '02_律师工作');
+      fs.mkdirSync(w, { recursive: true });
+      inbox.updateMeta(t.id, (m) => { m.draft = { pid: o.pid, started_at: new Date(Date.now() - o.ago * 60000).toISOString(), out_dir: w, brief: path.join(w, '00_首轮任务书.md'), log: dlog, log_offset: 0 }; return m; });
+    }
+    // 法院送达留在中转站（2026-11-28 B）：新案号对不上任何项目；假送达平台，传票与起诉状读得出文字
+    {
+      const court = await import(pathToFileURL(path.join(root, 'r-lawdesk', 'mcp', 'lib', 'court.mjs')).href);
+      const hd = new Date(Date.now() + 9 * 86400000);
+      const docs = {
+        a: `传票\n案号（2026）鄂0111民初456号\n案由：房屋租赁合同纠纷\n被传唤人：某某物业管理有限公司\n传唤事由：开庭\n应到时间：${hd.getFullYear()}年${hd.getMonth() + 1}月${hd.getDate()}日 上午9时30分\n应到处所：第三法庭`,
+        b: '民事起诉状\n原告：张某某，男，1980年5月生，汉族\n被告：某某物业管理有限公司，住所地武汉市洪山区\n诉讼请求：1.判令被告返还押金……',
+        c: '',
+      };
+      const fakeFetch = async (url) => {
+        const api = url.split('/').pop();
+        const json = (o) => ({ ok: true, status: 200, headers: new Headers(), text: async () => JSON.stringify(o) });
+        if (api === 'getWsListBySdbhNew') return json({ code: 200, success: true, data: [
+          { c_wsmc: '传票', c_fymc: '武汉市洪山区人民法院', wjlj: 'https://oss.example/a', c_wjgs: 'pdf' },
+          { c_wsmc: '民事起诉状', c_fymc: '武汉市洪山区人民法院', wjlj: 'https://oss.example/b', c_wjgs: 'pdf' },
+          { c_wsmc: '举证通知书', c_fymc: '武汉市洪山区人民法院', wjlj: 'https://oss.example/c', c_wjgs: 'pdf' },
+        ] });
+        return { ok: true, status: 200, headers: new Headers(), arrayBuffer: async () => Buffer.from(`%PDF-1.4\n%${url.slice(-1)}\n`) };
+      };
+      const pdfTextImpl = (f) => ({ ran: true, text: docs[/%([abc])\n/.exec(fs.readFileSync(f, 'latin1'))?.[1]] || '' });
+      const courtImpl = (args) => court.courtFetch(args, { fetchImpl: fakeFetch, wait: async () => {}, pdfTextImpl, ocrImpl: async () => ({ engine: '', text: '', error: '预览：不跑 OCR' }) });
+      mails[6] = { mid: 'demo6@x', from: '短信转发 <sms@law.example>', subject: '法院短信', at: 0.5, body: '【武汉市洪山区人民法院】您好，请查收（2026）鄂0111民初456号案件的送达文书：https://zxfw.court.gov.cn/zxfw/#/pagesAjkj/app/wssd/index?qdbh=dq1&sdbh=ds1&sdsin=dx1' };
+      await inbox.mailFetch({}, { runImpl, bin: 'himalaya', courtImpl });
+    }
     const hc = path.join(tmp, 'himalaya.toml');
     fs.writeFileSync(hc, '[accounts.work]\nemail = "lawyer@law.example"\ndefault = true\n');
     process.env.HIMALAYA_CONFIG = hc;
+    await c('lawdesk_settings', { mail: { signature: { title: '律师', firm: '某某律师事务所', phone: '010-0000 0000', email: 'lawyer@law.example', address: '北京市某区某路 1 号', logo: path.join(root, 'branding', 'icon.png') } } });
   }
   console.log(`演示数据：${tmp}`);
 }

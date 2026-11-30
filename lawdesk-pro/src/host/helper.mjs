@@ -26,6 +26,7 @@ const importAbs = (p) => import(pathToFileURL(p).href);
 import { zcodeProjects } from './zcode-index.mjs';
 import { findZcode } from './paths.mjs';
 import { maybeTriggerDailyDigest } from './digest-trigger.mjs';
+import { sessionStats } from './session-stats.mjs';
 
 let zcodeExe = null; // 懒查找一次；找不到时记录原因，别每次请求都去翻注册表
 let zcodeExeError = '';
@@ -59,7 +60,8 @@ function openWorkspace(root) {
 }
 
 // safeTop：抽屉从 ZCode 顶部拖拽条下方开始（no-drag 声明在个别 ZCode 版本上不生效时的兜底，默认关）
-const DEFAULT_PREFS = { group: true, autoHide: false, badges: true, runningGlow: true, entry: true, safeTop: false };
+// statsBar：会话输入框下方的统计条（token 速度、用量、上下文、当前模型对应的订阅余量），默认开
+const DEFAULT_PREFS = { group: true, autoHide: false, badges: true, runningGlow: true, entry: true, safeTop: false, statsBar: true };
 
 export async function startHelper({ port, token, log = () => {} }) {
   const { callTool } = await importAbs(path.join(LAWDESK_ROOT, 'mcp', 'server.mjs'));
@@ -67,6 +69,7 @@ export async function startHelper({ port, token, log = () => {} }) {
   const digest = await importAbs(path.join(LAWDESK_ROOT, 'mcp', 'lib', 'digest.mjs'));
   const { zcodeSessions, normRoot } = await importAbs(path.join(LAWDESK_ROOT, 'mcp', 'lib', 'zcode-sessions.mjs'));
   const { ALL_STAGING_DIRS } = await importAbs(path.join(LAWDESK_ROOT, 'mcp', 'lib', 'presets.mjs'));
+  const quota = await importAbs(path.join(LAWDESK_ROOT, 'mcp', 'lib', 'ai-quota.mjs'));
   const prefsFile = path.join(store.HOME, 'ui.json');
   const getPrefs = () => ({ ...DEFAULT_PREFS, ...(store.readJson(prefsFile, {}) || {}) });
 
@@ -230,7 +233,8 @@ export async function startHelper({ port, token, log = () => {} }) {
         if (req.headers['x-lawdesk-token'] !== token && url.searchParams.get('t') !== token) return send(res, 403, 'bad token', 'text/plain');
         const p = String(url.searchParams.get('p') || '');
         const isReveal = url.pathname === '/api/reveal';
-        if (!(isReveal ? inReveal(p) : inStaging(p))) return send(res, 200, { error: isReveal ? '只开放案件库与简报产物目录内的路径' : '只开放中转站内的文件' });
+        // 预览：中转站之外，案件库内的文件也可预览（2026-11-28：回信弹窗里看要发出的附件）
+        if (!(isReveal ? inReveal(p) : inStaging(p) || inLibrary(p))) return send(res, 200, { error: isReveal ? '只开放案件库与简报产物目录内的路径' : '只开放案件库内的文件' });
         if (isReveal) {
           // 打开文件夹 / 定位文件，并把窗口带到前台（0.4.47 前台修复）：
           // 后台进程开的窗口会被 Windows 前台锁压在 ZCode 后面——用户「从来没打开成功过」的
@@ -244,7 +248,7 @@ export async function startHelper({ port, token, log = () => {} }) {
             // ⚠ detached:true 的 powershell 在 Windows 上立即 EXIT 0 且不执行命令
             //（2026-11-20 spawn 矩阵实测），必须普通 spawn + unref；explorer 旧写法无此问题。
             const c = spawn('powershell.exe',
-              ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', path.join(here, 'reveal.ps1'), '-Target', target],
+              ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', path.join(here, 'reveal.ps1'), '-Target', target, ...(url.searchParams.get('open') === '1' ? ['-Open'] : [])],
               { stdio: 'ignore', windowsHide: true });
             c.unref();
             return send(res, 200, { ok: true });
@@ -259,6 +263,23 @@ export async function startHelper({ port, token, log = () => {} }) {
       }
       if (req.headers['x-lawdesk-token'] !== token) return send(res, 403, { error: 'bad token' });
       if (url.pathname === '/api/sidebar') return send(res, 200, await sidebar());
+      // 会话统计条：只读 ZCode 会话库；顺带给出当前模型对应的 AI 订阅账号余量（额度缓存 10 分钟内复用，
+      // 过期才在后台补查一次，不让统计条的 2 秒轮询打到各家接口）
+      if (url.pathname === '/api/session-stats') {
+        const prefs = getPrefs();
+        if (!prefs.statsBar) return send(res, 200, { off: true });
+        const st = await sessionStats(url.searchParams.get('sid') || '');
+        if (st.available && !st.empty) {
+          const prov = quota.providerOfModel(st.providerId, st.modelId);
+          if (prov) {
+            const cached = quota.quotaCached();
+            if (!cached || Date.now() - cached.fetched_at > 10 * 60000) quota.quotaAll({ maxAgeMs: 10 * 60000 }).catch(() => {});
+            const acc = (cached?.accounts || []).find((a) => a.provider === prov && a.ok) || (cached?.accounts || []).find((a) => a.provider === prov);
+            if (acc) st.quota = { label: acc.label, provider: prov, provider_label: acc.provider_label, ok: !!acc.ok, error: acc.error || '', tight: quota.tightest(acc), windows: acc.windows || null, balance: acc.balance || null, fetched_at: cached.fetched_at };
+          }
+        }
+        return send(res, 200, st);
+      }
       if (url.pathname === '/api/open-workspace' && req.method === 'POST') {
         const { root } = await readBody(req);
         return send(res, 200, await openWorkspace(root));

@@ -9,6 +9,7 @@ import {
 import { renderItemPage, renderProjectPage } from './focus.js';
 import { renderHome } from './home.js';
 import { openIntake, pokeIntake, renderIntakeTab } from './intake.js';
+import { noticeDrafts } from './mail.js';
 import { filtered, renderProjectList, renderProjectsTab } from './projects.js';
 import { renderSetup } from './settings.js';
 
@@ -17,6 +18,7 @@ export async function refresh({ quiet = false, force = false } = {}) {
   try {
     state.data = await call('board_data', {});
     showErr('');
+    noticeDrafts(); // 首轮初稿刚跑完/失败 → 提示一条
   } catch (e) {
     if (!quiet) showErr(`读取失败：${e.message}`);
     return;

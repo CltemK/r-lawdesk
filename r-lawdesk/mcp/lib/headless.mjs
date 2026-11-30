@@ -4,6 +4,9 @@
 //   node zcode.cjs --prompt <任务> --cwd <工作区> --mode yolo --json
 //   env：ZCODE_BUILTIN_PROVIDER_CONFIG_FILE + ZCODE_PERSONAL_PROVIDER_CONFIG_FILE 两个都在 CLI 才不去猜 provider 目录（2026-11-14 实证）；
 //        ZCODE_DATA_BASE_DIR 与桌面端同一数据目录（会话才出现在 ZCode 侧栏）。
+// 子代理（2026-11-28 实证）：无头 CLI 的 Provider Registry 里没有任何 `account:` 前缀的 provider（那是应用内登录账号的注册方式），
+//   代理定义（~/.zcode/agents/*.md）的 model 钉成 `account:…/…` 时，应用里能派、无头会话里报「Provider Registry 中不存在 Provider」。
+//   代理要么不钉 model（继承会话默认，插件自带的就是这样），要么钉非 `account:` 前缀的 provider，并留意该账号额度。
 // 无头没人点「允许」，只能 yolo；安全边界由调用方加的环境变量 + 插件 PreToolUse 钩子（hooks/draft-guard.mjs）把守。
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -68,9 +71,9 @@ export function pidAlive(pid) {
 
 /**
  * 后台起一轮无头会话。返回 {ok, pid, log, error}。
- * extraEnv：调用方的标记（如 LAWDESK_DRAFT），钩子据此限制本会话。spawnImpl 可注入（自检）。
+ * extraEnv：调用方的标记（如 LAWDESK_DRAFT），钩子据此限制本会话。omitEnv：排查用，去掉指定变量。spawnImpl 可注入（自检）。
  */
-export function startHeadless({ prompt, cwd, extraEnv = {}, logName = 'headless-run.log' }, { spawnImpl = spawn, cli = findCli() } = {}) {
+export function startHeadless({ prompt, cwd, extraEnv = {}, logName = 'headless-run.log', omitEnv = [] }, { spawnImpl = spawn, cli = findCli() } = {}) {
   if (cli.error) return { ok: false, error: cli.error };
   const dbFile = tasksDbFile();
   const dataDir = path.dirname(path.dirname(dbFile)); // <数据目录>/.zcode
@@ -81,6 +84,7 @@ export function startHeadless({ prompt, cwd, extraEnv = {}, logName = 'headless-
   if (builtin) env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = builtin;
   env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = personalProviderConfig(dataDir);
   env.ZCODE_DATA_BASE_DIR = dataDir; // 与简报触发器同一写法（真机跑通）
+  for (const k of omitEnv) delete env[k]; // 排查用（scripts/subagent-try.mjs）：去掉某个变量看 CLI 怎么走
   const log = path.join(HOME, logName);
   fs.mkdirSync(HOME, { recursive: true });
   const fd = fs.openSync(log, 'a');

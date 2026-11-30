@@ -3,7 +3,8 @@
 // 首轮初稿会话的护栏（PreToolUse）：只管带 LAWDESK_DRAFT 环境变量的无头会话（工作台起的邮件首轮初稿），
 // 普通会话由启动器 guard.sh / guard-win.cmd 在起 node 之前就放行。
 // 联网与外部检索放行（用户 2026-11-27 定：起草要能查法条类案）。
-// 拦：收发邮件、把材料往外发（上传/推送类命令）、未授权的云端 OCR、工作台里改收件箱/发信/设置的工具、写出项目目录、改客户原件目录。
+// 拦：收发邮件、把材料往外发（上传/推送类命令）、未授权的云端 OCR、工作台里改收件箱/发信/设置的工具、写出项目目录、改客户原件目录、
+// 弹登录窗的工具与打开浏览器的命令（2026-11-28：后台会话不往律师屏幕上弹窗）。
 // 拦截方式：退出码 2 + stderr 说明原因（与 Claude Code 钩子同约定）；其余一律退出 0 放行，不输出任何内容。
 // 本文件导出 decide() 供自检直接调用。
 
@@ -19,9 +20,14 @@ const CLOUD_OCR_CMD = /(^|[\s;&|(`"'])mineru-open-api(\.cmd|\.exe)?(?=$|[\s;&|)`
 const SHELL_TOOL = /bash|shell|terminal|powershell|command|exec/i;
 const WRITE_TOOL = /write|edit|create|delete|remove|move|rename|notebook/i;
 // 工作台自己的工具里会收发邮件、动收件箱、删项目或改设置的
-const LAWDESK_DENY = /mail_fetch|court_fetch|inbox_accept|inbox_dismiss|draft_start|reply_preview|reply_send|project_delete|update_check|skill_toggle|lawdesk_settings/i;
+const LAWDESK_DENY = /mail_fetch|court_fetch|court_place|inbox_accept|inbox_dismiss|draft_start|reply_preview|reply_send|project_delete|update_check|skill_toggle|lawdesk_settings/i;
 // 外部 MCP 里明显是发消息/发邮件的工具
 const SEND_TOOL = /send|mail|email|smtp|message_create|post_message|reply/i;
+// 登录/授权类工具（风鸟 riskbird_open_login、LawMCP login_panel 等）：会在用户屏幕上弹登录窗，无人值守没人扫码，
+// 窗口一直挂着（2026-11-28 真机首跑踩到）。拦下后会话按纪律把「未登录未查」写进待确认事项。
+const LOGIN_TOOL = /(^|_)(open_)?log_?in(_|$)|login_panel|sign_?in|oauth|authorize|open_auth/i;
+// 在用户桌面上打开浏览器/网页的命令（同理：后台会话不该往屏幕上弹窗）
+const BROWSER_CMD = /(^|[\s;&|(`"'])(xdg-open|open|start|explorer(\.exe)?)\s+(""\s+)?['"]?https?:\/\/|\bStart-Process\b[^|;&]*['"]?https?:\/\//i;
 
 const within = (root, p) => {
   const r = path.resolve(root);
@@ -41,12 +47,14 @@ export function decide(payload, env = process.env, { cloudOcr = false } = {}) {
 
   if (/^mcp__/i.test(name) || name.includes('__')) {
     if (/lawdesk/i.test(name)) return LAWDESK_DENY.test(name) ? why(`调用 ${name}（收发邮件、改收件箱或改设置）`) : '';
+    if (LOGIN_TOOL.test(name.split('__').pop())) return why(`调用 ${name}（会在律师屏幕上弹登录窗，无人值守没人登录；这项查询跳过，在待确认事项里写明「未登录、未查」）`);
     return SEND_TOOL.test(name.split('__').pop()) ? why(`调用 ${name}（发消息/发邮件）`) : '';
   }
   if (SHELL_TOOL.test(name)) {
     const cmd = String(input.command || input.cmd || input.script || input.commandLine || '');
     if (MAIL_CMD.test(cmd)) return why('收发邮件（回信由律师在看板上预览后发送）');
     if (UPLOAD_CMD.test(cmd)) return why('把文件或数据上传、推送到外部');
+    if (BROWSER_CMD.test(cmd)) return why('在律师屏幕上打开浏览器或网页（后台会话不弹窗；要读网页请用联网检索工具）');
     if (!cloudOcr && CLOUD_OCR_CMD.test(cmd)) return why('用云端 OCR（会把材料上传到 mineru.net，设置里尚未授权；请用本机 mineru）');
     return '';
   }

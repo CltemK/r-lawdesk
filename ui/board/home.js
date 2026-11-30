@@ -6,9 +6,10 @@ import {
 } from './core.js';
 import { allDeadlines, daysLabel, dlDone, dlTone } from './deadlines.js';
 import { digestAfterRender, digestStripHtml } from './digest.js';
-import { mailRecs, openMailModal, openReplyModal } from './mail.js';
+import { mailRecs, openDraftModal, openMailModal, openReplyModal } from './mail.js';
 import { modalHead, openModal, setModalBody } from './modal.js';
 import { go, itemLabel, render } from './nav.js';
+import { quotaCardHtml } from './quota.js';
 
 /** 首页「临近」口径（设置 → 期限与提醒，默认 7 天）。 */
 const soonDays = () => [3, 7, 15].includes(Number(prefs().soonDays)) ? Number(prefs().soonDays) : 7;
@@ -85,7 +86,7 @@ function recommendations(openDeadlines) {
   const seen = new Set();
   const out = [];
   for (const r of rows) {
-    const key = r.kind === 'intake' ? `cat:${r.cat}` : ['mail', 'reply'].includes(r.kind) ? `mail:${r.mail}` : `${r.p.id}|${r.rel || ''}`;
+    const key = r.kind === 'intake' ? `cat:${r.cat}` : ['mail', 'reply', 'draft'].includes(r.kind) ? `mail:${r.mail}` : `${r.p.id}|${r.rel || ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(r);
@@ -121,24 +122,41 @@ function ruler(n, step, peak = () => 0, tip = '') {
   return `<div class="as-ruler" title="${esc(tip)}">${html}</div>`;
 }
 
-/** 期限时间轴（未来 14 天）：事件条按天定位、贪心分道（最多 3 道），黑色「现在」竖线。 */
+/** 期限时间轴（未来 14 天）：事件条按天定位、贪心分道（最多 3 道），黑色「现在」竖线。
+ *  排布（2026-11-30 修文字重叠）：每条至少占 MIN_W 宽，靠右放不下就整体左移（真实日期由轴上的小圆点标出）；
+ *  同一道里每条的最大宽度＝到下一条起点为止，文字超出省略——条与条之间、条与卡片右缘之间都不会重叠。 */
 function scheduleHtml(open, nowStr, hh, mm) {
   const DAYS = 14;
+  const MIN_W = 24; // 每条至少占轨道宽度的百分比（窄卡约 110px，够放 6~7 个字）
+  const GAP = 1.2; // 同一道相邻两条的间隙（%）
+  const MAX_LANES = 3;
   const future = open.filter((x) => x.days_left !== null && x.days_left >= 0 && x.days_left < DAYS)
     .sort((a, b) => a.days_left - b.days_left || String(a.title).localeCompare(String(b.title), 'zh'));
   const overdue = open.filter((x) => x.days_left !== null && x.days_left < 0).length;
-  const lanes = [];
-  const evs = [];
+  // 当天中午为事件锚点：避免与当天 0 点出发的「现在」线贴在一起
+  const xOf = (d) => ((d + 0.5) / DAYS) * 100;
+  const lanes = []; // 每道：[{ x, left, ev }]
   let hidden = 0;
-  for (const x of future) {
-    const start = (x.days_left / DAYS) * 100;
-    const width = 26; // 事件条按约 3.5 天宽估算占位，防止文字互压
-    let lane = lanes.findIndex((end) => end <= start);
-    if (lane < 0 && lanes.length < 3) { lane = lanes.length; lanes.push(0); }
+  for (const ev of future) {
+    const x = xOf(ev.days_left);
+    const left = Math.max(0, Math.min(x - 1, 100 - MIN_W));
+    let lane = lanes.findIndex((l) => { const last = l[l.length - 1]; return last.left + MIN_W + GAP <= left; });
+    if (lane < 0 && lanes.length < MAX_LANES) { lane = lanes.length; lanes.push([]); }
     if (lane < 0) { hidden++; continue; }
-    lanes[lane] = start + width;
-    evs.push(`<button class="tl-ev t-${dlTone(x)}" style="left:calc(${start.toFixed(2)}% + 6px);top:${8 + lane * 32}px;--k:${evs.length}" data-act="dl-open" data-id="${esc(x.pid)}" data-dl="${esc(x.id)}" title="${esc(`${x.pname}：${x.title} · ${x.date}`)}">${esc(x.title)}</button>`);
+    lanes[lane].push({ x, left, ev });
   }
+  const evs = [];
+  const pins = [];
+  let k = 0;
+  lanes.forEach((l, li) => l.forEach((c, i) => {
+    const room = (i + 1 < l.length ? l[i + 1].left - GAP : 100) - c.left;
+    const x = c.ev;
+    evs.push(`<button class="tl-ev t-${dlTone(x)}" style="left:${c.left.toFixed(2)}%;max-width:${room.toFixed(2)}%;top:${8 + li * 32}px;--k:${k++}" data-act="dl-open" data-id="${esc(x.pid)}" data-dl="${esc(x.id)}" title="${esc(`${x.pname}：${x.title} · ${x.date}`)}">${esc(x.title)}</button>`);
+  }));
+  // 轴上的日期圆点：每个有期限的日子一枚（同日多项只画一枚，取最紧的颜色）
+  const byDay = new Map();
+  for (const x of future) if (!byDay.has(x.days_left)) byDay.set(x.days_left, x);
+  for (const [d, x] of byDay) pins.push(`<i class="tl-pin t-${dlTone(x)}" style="left:${xOf(d).toFixed(2)}%"></i>`);
   const nowPct = (((hh + mm / 60) / 24) / DAYS) * 100;
   const axis = Array.from({ length: DAYS / 2 }, (_, i) => {
     const d = new Date();
@@ -151,19 +169,96 @@ function scheduleHtml(open, nowStr, hh, mm) {
       <span class="tn-body"><b>下一项：${esc(next.title)}</b><i>${esc(next.pname)} · ${esc(next.date)}${next.verified ? '' : ' · 待核对'}</i></span>
       <span class="tn-go">${ICON.arrow}</span></button>`
     : '<div class="tl-next quiet"><span class="tn-badge idle">—</span><span class="tn-body"><b>未来 14 天没有期限</b><i></i></span></div>';
+  const style = TL_STYLES.includes(prefs().tlStyle) ? prefs().tlStyle : 'strip'; // 默认日历条（用户 2026-11-30 定）
+  const head = (sub) => `<div class="bx-head"><div><div class="bh-t">期限时间轴</div>
+        <div class="bh-s">未来 14 天 · ${future.length} 项${overdue ? ` · <span class="t-red">逾期 ${overdue}</span>` : ''}${sub}</div></div>
+        <button class="pill" data-act="open-cal">${CAT_ICON.deadline}完整日历</button></div>`;
+  if (style !== 'axis') {
+    const body = style === 'strip' ? stripHtml(future) : clusterHtml(future, nowPct, nowStr, axis);
+    return `<section class="card bx-sched tl-${style}">${head('')}${body}${dayFootHtml(future)}</section>`;
+  }
   return `
     <section class="card bx-sched">
-      <div class="bx-head"><div><div class="bh-t">期限时间轴</div>
-        <div class="bh-s">未来 14 天 · ${future.length} 项${overdue ? ` · <span class="t-red">逾期 ${overdue}</span>` : ''}${hidden ? ` · 另有 ${hidden} 项见日历` : ''}</div></div>
-        <button class="pill" data-act="open-cal">${CAT_ICON.deadline}完整日历</button></div>
+      ${head(hidden ? ` · 另有 ${hidden} 项见日历` : '')}
       <div class="tlx">
-        <div class="tl-track" style="--tl-h:${20 + Math.max(lanes.length, 1) * 34}px">${evs.join('')}
+        <div class="tl-track" style="--tl-h:${20 + Math.max(lanes.length, 1) * 34}px">${evs.join('')}${pins.join('')}
           <div class="tl-now" style="left:${nowPct.toFixed(2)}%"><span class="tl-now-pill">现在 ${nowStr}</span></div>
         </div>
         <div class="tl-axis">${axis}</div>
       </div>
       ${nextHtml}
     </section>`;
+}
+
+// ---------------------------------------------------------------- 期限时间轴 · 另两种视图（2026-11-30，设置 → 期限与提醒 切换）
+// 两种都「一天只占一个位置」：事项再多也只是那一天的计数变大，不会在轴上互相挤压；选中某天，底部列出当天的期限。
+
+export const TL_STYLES = ['axis', 'strip', 'cluster'];
+
+/** 当前选中的日子：用户点过且那天仍有期限就沿用，否则落到最近一项。 */
+function tlSelDay(future) {
+  const days = new Set(future.map((x) => x.days_left));
+  if (days.has(state.tlDay)) return state.tlDay;
+  return future[0]?.days_left ?? null;
+}
+const dayOf = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d; };
+
+/** 日历条：14 个日格，日格里按项画细刻度（最紧的在上），有期限的日格铺对应紧急度的底色。 */
+function stripHtml(future) {
+  const sel = tlSelDay(future);
+  const by = new Map();
+  for (const x of future) { if (!by.has(x.days_left)) by.set(x.days_left, []); by.get(x.days_left).push(x); }
+  const cells = Array.from({ length: 14 }, (_, i) => {
+    const d = dayOf(i);
+    const l = by.get(i) || [];
+    const wk = d.getDay() === 0 || d.getDay() === 6;
+    const cls = ['tls-c', l.length && `has t-${dlTone(l[0])}`, i === sel && 'sel', i === 0 && 'today', wk && 'wk', d.getDay() === 1 && i && 'mon'].filter(Boolean).join(' ');
+    const tip = l.length ? `${d.getMonth() + 1}/${d.getDate()}：${l.map((x) => x.title).join('；')}` : `${d.getMonth() + 1}/${d.getDate()} 没有期限`;
+    return `<button class="${cls}" ${l.length ? `data-act="tl-day" data-d="${i}"` : 'tabindex="-1"'} title="${esc(tip)}" style="--k:${i}">
+      <span class="tls-w">${i === 0 ? '今' : WEEK[d.getDay()]}</span><span class="tls-n">${d.getDate()}</span>
+      <span class="tls-m">${l.slice(0, 3).map((x) => `<i class="t-${dlTone(x)}"></i>`).join('')}${l.length > 3 ? `<em>+${l.length - 3}</em>` : ''}</span>
+    </button>`;
+  }).join('');
+  return `<div class="tls">${cells}</div>`;
+}
+
+/** 聚合轴：保留横轴与「现在」线；每个有期限的日子在轴上立一枚计数圆点，只给选中的那天挂标签。 */
+function clusterHtml(future, nowPct, nowStr, axis) {
+  const sel = tlSelDay(future);
+  const xOf = (d) => ((d + 0.5) / 14) * 100;
+  const by = new Map();
+  for (const x of future) { if (!by.has(x.days_left)) by.set(x.days_left, []); by.get(x.days_left).push(x); }
+  const pins = [...by].map(([d, l], k) => `<button class="tlc t-${dlTone(l[0])}${d === sel ? ' sel' : ''}" style="left:${xOf(d).toFixed(2)}%;--k:${k}" data-act="tl-day" data-d="${d}" title="${esc(l.map((x) => x.title).join('；'))}" aria-label="${esc(`${l[0].date} ${l.length} 项`)}">${l.length}</button>`).join('');
+  let label = '';
+  if (sel !== null && by.has(sel)) {
+    const l = by.get(sel);
+    const x = xOf(sel);
+    const text = `${l[0].title}${l.length > 1 ? ` 等 ${l.length} 项` : ''}`;
+    // 左半边向右展开、右半边向左展开，标签永远在卡片内
+    const pos = x < 55 ? `left:calc(${x.toFixed(2)}% - 12px);max-width:calc(${(100 - x).toFixed(2)}% + 12px)` : `right:calc(${(100 - x).toFixed(2)}% - 12px);max-width:calc(${x.toFixed(2)}% + 12px)`;
+    label = `<span class="tlc-stem t-${dlTone(l[0])}" style="left:${x.toFixed(2)}%"></span><button class="tl-ev tlc-label t-${dlTone(l[0])}" style="${pos}" data-act="dl-open" data-id="${esc(l[0].pid)}" data-dl="${esc(l[0].id)}" title="${esc(`${l[0].pname}：${l[0].title} · ${l[0].date}`)}">${esc(text)}</button>`;
+  }
+  return `<div class="tlx">
+      <div class="tl-track tlc-track">${label}${pins}
+        <div class="tl-now" style="left:${nowPct.toFixed(2)}%"><span class="tl-now-pill">现在 ${nowStr}</span></div>
+      </div>
+      <div class="tl-axis">${axis}</div>
+    </div>`;
+}
+
+/** 两种新视图共用的底部：选中那天的第一项用「下一项」同款大行，同日其余项收成一排小胶囊。 */
+function dayFootHtml(future) {
+  const sel = tlSelDay(future);
+  if (sel === null) return '<div class="tl-next quiet"><span class="tn-badge idle">—</span><span class="tn-body"><b>未来 14 天没有期限</b><i></i></span></div>';
+  const l = future.filter((x) => x.days_left === sel);
+  const [a, ...rest] = l;
+  const d = dayOf(sel);
+  const when = `${d.getMonth() + 1}月${d.getDate()}日 星期${WEEK[d.getDay()]}`;
+  return `<button class="tl-next" data-act="dl-open" data-id="${esc(a.pid)}" data-dl="${esc(a.id)}">
+      <span class="tn-badge t-${dlTone(a)}">${sel === 0 ? '今天' : `${sel}<small>天</small>`}</span>
+      <span class="tn-body"><b>${sel === future[0].days_left ? '下一项：' : ''}${esc(a.title)}</b><i>${esc(when)} · ${esc(a.pname)}${a.verified ? '' : ' · 待核对'}</i></span>
+      <span class="tn-go">${ICON.arrow}</span></button>
+    ${rest.length ? `<div class="tl-also"><span class="tl-also-k">同日还有</span>${rest.slice(0, 3).map((x) => `<button class="tl-also-c t-${dlTone(x)}" data-act="dl-open" data-id="${esc(x.pid)}" data-dl="${esc(x.id)}" title="${esc(`${x.pname}：${x.title}`)}">${esc(x.title)}</button>`).join('')}${rest.length > 3 ? `<button class="tl-also-c more" data-act="open-cal">+${rest.length - 3}</button>` : ''}</div>` : ''}`;
 }
 
 export function renderHome() {
@@ -241,7 +336,7 @@ export function renderHome() {
     </section>`;
 
   // ── 接下来处理（首行为焦点行：黑主药丸）
-  const KIND_ICON = { intake: CAT_ICON.intake, deadline: CAT_ICON.deadline, mail: ICON.mail, reply: ICON.mail };
+  const KIND_ICON = { intake: CAT_ICON.intake, deadline: CAT_ICON.deadline, mail: ICON.mail, reply: ICON.mail, draft: ICON.mail };
   const recHtml = `
     <section class="live recommendations bw-col">
       <div class="card-title bx-head"><div><div class="bh-t">接下来处理${recs.length ? `<span class="cnt">${recs.length}</span>` : ''}</div>
@@ -303,7 +398,7 @@ export function renderHome() {
 
   setHtml($('view'), `
     <div class="bx">${brief}${stat1}${stat2}${scheduleHtml(open, nowStr, hh, mm)}
-      <section class="card bx-work">${curHtml}${recHtml}</section></div>
+      <section class="card bx-work">${curHtml}${recHtml}</section>${quotaCardHtml()}</div>
     ${conflicts ? `<button class="doctor-warn" data-act="open-doctor">⚠ 有 ${conflicts} 个技能设置可能让文件放错位置，点此查看</button>` : ''}`);
   if (calModalOpen()) renderCalModal(); // 期限日历弹窗开着时跟随数据刷新（内容未变不重绘）
   digestAfterRender(); // 简报卡限高检测：内容超出就挂底部渐隐（dg-clipped）
@@ -427,6 +522,7 @@ function openProjectSession(p, taskId = '') {
 }
 
 on({
+  'tl-day': (el) => { state.tlDay = Number(el.dataset.d); renderHome(); },
   'cal-prev': () => shiftMonth(-1),
   'cal-next': () => shiftMonth(1),
   'cal-today': () => { state.calDay = todayStr(); state.calMonth = state.calDay.slice(0, 7); renderCalModal(); },
@@ -442,6 +538,7 @@ on({
     if (el.dataset.kind === 'intake') return go('cat', { cat: el.dataset.cat, tab: 'intake' });
     if (el.dataset.kind === 'mail') return openMailModal(el.dataset.mail);
     if (el.dataset.kind === 'reply') return openReplyModal(el.dataset.mail);
+    if (el.dataset.kind === 'draft') return openDraftModal(el.dataset.mail);
     const p = findProject(el.dataset.id);
     if (!p) return;
     const rel = el.dataset.rel || '';

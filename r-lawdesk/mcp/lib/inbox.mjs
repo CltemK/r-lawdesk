@@ -18,10 +18,10 @@ import { ITEM_CATEGORIES, presetOf } from './presets.mjs';
 import {
   HOME, UserError, addCounselItem, clientShort, createProject, feishuSettings, getConfig, listProjects, normName, nowIso, readJson, resolveItem, resolveProject, safeName, withFileLock, writeJsonAtomic,
 } from './store.mjs';
-import { courtFetch, matchProjects, parseSms } from './court.mjs';
-import { himalayaBin, himalayaCheck, listEnvelopes, parseMail, readRaw } from './mail.mjs';
+import { courtFetch, courtMetaOf, matchProjects, parseSms } from './court.mjs';
+import { himalayaBin, himalayaCheck, himalayaImapServer, listEnvelopes, parseMail, probeTcp, readRaw, refusalHint, startBridge } from './mail.mjs';
 import { feishuChats, feishuFetch, feishuTest, resolveFeishu } from './feishu.mjs';
-import { pidAlive } from './headless.mjs';
+import { draftView } from './draft-state.mjs';
 
 export const inboxDir = () => path.join(HOME, 'inbox');
 const SEEN_FILE = () => path.join(inboxDir(), '_mail_seen.json');
@@ -73,7 +73,7 @@ export function suggestFor(mail, metas = allMetas(), projects = null) {
   const accepted = metas.filter((m) => m.status === 'accepted' && m.accepted?.project_id);
   const thread = new Set([mail.in_reply_to, ...(mail.references || [])].filter(Boolean));
   const prev = accepted.find((m) => thread.has(m.message_id));
-  if (prev) return { project_id: prev.accepted.project_id, project_name: prev.accepted.project_name, item_rel: prev.accepted.item_rel || '', via: 'thread', reason: `回复的是已归入「${prev.accepted.project_name}」的邮件` };
+  if (prev) return { project_id: prev.accepted.project_id, project_name: prev.accepted.project_name, item_rel: prev.accepted.item_rel || '', via: 'thread', thread_of: prev.id, reason: `回复的是已归入「${prev.accepted.project_name}」的邮件` };
   const text = `${mail.subject}\n${mail.text}`.slice(0, 20000);
   for (const c of parseSms(text).case_numbers) {
     const hits = matchProjects(c);
@@ -182,7 +182,7 @@ export async function feishuInbox({ seenSet = new Set(), courtImpl = courtFetch,
     };
     let r;
     try { r = await courtImpl({ text: it.court.body }); } catch (err) { r = { status: 'error', error: err.message, documents: [] }; }
-    meta.court = { status: r.status, court: r.court || r.sms?.court || '', case_number: r.case_number || '', documents: (r.documents || []).length, project: r.collected?.project || '', batch: r.collected?.batch || '', deadline: r.deadline ? `${r.deadline.date} ${r.deadline.title}` : '', notes: r.notes || [], error: r.error || '' };
+    meta.court = courtMetaOf(r);
     const filed = r.collected?.batch || (r.status === 'duplicate' && r.previous?.project);
     meta.status = filed ? 'done' : 'new';
     if (meta.status === 'done') meta.history.push({ at: nowIso(), action: 'court_done' });
@@ -264,7 +264,7 @@ export async function mailFetch(args = {}, { runImpl, courtImpl = courtFetch, bi
             meta.kind = 'court';
             let r;
             try { r = await courtImpl({ text: `${m.subject}\n${m.text}` }); } catch (err) { r = { status: 'error', error: err.message, documents: [] }; }
-            meta.court = { status: r.status, court: r.court || r.sms?.court || '', case_number: r.case_number || '', documents: (r.documents || []).length, project: r.collected?.project || '', batch: r.collected?.batch || '', deadline: r.deadline ? `${r.deadline.date} ${r.deadline.title}` : '', notes: r.notes || [], error: r.error || '' };
+            meta.court = courtMetaOf(r);
             // 已归进项目＝办结；留在中转站或没下成的保持待处理，让用户在看板上看到
             const filed = r.collected?.batch || (r.status === 'duplicate' && r.previous?.project);
             meta.status = filed ? 'done' : 'new';
@@ -306,11 +306,11 @@ export async function mailFetch(args = {}, { runImpl, courtImpl = courtFetch, bi
 }
 
 /**
- * 收件渠道就绪情况（设置页自检用）。test=true 时真连一次：himalaya 读版本、飞书换一次凭证。
+ * 收件渠道就绪情况（设置页自检用）。test=true 时真连一次：himalaya 读版本＋账号 imap.server 指向回环时探端口、飞书换一次凭证。
  * list_chats=true 且飞书连通时带机器人所在的群列表（设置页「检测群」用）。
- * deps 可注入（自检）：runImpl 给 himalaya，fetchImpl 给飞书。
+ * deps 可注入（自检）：runImpl 给 himalaya，fetchImpl 给飞书，imapFile/probeImpl/spawnImpl 给配置路径、端口探活与拉桥。
  */
-export async function inboxChannels({ test = false, list_chats = false, runImpl, fetchImpl, bin = himalayaBin() } = {}) {
+export async function inboxChannels({ test = false, list_chats = false, runImpl, fetchImpl, bin = himalayaBin(), imapFile, probeImpl = probeTcp, spawnImpl } = {}) {
   const cfg = getConfig();
   const raw = feishuSettings();
   // verified＝这次真连过并通过；只查配置时为 false（界面显示「已配置」而不是「已连通」）
@@ -319,9 +319,30 @@ export async function inboxChannels({ test = false, list_chats = false, runImpl,
   else if (test) {
     const h = await himalayaCheck(bin, runImpl);
     mail.ok = h.ok;
-    mail.verified = h.ok;
     mail.version = h.version;
     mail.error = h.error;
+    // --version 不碰网络，测不出「配置指向的本地桥没在跑」（2026-11-30 真机故障）：
+    // imap.server 指向回环时真探一次端口；探不通且设置里填了「本地桥启动命令」就自动拉起一次再探（只拉一次，起没起来以重探为准）
+    if (h.ok) {
+      const srv = himalayaImapServer(mail.account, imapFile);
+      if (srv?.loopback) {
+        let up = await probeImpl(srv.host, srv.port, 3000);
+        if (!up) {
+          const cmd = String(cfg.mail.bridge_start || '').trim();
+          if (cmd) {
+            startBridge(cmd, spawnImpl);
+            await new Promise((res) => setTimeout(res, 3000));
+            up = await probeImpl(srv.host, srv.port, 3000);
+            if (up) mail.note = `本地桥（${srv.host}:${srv.port}）没在跑，已按设置的启动命令拉起`;
+            else mail.error = `${refusalHint(srv.port)}；按设置的启动命令拉起过，还是连不上`;
+          } else {
+            mail.error = `${refusalHint(srv.port)}（设置 → 收件可填「本地桥启动命令」，测不通时自动拉起一次）`;
+          }
+        }
+        mail.ok = up;
+        mail.verified = up;
+      } else mail.verified = true;
+    }
   }
   // 配置态只解析不联网；test=true 才真连（换一次凭证）。off＝停用或没配（不用飞书），不算未就绪
   const r = resolveFeishu(raw);
@@ -377,12 +398,18 @@ export async function mailAutoTick({ now = Date.now(), fetchImpl = mailFetch } =
 
 // ---------------------------------------------------------------- 查看
 
+/** 看板用的草稿状态（不带产出清单与日志）。running＝进程还在（含疑似卡住），沿用旧字段。 */
+function draftBrief(m) {
+  const v = draftView(m);
+  return { started_at: v.started_at, status: v.status, minutes: v.minutes, running: v.status === 'running' || v.status === 'stuck', outputs: v.outputs.length, reply_draft: v.reply_draft };
+}
+
 export function summary(m) {
   return {
     id: m.id, source: m.source || 'mail', chat: m.chat || '', signals: m.signals || null, status: m.status, kind: m.kind, subject: m.subject, from: m.from, received_at: m.received_at,
     attachments: (m.attachments || []).map((a) => a.name), excerpt: m.excerpt,
     suggest: m.suggest, triage: m.triage, court: m.court || null, accepted: m.accepted,
-    draft: m.draft ? { started_at: m.draft.started_at, running: pidAlive(m.draft.pid) } : null,
+    draft: m.draft ? draftBrief(m) : null,
     replied: (m.replies || []).length,
   };
 }
@@ -395,15 +422,20 @@ export function inboxList({ status = 'open', limit = 50 } = {}) {
   return list.slice(0, limit).map(summary);
 }
 
-/** 看板用：待处理条数 + 前几条；首轮初稿跑完、还没回信的（待定稿回信）。 */
+/**
+ * 看板用：待处理条数 + 前几条；首轮初稿已出、还没回信的（replies，待定稿回信）；
+ * 首轮初稿还在跑、疑似卡住或失败的（drafts，看板显示运行分钟数，失败给「看日志」「重跑」）。
+ */
 export function inboxBoard() {
   const open = inboxList({ status: 'open', limit: 200 });
   const untriaged = open.filter((m) => !m.triage && m.kind === 'mail').length;
-  const replies = allMetas()
-    .filter((m) => m.status === 'accepted' && m.draft && !(m.replies || []).length && !pidAlive(m.draft.pid))
+  const withDraft = allMetas()
+    .filter((m) => m.status === 'accepted' && m.draft && !(m.replies || []).length)
     .sort((a, b) => String(b.draft.started_at).localeCompare(String(a.draft.started_at)))
-    .slice(0, 12).map(summary);
-  return { open: open.length, untriaged, items: open.slice(0, 12), replies, auto: mailAutoState() };
+    .map(summary);
+  const replies = withDraft.filter((m) => m.draft.status === 'done').slice(0, 12);
+  const drafts = withDraft.filter((m) => m.draft.status !== 'done').slice(0, 12);
+  return { open: open.length, untriaged, items: open.slice(0, 12), replies, drafts, auto: mailAutoState() };
 }
 
 /** 一条的完整内容（正文最多 maxChars 字）。 */
@@ -507,9 +539,12 @@ export function inboxAccept(id, opts = {}) {
     moveFile(from, path.join(dest, name));
     files.push({ from: path.join('attachments', a.name), to: path.join(dest, name) });
   }
+  // 同一线程的后续来信（客户回复）归到原来那封所在的事项：记下接的是哪一封，事项里追加文件、不新建
+  const sug = meta.suggest;
+  const threadOf = sug?.via === 'thread' && sug.thread_of && sug.project_id === p.id && (sug.item_rel || '') === (item?.rel || '') ? sug.thread_of : '';
   const accepted = {
     project_id: p.id, project_name: p.name, root: p.root, category: p.category, item_rel: item?.rel || '',
-    created_project: !!created, created_item: !!item?.created, dest, files, at: nowIso(),
+    created_project: !!created, created_item: !!item?.created, dest, files, at: nowIso(), ...(threadOf ? { thread_of: threadOf } : {}),
   };
   return summary(updateMeta(id, (m) => {
     m.status = 'accepted';
