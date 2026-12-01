@@ -1,8 +1,9 @@
-// 飞书 12368 短信渠道：读专门接收短信的飞书群，把「来源：12368」的转发短信交给法院送达管线。
+// 飞书 12368 短信渠道：读专门接收短信的飞书群，把法院送达短信交给法院管线。
 //
 // 凭证不复制：读短信转发机器人在用的 feishu_bot.json（app_id/app_secret/group_12368），路径存工作台设置 feishu.config_path。
 // 只读不写：只调「换取凭证」和「获取会话历史消息」两个接口，不向飞书发任何消息、不改已读状态。
-// 转发短信的固定模板（2026-11-28 实测）：来源：12368 / 空行 / 短信正文：… / 空行 / 接收时间：…；没有模板头的不认，免得把群里人发的普通消息当成法院短信。
+// 识别规则（2026-12-01 放宽）：内容含人民法院在线服务官网（zxfw.court.gov.cn）即认法院短信，不再要求「来源：12368」模板头——
+// 转发机器人换模板、从别的渠道转发也不漏；短信正文/接收时间模板头在时照旧摘取，没有就整条当正文。
 
 import fs from 'node:fs';
 
@@ -92,10 +93,12 @@ export function messageText(item) {
   return '';
 }
 
-/** 「来源：12368」的转发短信 → {body, received}；其他消息返回 null。 */
+const ZXFW_HOST = 'zxfw.court.gov.cn'; // 与 court.mjs 的 ZXFW_HOST 保持一致
+
+/** 法院短信：内容含人民法院在线服务官网（zxfw.court.gov.cn）即认；→ {body, received}，其他消息返回 null。 */
 export function courtSmsOf(text) {
   const t = String(text || '');
-  if (!/来源[：:]\s*12368/.test(t)) return null;
+  if (!t.toLowerCase().includes(ZXFW_HOST)) return null;
   const m = /短信正文[：:]?\s*([\s\S]*?)(?:\n\s*接收时间[：:]|$)/.exec(t);
   const body = (m?.[1] || t).trim();
   const received = /接收时间[：:]\s*([0-9\-: ]{8,20})/.exec(t)?.[1]?.trim() || '';
@@ -103,7 +106,7 @@ export function courtSmsOf(text) {
 }
 
 /**
- * 拉群内最近窗口的消息，识别 12368 转发短信。
+ * 拉群内最近窗口的消息，识别法院送达短信（含 zxfw 官网链接即认，见 courtSmsOf）。
  * 返回 {status:'ok'|'off'|'failed', items:[{message_id, create_time, text, court:{body,received}|null}], errors}。
  * fetchImpl 可注入（自检用假飞书）。
  */

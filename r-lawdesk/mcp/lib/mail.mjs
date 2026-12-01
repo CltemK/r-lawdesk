@@ -48,9 +48,9 @@ export async function himalayaCheck(bin, runImpl = run) {
 export const himalayaBin = () => findBin('himalaya');
 
 // IMAP 偶发断连（真机实测 2.2.1 首次调用「IMAP server closed the connection」，原样重跑即好）：只读动作失败时隔几秒再试一次；
-// 连本机回环端口被拒（前置服务没在跑）不重试——再试也不会好
+// 连本机回环端口被拒（前置服务没在跑）、服务器明确拒登录（试错密码只会加重锁号）都不重试——再试不会好
 export const retryDelay = { ms: 3000 };
-const refusedNow = (r) => localRefusalPort(r) !== null;
+const noRetryNow = (r) => localRefusalPort(r) !== null || isAuthRejected(r);
 async function runRetry(runImpl, bin, args, opts, ok, noRetry) {
   let r = await runImpl(bin, args, opts);
   if (!ok(r) && !(noRetry && noRetry(r))) {
@@ -62,10 +62,12 @@ async function runRetry(runImpl, bin, args, opts, ok, noRetry) {
 
 const tail = (r) => (String(r.stderr || '').trim() || String(r.stdout || '').trim() || `退出码 ${r.code}`).split(/\r?\n/).slice(-3).join(' ').slice(0, 300);
 
-/** 失败信息：本地前置服务没在跑时给人话，其余照旧截尾巴。 */
+/** 失败信息：本地前置服务没在跑、服务器明确拒登录两种给人话，其余照旧截尾巴。 */
 function failMsg(r, verb) {
   const port = localRefusalPort(r);
-  return port ? refusalHint(port) : `himalaya ${verb}失败：${tail(r)}`;
+  if (port) return refusalHint(port);
+  if (isAuthRejected(r)) return authHint();
+  return `himalaya ${verb}失败：${tail(r)}`;
 }
 
 /** 把两代 JSON 的信封统一成 {id, message_id, subject, from:{name,email}, date, has_attachment, seen}。 */
@@ -90,7 +92,7 @@ export async function listEnvelopes({ bin = himalayaBin(), account = '', mailbox
   const args = major >= 2
     ? ['--json', ...(account ? ['-a', account] : []), 'envelope', 'list', '-m', mailbox, '-s', String(pageSize)]
     : ['-o', 'json', 'envelope', 'list', ...(account ? ['-a', account] : []), '-f', mailbox, '-s', String(pageSize)];
-  const r = await runRetry(runImpl, bin, args, { timeout: 90000 }, (x) => x.code === 0, refusedNow);
+  const r = await runRetry(runImpl, bin, args, { timeout: 90000 }, (x) => x.code === 0, noRetryNow);
   if (r.code !== 0) return { ok: false, envelopes: [], error: failMsg(r, '列邮件') };
   let j;
   try { j = JSON.parse(String(r.stdout).trim()); } catch { return { ok: false, envelopes: [], error: `himalaya 输出不是 JSON：${String(r.stdout).slice(0, 200)}` }; }
@@ -103,7 +105,7 @@ export async function readRaw(id, { bin = himalayaBin(), account = '', mailbox =
   if (!bin) return { ok: false, raw: null, error: '本机没有 himalaya' };
   const major = await himalayaMajor(bin, runImpl);
   if (major >= 2) {
-    const r = await runRetry(runImpl, bin, [...(account ? ['-a', account] : []), 'message', 'read', '--raw', '-m', mailbox, String(id)], { timeout: 120000, binary: true }, (x) => x.code === 0 && x.stdout?.length, refusedNow);
+    const r = await runRetry(runImpl, bin, [...(account ? ['-a', account] : []), 'message', 'read', '--raw', '-m', mailbox, String(id)], { timeout: 120000, binary: true }, (x) => x.code === 0 && x.stdout?.length, noRetryNow);
     if (r.code !== 0 || !r.stdout?.length) return { ok: false, raw: null, error: failMsg({ ...r, stdout: '' }, '读邮件') };
     return { ok: true, raw: r.stdout, error: '' };
   }
@@ -422,7 +424,25 @@ export function localRefusalPort(r) {
 
 /** 「本地桥没跑」的人话与处理办法（不写死任何机器的桥路径——桥是各部署自己的东西）。 */
 export function refusalHint(port) {
-  return `本地邮件桥没在运行（himalaya 连 127.0.0.1:${port} 被拒绝）：himalaya 没坏，是它配置指向的本机前置服务没起来，收发走不通；先把桥拉起来再试`;
+  return `本地邮件桥没在运行（himalaya 连 127.0.0.1:${port} 被拒绝）：himalaya 没坏，是它指向的本机转发服务（桥）没起来，收发走不通。怎么办——`
+    + `① 立即恢复：按 Win+R，输入 shell:startup 回车打开「启动」文件夹，双击里面桥的启动脚本（.vbs/.bat）跑一遍；`
+    + `② 一劳永逸：把桥的启动命令填进 设置 → 收件 的「本地桥启动命令」框并保存，以后测试发现没跑会自动拉起（不知道命令是什么，让 AI 从启动脚本里帮你找）。`;
+}
+
+/** 服务器明确拒绝登录的特征（密码/授权码不对、账号被拒）：重试无意义，还可能触发锁号。 */
+const AUTH_REJECTED = /auth\w*\s*(?:failed|error)|(?:password|登录|认证)\s*(?:error|错误|失败)|(?:invalid|wrong|incorrect)\s*(?:credentials|password)/i;
+
+/** 服务器明确拒了登录吗（真机 2026-12-01：IMAP AUTHENTICATE PLAIN failed: NO password error）。 */
+export function isAuthRejected(r) {
+  return AUTH_REJECTED.test(`${r?.stderr || ''}\n${r?.stdout || ''}`);
+}
+
+/** 「服务器拒登录」的人话与处理办法（配置文件用 himalaya 的标准位置描述，不写死账号）。 */
+export function authHint() {
+  return `邮箱服务器拒绝了登录：密码或授权码不对（也可能错得多了被临时锁）。怎么办——`
+    + `① 先别再点收取，越试越可能被锁；`
+    + `② 用浏览器登录邮箱网页版核对密码：登不进＝密码变了或过期了，拿到新密码后用记事本打开 himalaya 配置文件（%APPDATA%\\himalaya\\config.toml），把 imap、smtp 两处 password.raw = "…" 引号里的旧密码换成新密码；`
+    + `③ 网页版登得进＝密码本身没错，多半是服务器要求客户端授权码或对邮件客户端加了限制：到网页版邮箱设置里找「客户端授权码 / IMAP / POP3」相关开关，或问邮箱管理员。`;
 }
 
 const IMAP_PORTS = { imap: 143, imaps: 993 };

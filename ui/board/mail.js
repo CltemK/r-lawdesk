@@ -1,9 +1,9 @@
 // 收件确认（2026-11-27 探索）：首页「接下来处理」里的邮件任务行 → 确认弹窗（归入已有项目 / 新建项目 / 忽略）。
 // 分诊（是不是任务、客户、建议事项名）由 AI 写进 triage；这里只预填，用户点「确认归入」才调 inbox_accept。
 
-import { $, CAT_LABEL, IN_DRAWER, call, catKey, esc, findProject, fmtSize, hasItems, on, onChange, rememberNext, seg, state, timeAgo, toInject, toast, withBtn } from './core.js';
+import { $, CAT_LABEL, ICON, IN_DRAWER, call, catKey, copy, esc, findProject, fmtSize, hasItems, on, onChange, rememberNext, seg, state, timeAgo, toInject, toast, withBtn } from './core.js';
 import { openPreview } from './intake.js';
-import { closeModal, modalHead, modalOpen, openModal } from './modal.js';
+import { closeModal, modalHead, modalOpen, openModal, setModalBody } from './modal.js';
 import { go, refresh } from './nav.js';
 import { itemCatsOf } from './project-modals.js';
 import { openCourtModal } from './court.js';
@@ -500,73 +500,253 @@ on({
   'mail-fetch': (el) => withBtn(el, () => runFetchModal()),
 });
 
-// ---------------------------------------------------------------- 收取弹窗（进度条 + 收到了什么）
+// ---------------------------------------------------------------- 收取弹窗（进度 + 两个渠道各读到了什么 + 逐条明细）
+// 2026-12-01 用户反馈：原先只有一根进度条、收完一张简表，看不出收了哪些、漏没漏，只能去「接下来处理」里找。
+// 现在：渠道卡（邮箱列出几封 / 新收 / 已收过 / 窗口外；飞书群看了几条 / 法院短信 / 普通消息）＋分类标签＋逐条摘要（点开看附件、
+// 归位结果、预填去向依据）＋「问题」页；明细边收边出。收完的明细留在进度文件里，首页「收取明细」随时翻出上次（含自动收取）核对。
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function fetchRow(m) {
-  const court = m.kind === 'court';
-  const who = m.source === 'feishu' ? '飞书 12368' : (m.from?.name || m.from?.email || '');
-  const where = court ? (m.court?.project ? `已归入「${m.court.project}」` : m.court?.status === 'no_link' ? '没认出送达链接' : '留在诉讼中转站') : '';
-  return `<div class="fm-row">
-    <span class="tag ${court ? 'warn' : ''}">${court ? '法院送达' : '邮件'}</span>
-    <div class="fm-main"><b>${esc(m.subject || m.excerpt || '（无主题）')}</b><span>${esc(who)}${m.court?.case_number ? ` · ${esc(m.court.case_number)}` : ''}${where ? ` · ${esc(where)}` : ''}</span></div>
+const COURT_ST = {
+  done: '文书已下载', partial: '部分文书下载成功', download_failed: '文书下载失败', dry_run: '仅预览', duplicate: '这条送达以前处理过',
+  no_link: '没认出送达链接', needs_verify: '需要核验码', verify_rejected: '身份核验未通过', list_failed: '未取到文书清单', error: '处理出错',
+};
+const TYPE_TAG = { court: ['法院送达', 'warn'], mail: ['邮件', ''], seen: ['已收过', ''], old: ['窗口外', ''], ignored: ['群消息', ''], error: ['问题', 'warn'] };
+const TABS = [
+  ['new', '新到', (e) => e.type === 'court' || e.type === 'mail'],
+  ['court', '法院送达', (e) => e.type === 'court'],
+  ['mail', '普通邮件', (e) => e.type === 'mail'],
+  ['skip', '跳过', (e) => e.type === 'seen' || e.type === 'old'],
+  ['ignored', '群里其他消息', (e) => e.type === 'ignored'],
+  ['error', '问题', (e) => e.type === 'error'],
+];
+const whoOf = (e) => (e.ch === 'feishu' ? '飞书 12368 群' : e.from?.name || e.from?.email || '');
+const hmOf = (iso) => {
+  const t = Date.parse(iso || '');
+  if (!t) return '';
+  const d = new Date(t);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+/** 法院送达一句话结果：归到哪了 / 为什么留在中转站。 */
+function courtWhere(c) {
+  if (!c) return '';
+  if (c.project) return `已归入「${c.project}」`;
+  if (c.status === 'no_link') return '没认出送达链接，待你查看';
+  if (c.match === 'multiple') return `案号对上 ${c.candidates?.length || '多'} 个项目，留在诉讼中转站待选`;
+  if (c.status === 'error' || c.error) return '处理出错，留待你查看';
+  return '案号没对上项目，留在诉讼中转站';
+}
+/** 明细行的副标题。 */
+function subOf(e) {
+  const bits = [whoOf(e), hmOf(e.date)];
+  if (e.type === 'court') bits.push(e.court?.case_number || '', courtWhere(e.court));
+  if (e.type === 'mail') {
+    if (e.attachments?.length) bits.push(`附件 ${e.attachments.length} 个`);
+    bits.push(e.suggest ? `预填去向「${e.suggest.project_name}」` : '待 AI 分诊');
+  }
+  if (e.type === 'seen') bits.push('以前收过，这次不重复建条目');
+  if (e.type === 'old') bits.push('早于本次回看窗口');
+  return bits.filter(Boolean).join(' · ');
+}
+const titleOf = (e) => (e.type === 'error' && !e.subject ? (e.ch === 'feishu' ? '飞书渠道' : '邮箱渠道') : e.subject || e.excerpt || '（无主题）');
+
+function detailOf(e) {
+  const kv = (k, v) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : '');
+  const c = e.court;
+  const rows = [
+    kv('摘要', esc(e.excerpt || '')),
+    e.type === 'error' ? kv('原因', `<span class="err-text">${esc(e.error || '')}</span>`) : '',
+    e.attachments?.length ? kv('附件', e.attachments.map((a) => `${esc(a.name)}${a.size ? ` <span class="muted">${esc(fmtSize(a.size))}</span>` : ''}`).join('<br>')) : '',
+    c ? kv('法院', esc(c.court || '（未识别）')) + kv('案号', esc(c.case_number || '（未识别）')) + kv('处理', esc(`${COURT_ST[c.status] || c.status || ''}${c.documents ? `，文书 ${c.documents} 份` : ''}`))
+      + kv('去向', esc(courtWhere(c))) + kv('期限', c.deadline ? `${esc(c.deadline)} <span class="muted">（自动登记，未核验）</span>` : '')
+      + kv('候选', (c.candidates || []).map((x) => esc(x.name)).join('、')) + kv('说明', [...(c.notes || []), c.error || ''].filter(Boolean).map(esc).join('<br>')) : '',
+    e.suggest ? kv('预填去向', `${esc(e.suggest.project_name)}<br><span class="muted">依据：${esc(e.suggest.reason || '')}</span>`) : '',
+  ].join('');
+  return rows ? `<dl class="fm-kv" data-act="fm-noop">${rows}</dl>` : '';
+}
+
+function logRow(e, k, st) {
+  const [tag, cls] = TYPE_TAG[e.type] || ['', ''];
+  const tagCls = e.type === 'court' && e.court?.project ? 'ok' : cls;
+  const open = st.expanded.has(k);
+  const detail = detailOf(e);
+  // 收完后，还在待处理的新条目给个入口直接去确认/查看（与「接下来处理」同一个弹窗）
+  const act = !st.running && e.id && e.status === 'new' && (e.type === 'court' || e.type === 'mail')
+    ? `<button class="btn xs ghost" data-act="fm-open" data-id="${esc(e.id)}">${e.type === 'court' ? '查看' : '确认'}</button>` : '';
+  return `<div class="fm-row ${open ? 'open' : ''} ${detail ? 'has-more' : ''}" ${detail ? `data-act="fm-toggle" data-k="${k}"` : ''}>
+    <span class="tag ${tagCls}">${e.type === 'court' && e.court?.project ? '已归位' : tag}</span>
+    <div class="fm-main">
+      <b>${esc(titleOf(e))}</b>
+      <span>${esc(e.type === 'error' ? e.error || '' : subOf(e))}</span>
+      ${open ? detail : ''}
+    </div>
+    ${act}${detail ? `<i class="fm-chev">${ICON.chevron}</i>` : ''}
   </div>`;
 }
 
+const CH_ST = {
+  pending: ['等待', 'idle'], connecting: ['连接中', 'working'], fetching: ['读取中', 'working'], reading: ['读取中', 'working'],
+  ok: ['完成', 'done'], failed: ['失败', 'review'], no_tool: ['未安装 himalaya', 'review'], off: ['未启用', 'idle'], error: ['失败', 'review'],
+};
+const num = (n, label, warn = false) => `<div class="fm-num ${warn && n ? 'warn' : ''}"><b>${n || 0}</b><span>${label}</span></div>`;
+
+function channelCards(p) {
+  const m = p.mail || {};
+  const f = p.feishu || {};
+  const pill = (s) => { const [t, c] = CH_ST[s] || [s || '—', 'idle']; return `<span class="fm-pill ${c}">${esc(t)}</span>`; };
+  const mailSub = m.status === 'no_tool' ? '本机没装读邮件的工具，这次没收邮箱'
+    : [m.account || '默认账号', m.mailbox || 'INBOX', m.since ? `只看 ${hmOf(m.since)} 之后${m.first_run ? '（首次）' : ''}` : ''].filter(Boolean).join(' · ');
+  const fsSub = f.status === 'off' ? '没配飞书群，跳过' : f.minutes ? `回看最近 ${f.minutes >= 1440 && f.minutes % 1440 < 60 ? `${Math.round(f.minutes / 1440)} 天` : `${Math.round(f.minutes / 60)} 小时`}` : '';
+  return `<div class="fm-chs">
+    <div class="fm-ch"><div class="fm-ch-h">${ICON.mail}<b>邮箱</b>${pill(m.status)}</div><div class="fm-ch-s">${esc(mailSub)}</div>
+      <div class="fm-nums">${num(m.listed, '列出')}${num(m.added, '新收')}${num(m.court, '其中法院')}${num(m.seen, '已收过')}${num(m.old, '窗口外')}${num(m.failed, '读取失败', true)}</div></div>
+    <div class="fm-ch"><div class="fm-ch-h">${ICON.chat}<b>飞书 12368 群</b>${pill(f.status)}</div><div class="fm-ch-s">${esc(fsSub)}</div>
+      <div class="fm-nums">${num(f.scanned, '群消息')}${num(f.total, '法院短信')}${num(f.added ?? Math.max(0, (f.done || 0) - (f.dup || 0)), '新处理')}${num(f.dup, '已处理过')}${num(f.ignored, '其他消息')}</div></div>
+  </div>`;
+}
+
+/** 收完的一句话结论：新到几条、各是什么、去哪儿了。 */
+function summaryLine(log) {
+  const court = log.filter((e) => e.type === 'court');
+  const mails = log.filter((e) => e.type === 'mail');
+  const filed = court.filter((e) => e.court?.project).length;
+  const atts = mails.reduce((a, e) => a + (e.attachments?.length || 0), 0);
+  if (!court.length && !mails.length) return '这次没有新到的邮件或法院短信。';
+  const parts = [];
+  if (court.length) parts.push(`法院送达 ${court.length} 条（已归位 ${filed}${court.length - filed ? `、待你处理 ${court.length - filed}` : ''}）`);
+  if (mails.length) parts.push(`普通邮件 ${mails.length} 封${atts ? `（附件 ${atts} 个）` : ''}`);
+  const todo = court.length - filed + mails.length;
+  return `新到 ${court.length + mails.length} 条：${parts.join('，')}。${todo ? `待处理的 ${todo} 条已进「接下来处理」，也可在下面直接点开。` : ''}`;
+}
+
 function renderFetchModal() {
-  const st = state.fetchModal || {};
+  const st = state.fetchModal;
+  if (!st) return;
   // 只认这次收取的进度：服务端还没开始写（读到的是上一次收完的 running:false）时当作准备中，不闪上次的计数
-  const p = st.prog?.running ? st.prog : { stage: 'starting' };
+  const p = st.view || st.prog?.running || !st.running ? st.prog || {} : { stage: 'starting' };
   const mail = p.mail || {};
   const fs = p.feishu || {};
   const done = !st.running;
-  const total = (mail.total || 0) + (fs.total || 0);
-  const pct = done ? 100 : total ? Math.round(((mail.done || 0) + (fs.done || 0)) * 100 / total) : 0;
-  const stageText = done ? '收取完成'
-    : p.stage === 'mail_list' ? '正在连接邮箱…'
-      : p.stage === 'mail_read' ? `正在读邮件 ${mail.done || 0}/${mail.total || 0}${p.current ? `：${p.current}` : ''}`
-        : p.stage === 'feishu' ? `正在处理飞书 12368 短信 ${fs.done || 0}/${fs.total || 0}`
-          : '正在准备…';
-  const r = st.res;
-  let body;
-  if (!done) {
-    body = `<div class="fm-bar"><i style="width:${pct}%"></i></div><div class="note" style="margin-top:10px">${esc(stageText)}</div>`;
-  } else if (r?.status === 'busy') {
-    body = '<div class="note">另一次收取还在进行，等它跑完再点。</div>';
-  } else {
-    const mails = (r?.added || []).filter((m) => m.source !== 'feishu');
-    const fss = (r?.added || []).filter((m) => m.source === 'feishu');
-    const errs = r?.errors || []; // 服务端已把飞书的错误并进 errors，这里不再拼第二遍
-    body = `
-      <div class="fm-bar"><i style="width:100%"></i></div>
-      <div class="note" style="margin-top:10px">${mails.length + fss.length ? `新到 ${mails.length + fss.length} 条` : '没有新的'}${r?.skipped ? `（跳过已收过的 ${r.skipped} 封）` : ''}${r?.feishu?.ignored ? `，飞书群忽略 ${r.feishu.ignored} 条普通消息` : ''}${mails.some((m) => m.kind !== 'court') ? '。普通邮件等 AI 分诊后会预填去向' : ''}。</div>
-      ${(mails.length || fss.length) ? `<div class="fm-list">${[...mails, ...fss].map(fetchRow).join('')}</div>` : ''}
-      ${errs.length ? `<div class="err-text" style="margin-top:8px">${errs.map(esc).join('<br>')}</div>` : ''}`;
+  const res = p.result || {};
+  const busy = st.res?.status === 'busy';
+  const log = [...(p.log || [])];
+  // 服务端错误清单里有、明细里没记的（例如注入的渠道）补成问题行，不让任何一条错误被吞
+  for (const er of [...(res.errors || []), ...(st.res?.status === 'error' ? st.res.errors || [] : [])]) {
+    if (!log.some((e) => e.type === 'error' && (e.error === er || er.endsWith(e.error || '\u0000')))) log.push({ ch: '', type: 'error', error: er });
   }
-  openModal(`
-    ${modalHead('收取 · 邮箱与飞书')}
-    <div class="modal-body">${body}</div>
-    <div class="modal-foot">${done ? '<button class="btn primary" data-act="modal-close">完成</button>' : ''}</div>`, { width: 560 });
+  const total = (mail.total || 0) + (fs.total || 0);
+  const pct = done ? 100 : total ? Math.min(99, Math.round(((mail.done || 0) + (fs.done || 0)) * 100 / total)) : 4;
+  const stageText = p.stage === 'mail_list' || p.stage === 'starting' || !p.stage ? '正在连接邮箱…'
+    : p.stage === 'mail_read' ? `正在读邮件 ${mail.done || 0}/${mail.total || 0}${p.current ? `：${p.current}` : ''}`
+      : p.stage === 'feishu' ? (fs.status === 'fetching' ? '正在读取飞书 12368 群…' : `正在处理飞书法院短信 ${fs.done || 0}/${fs.total || 0}`)
+        : '正在准备…';
+  const counts = Object.fromEntries(TABS.map(([k, , f]) => [k, log.filter(f).length]));
+  if (!st.tabTouched) st.tab = done && !counts.new && counts.error ? 'error' : 'new';
+  const tab = TABS.find((t) => t[0] === st.tab) || TABS[0];
+  const list = log.map((e, k) => [e, k]).filter(([e]) => tab[2](e)).reverse(); // 新的在上
+  const emptyText = { new: done ? '没有新到的。核对漏没漏可看「跳过」与「群里其他消息」。' : '还没有新到的，读到就会出现在这里…', court: '没有法院送达。', mail: '没有普通邮件。', skip: '没有跳过的。', ignored: '飞书群里没有其他消息。', error: '没有问题。' }[tab[0]];
+  const startedAt = Date.parse(p.started_at || '');
+  const finishedAt = Date.parse(p.finished_at || '');
+  const secs = startedAt && finishedAt ? Math.max(1, Math.round((finishedAt - startedAt) / 1000)) : 0;
+  let head;
+  if (busy) head = '<div class="note">另一次收取（可能是自动收取）还在进行，等它跑完再点；也可以点首页「收取明细」看它的进度。</div>';
+  else if (!done) head = `<div class="fm-bar"><i style="width:${pct}%"></i></div><div class="fm-stage"><span class="fm-spin"></span>${esc(stageText)}</div>`;
+  else {
+    head = `<div class="fm-done ${counts.error ? 'warn' : ''}"><b>${esc(summaryLine(log))}</b>
+      <span>${[res.auto ? '自动收取' : st.view ? '手动收取' : '', finishedAt ? `${hmOf(p.finished_at)} 收完` : '', secs ? `用时 ${secs} 秒` : '', counts.error ? `${counts.error} 个问题，见「问题」` : ''].filter(Boolean).join(' · ')}</span></div>`;
+  }
+  const body = busy ? head : `${head}
+    ${channelCards(p)}
+    <div class="fm-tabs">${seg(TABS.map(([k, label]) => [k, label, counts[k]]), tab[0], 'fm-tab')}</div>
+    <div class="fm-list" id="fm-list">${list.length ? list.map(([e, k]) => logRow(e, k, st)).join('') : `<div class="fm-empty">${esc(emptyText)}</div>`}</div>`;
+  const html = `
+    ${modalHead(st.view ? `收取明细${p.finished_at ? ` · ${esc(hmOf(p.finished_at))}` : ''}` : '收取 · 邮箱与飞书')}
+    <div class="modal-body fm-body">${body}</div>
+    <div class="modal-foot">${done && !busy ? `<button class="btn ghost" data-act="fm-copy">${ICON.copy}复制清单</button><button class="btn primary" data-act="modal-close">完成</button>` : '<button class="btn ghost" data-act="modal-close" title="收取在后台继续，稍后可在「收取明细」里看">后台继续</button>'}</div>`;
+  // 轮询重绘：保住列表滚动位置；已开着的弹窗走原位换内容（不抢焦点、不重放进场动画）
+  const top = $('fm-list')?.scrollTop || 0;
+  if (modalOpen() && $('modal-root').querySelector('.fm-body')) setModalBody(html, { width: 720 });
+  else openModal(html, { width: 720 });
+  const l = $('fm-list');
+  if (l) l.scrollTop = top;
+}
+
+/** 复制清单：按类分组的纯文本，贴进备忘或发给同事核对。 */
+function fetchListText(p) {
+  const log = p.log || [];
+  const out = [`收取明细 ${hmOf(p.finished_at || p.started_at)}`, summaryLine(log)];
+  for (const [k, label, f] of TABS) {
+    if (k === 'new') continue;
+    const xs = log.filter(f);
+    if (!xs.length) continue;
+    out.push('', `【${label}】${xs.length}`);
+    for (const e of xs) out.push(`- ${titleOf(e)}${e.type === 'error' ? `：${e.error}` : ` | ${subOf(e)}`}`);
+  }
+  return out.join('\n');
+}
+
+async function pollFetch() {
+  while (state.fetchModal?.running) {
+    await sleep(600);
+    const st = state.fetchModal;
+    if (!st || !modalOpen() || !$('modal-root').querySelector('.fm-body')) { state.fetchModal = null; return; } // 弹窗关了就不再轮询，收取在后台跑完
+    try {
+      const prog = await call('inbox_progress', {});
+      if (state.fetchModal !== st) return;
+      st.prog = prog;
+      if (st.view && !prog.running) st.running = false; // 旁观的那次（自动收取）跑完了
+    } catch { /* 进度暂时读不到，继续等 */ }
+    if (!st.res) renderFetchModal(); // 自己发起的那次：结果回来后由 runFetchModal 收尾重绘
+  }
 }
 
 async function runFetchModal() {
-  state.fetchModal = { running: true, prog: { stage: 'starting' }, res: null };
+  const st = { running: true, prog: { stage: 'starting' }, res: null, tab: 'new', tabTouched: false, expanded: new Set() };
+  state.fetchModal = st;
   renderFetchModal();
-  const job = call('mail_fetch', {})
-    .then((r) => { if (state.fetchModal) state.fetchModal.res = r; })
-    .catch((e) => { if (state.fetchModal) state.fetchModal.res = { status: 'error', errors: [e?.message || String(e)] }; });
-  while (state.fetchModal && !state.fetchModal.res) {
-    await sleep(600);
-    if (!modalOpen()) { state.fetchModal = null; return job; } // 弹窗被关掉就不再轮询，收取继续在后台跑完
-    try {
-      state.fetchModal.prog = await call('inbox_progress', {});
-      renderFetchModal();
-    } catch { /* 进度暂时读不到，继续等 */ }
-  }
-  if (!state.fetchModal) return job;
-  state.fetchModal.running = false;
+  st.job = call('mail_fetch', {})
+    .then((r) => { st.res = r; })
+    .catch((e) => { st.res = { status: 'error', errors: [e?.message || String(e)] }; });
+  pollFetch();
+  await st.job;
+  if (state.fetchModal !== st) { refresh({ quiet: true, force: true }); return; }
+  try { st.prog = await call('inbox_progress', {}); } catch { /* 用最后一次轮询到的 */ }
+  st.running = false;
   renderFetchModal();
   refresh({ quiet: true, force: true });
-  return job;
 }
+
+/** 首页「收取明细」：翻出上一次收取（手动或自动）的明细；那次还在跑就跟着看进度。 */
+async function openFetchLog() {
+  let prog;
+  try { prog = await call('inbox_progress', {}); } catch (e) { return toast(e?.message || String(e), 5000); }
+  if (!prog?.log && !prog?.running) return toast('还没有收取明细：点一次「收取」后这里会留下最近一次的明细');
+  const st = { view: true, running: !!prog.running, prog, res: null, tab: 'new', tabTouched: false, expanded: new Set() };
+  state.fetchModal = st;
+  renderFetchModal();
+  if (st.running) {
+    await pollFetch();
+    if (state.fetchModal === st) { renderFetchModal(); refresh({ quiet: true, force: true }); }
+  }
+}
+
+on({
+  'fm-tab': (el) => { const st = state.fetchModal; if (!st) return; st.tab = el.dataset.v; st.tabTouched = true; renderFetchModal(); if ($('fm-list')) $('fm-list').scrollTop = 0; },
+  'fm-toggle': (el) => {
+    const st = state.fetchModal;
+    if (!st) return;
+    const k = Number(el.dataset.k);
+    if (st.expanded.has(k)) st.expanded.delete(k); else st.expanded.add(k);
+    renderFetchModal();
+  },
+  'fm-open': async (el) => {
+    const id = el.dataset.id;
+    if (!itemsOf(id)) await refresh({ quiet: true, force: true }); // 收完的刷新可能还没回来
+    state.fetchModal = null;
+    openMailModal(id);
+  },
+  'fm-copy': () => { if (state.fetchModal) copy(fetchListText(state.fetchModal.prog || {}), '已复制收取清单'); },
+  'mail-fetch-log': () => openFetchLog(),
+  'fm-noop': () => {}, // 点明细里的字（选中复制）不收起这一行
+});

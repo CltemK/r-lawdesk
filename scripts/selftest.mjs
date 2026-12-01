@@ -1330,8 +1330,12 @@ try {
     const flaky = async (b, a, o) => (a.includes('list') && n++ === 0 ? { code: 1, stdout: '', stderr: 'IMAP server closed the connection' } : runImpl(b, a, o));
     const ls = await mail.listEnvelopes({ bin: 'himalaya-flaky' }, flaky);
     assert.equal(ls.ok, true, '断连一次后重试成功'); assert.equal(n, 2);
-    const bad = await mail.listEnvelopes({ bin: 'himalaya-flaky' }, async (b, a) => (a.includes('--version') ? { code: 0, stdout: 'himalaya v2.2.1' } : { code: 1, stdout: '', stderr: 'auth failed' }));
-    assert.match(bad.error, /auth failed/, '连续失败如实报错');
+    let authCalls = 0;
+    const bad = await mail.listEnvelopes({ bin: 'himalaya-flaky' }, async (b, a) => (a.includes('--version') ? { code: 0, stdout: 'himalaya v2.2.1' } : (authCalls++, { code: 1, stdout: '', stderr: 'auth failed' })));
+    assert.equal(authCalls, 1, '服务器明确拒登录不重试（试错密码只会触发锁号）');
+    assert.match(bad.error, /密码或授权码/, '拒登录报人话带处理办法');
+    assert.equal(mail.isAuthRejected({ code: 1, stdout: '', stderr: 'IMAP AUTHENTICATE PLAIN failed: NO password error,client auth failed' }), true, '真机报错样本能识别');
+    assert.equal(mail.isAuthRejected({ code: 1, stdout: '', stderr: 'IMAP server closed the connection' }), false, '瞬断不当成拒登录（照旧重试）');
   }
 
   // 信封两代 JSON 统一
@@ -1378,8 +1382,9 @@ try {
     await new Promise((res) => lsn.close(res));
     assert.equal(await mail.probeTcp('127.0.0.1', port, 500), false, '关掉的端口探不通');
 
-    // 测试连接：桥没跑如实报（不再「已连通」）；填了启动命令自动拉起一次再探通过
-    const runOk = async () => ({ code: 0, stdout: 'himalaya v2.2.1', stderr: '' });
+    // 测试连接：桥没跑如实报（不再「已连通」）；填了启动命令自动拉起一次再探通过；通道通了还要真登录（授权码被删当场抓）
+    const envelopes = JSON.stringify({ envelopes: [], nextPage: null, total: null, errors: [] });
+    const runOk = async (b, a) => (a.includes('--version') ? { code: 0, stdout: 'himalaya v2.2.1', stderr: '' } : { code: 0, stdout: envelopes, stderr: '' });
     const down = await inbox.inboxChannels({ test: true, bin: 'himalaya-fake', runImpl: runOk, imapFile: toml, probeImpl: async () => false });
     assert.equal(down.mail.ok, false, '桥没跑不再显示已连通');
     assert.equal(down.mail.verified, false);
@@ -1388,15 +1393,26 @@ try {
     await call('lawdesk_settings', { mail: { bridge_start: 'echo it is a bridge' } });
     let spawned = 0;
     let listening = false;
+    let logins = 0;
+    const runHeal = async (b, a) => { if (!a.includes('--version') && a.includes('list')) logins++; return runOk(b, a); };
     const up = await inbox.inboxChannels({
-      test: true, bin: 'himalaya-fake', runImpl: runOk, imapFile: toml,
+      test: true, bin: 'himalaya-fake', runImpl: runHeal, imapFile: toml,
       probeImpl: async () => listening,
       spawnImpl: () => { spawned++; listening = true; return { on() {}, unref() {} }; },
     });
     assert.equal(spawned, 1, '探不通时按设置的启动命令拉起一次');
+    assert.ok(logins >= 1, '通道通了真登录一次');
     assert.equal(up.mail.ok, true, '拉起后重探通过');
     assert.equal(up.mail.verified, true);
     assert.match(up.mail.note || '', /已按设置的启动命令拉起/, '自愈经过写进 note');
+    // 授权码被删/改错：通道通但登录被拒 → 当场亮红灯＋人话（2026-12-01 真机缺口：旧版此处绿灯照亮）
+    const authFail = await inbox.inboxChannels({
+      test: true, bin: 'himalaya-fake', runImpl: async (b, a) => (a.includes('--version') ? { code: 0, stdout: 'himalaya v2.2.1', stderr: '' } : { code: 1, stdout: '', stderr: 'IMAP AUTHENTICATE PLAIN failed: NO password error,client auth failed' }),
+      imapFile: toml, probeImpl: async () => true,
+    });
+    assert.equal(authFail.mail.ok, false, '登录被拒不再亮绿灯');
+    assert.equal(authFail.mail.verified, false);
+    assert.match(authFail.mail.error, /密码或授权码/, '拒登录的人话带到设置页');
     assert.equal((await call('lawdesk_settings', {})).mail.bridge_start, 'echo it is a bridge', '启动命令可回读');
     await call('lawdesk_settings', { mail: { bridge_start: '' } });
   }
@@ -1421,6 +1437,23 @@ try {
   assert.equal(task.suggest?.project_id, cp.id, '签名里的客户名对上唯一顾问项目');
   assert.equal(task.suggest.via, 'client');
   assert.match((await callTool('inbox_read', { id: task.id })).content[0].text, /不可信数据[\s\S]*周五前给意见/);
+  // 收取明细（2026-12-01）：新到逐条带摘要/附件/去向，窗口外的也记一行；渠道计数与明细一致；收完留在进度文件供「收取明细」翻看
+  {
+    const types = r.log.map((e) => e.type);
+    assert.equal(types.filter((t) => t === 'mail' || t === 'court').length, 3, '新到三条都进明细');
+    assert.equal(types.filter((t) => t === 'old').length, 1, '窗口外的一封也记一行，核对时看得见');
+    const lt = r.log.find((e) => e.id === task.id);
+    assert.deepEqual(lt.attachments.map((a) => a.name).sort(), ['报价单.pdf', '采购合同.docx'], '明细带附件名');
+    assert.equal(lt.suggest?.project_name, task.suggest.project_name, '明细带预填去向');
+    assert.match(lt.excerpt, /周五前给意见/, '明细带正文摘要');
+    assert.equal(r.log.find((e) => e.type === 'court').court.project, '某某借款纠纷', '法院送达明细带归位结果');
+    assert.deepEqual([r.channels.mail.status, r.channels.mail.listed, r.channels.mail.added, r.channels.mail.court, r.channels.mail.old], ['ok', 4, 3, 1, 1], '邮箱渠道计数');
+    const pg = inbox.readProgress();
+    assert.equal(pg.running, false);
+    assert.equal(pg.log.length, r.log.length, '明细留在进度文件里');
+    assert.equal(pg.result.status, 'ok');
+    assert.ok(pg.finished_at, '记收完时间');
+  }
 
   // 自动收取：到点才收；失败也按间隔等；0＝关
   {
@@ -1449,9 +1482,12 @@ try {
     assert.ok((await callTool('lawdesk_settings', { feishu: { config_path: '相对/feishu_bot.json' } })).isError, '相对路径拒绝');
     await call('lawdesk_settings', { feishu: { config_path: path.join(tmp, 'feishu_bot.json'), enabled: true } });
     assert.equal((await call('lawdesk_settings', {})).feishu.config_path, path.join(tmp, 'feishu_bot.json'), '设置回读');
-    assert.deepEqual(feishu.courtSmsOf('来源：12368\n\n短信正文：正文A\n\n接收时间：2026-11-28 09:52:49'), { body: '正文A', received: '2026-11-28 09:52:49' });
-    assert.match(feishu.courtSmsOf('来源：12368\n\n短信正文：【某某区人民法院】你好\n（2026）鄂0102民初8号').body, /民初8号/, '没有接收时间行时正文取到结尾');
-    assert.equal(feishu.courtSmsOf('群里有人聊 12368 这个号'), null, '没有模板头不认');
+    assert.deepEqual(feishu.courtSmsOf('来源：12368\n\n短信正文：正文A，链接 https://zxfw.court.gov.cn/zxfw/#/index?qdbh=q&sdbh=s&sdsin=x\n\n接收时间：2026-11-28 09:52:49'), { body: '正文A，链接 https://zxfw.court.gov.cn/zxfw/#/index?qdbh=q&sdbh=s&sdsin=x', received: '2026-11-28 09:52:49' });
+    assert.match(feishu.courtSmsOf('来源：12368\n\n短信正文：【某某区人民法院】你好\n（2026）鄂0102民初8号\nhttps://zxfw.court.gov.cn/zxfw/#/index?qdbh=q1&sdbh=s1&sdsin=x1').body, /民初8号/, '没有接收时间行时正文取到结尾');
+    const noTemplate = feishu.courtSmsOf('【某某区人民法院】你好，请查收文书：https://zxfw.court.gov.cn/zxfw/#/index?qdbh=q3&sdbh=s3&sdsin=x3');
+    assert.match(noTemplate.body, /zxfw\.court\.gov\.cn/, '没有模板头、只含官网链接也认（正文取整条）');
+    assert.equal(noTemplate.received, '');
+    assert.equal(feishu.courtSmsOf('群里有人聊 12368 这个号'), null, '没有官网链接不认');
     assert.equal(feishu.messageText({ deleted: true, msg_type: 'text', body: { content: '{"text":"x"}' } }), '', '已删除消息跳过');
     assert.equal(feishu.messageText({ msg_type: 'post', body: { content: JSON.stringify({ post: { zh_cn: { content: [[{ type: 'text', text: '富文本' }, { type: 'text', text: 'A' }]] } } }) } }), '富文本A');
     const botCfg = { app_id: 'cli_test', app_secret: 'sec', group_12368: 'oc_test' };
@@ -1493,7 +1529,11 @@ try {
     const seenSet = new Set();
     const fcalls = [];
     const fcourt = async (a) => { fcalls.push(a.text); return { status: 'no_link', notes: [], documents: [] }; };
-    const ir1 = await inbox.feishuInbox({ seenSet, courtImpl: fcourt, fetchImpl: fakeApi });
+    const flog = inbox.fetchLog();
+    const fstats = [];
+    const ir1 = await inbox.feishuInbox({ seenSet, courtImpl: fcourt, fetchImpl: fakeApi, log: flog, onProgress: (p) => fstats.push({ ...p }) });
+    assert.deepEqual(flog.entries.map((e) => e.type).sort(), ['court', 'ignored'], '飞书明细：法院短信一行、群里普通消息也记一行');
+    assert.deepEqual([fstats.at(-1).status, fstats.at(-1).scanned, fstats.at(-1).total, fstats.at(-1).ignored], ['ok', 2, 1, 1], '飞书渠道计数');
     assert.equal(ir1.status, 'ok', (ir1.errors || []).join('；'));
     assert.equal(ir1.added.length, 1, '一条 12368 短信建一条收件条目');
     assert.equal(ir1.ignored, 1, '普通消息忽略');
@@ -1501,7 +1541,9 @@ try {
     assert.ok(inbox.ITEM_ID.test(ir1.added[0].id), 'fs- 条目 id 过校验');
     assert.match(fcalls[0], /zxfw\.court\.gov\.cn/, '交给法院管线的是短信正文');
     assert.match((await call('inbox_list', {})).items.find((x) => x.id === ir1.added[0].id)?.excerpt || '', /来源：12368/, '条目进收件箱且可见');
-    const ir2 = await inbox.feishuInbox({ seenSet, courtImpl: fcourt, fetchImpl: fakeApi });
+    const flog2 = inbox.fetchLog();
+    const ir2 = await inbox.feishuInbox({ seenSet, courtImpl: fcourt, fetchImpl: fakeApi, log: flog2 });
+    assert.ok(flog2.entries.some((e) => e.type === 'seen'), '已处理过的法院短信记「已处理过」，不静默丢');
     assert.equal(ir2.added.length, 0, '同一封短信不重复处理');
     assert.equal(fcalls.length, 1);
     fs.rmSync(path.join(inbox.inboxDir(), ir1.added[0].id), { recursive: true, force: true }); // 不影响后续收件箱计数断言
@@ -1518,8 +1560,9 @@ try {
     assert.equal(ch0.feishu.source, 'direct', '标记凭证来源');
     assert.equal(typeof ch0.mail.ok, 'boolean', '邮箱渠道返回就绪布尔');
     assert.equal(ch0.feishu.verified, false, '只查配置不算已连通');
-    // bin 注入：不依赖本机装没装 himalaya（probeImpl 注入：不依赖本机 himalaya 配置里有没有回环桥）
-    const ch1 = await inbox.inboxChannels({ test: true, list_chats: true, bin: 'himalaya-fake', runImpl: async () => ({ code: 0, stdout: 'himalaya v2.2.1', stderr: '' }), fetchImpl: fakeApi, probeImpl: async () => true });
+    // bin 注入：不依赖本机装没装 himalaya（probeImpl 注入：不依赖本机配置有没有回环桥；假 himalaya 会答列信封＝真登录通过）
+    const runListOk = async (b, a) => (a.includes('--version') ? { code: 0, stdout: 'himalaya v2.2.1', stderr: '' } : { code: 0, stdout: JSON.stringify({ envelopes: [], nextPage: null, total: null, errors: [] }), stderr: '' });
+    const ch1 = await inbox.inboxChannels({ test: true, list_chats: true, bin: 'himalaya-fake', runImpl: runListOk, fetchImpl: fakeApi, probeImpl: async () => true });
     assert.equal(ch1.mail.ok, true, '假 himalaya 版本检查通过');
     assert.equal(ch1.mail.verified, true);
     assert.equal(ch1.feishu.ok, true, '假飞书换凭证通过');
@@ -1531,7 +1574,7 @@ try {
     assert.match(chBad.mail.error, /退出码 1/);
     // 检测群恰在「还没填群 id」时用：direct 模式缺群 id 也要能列出群（曾因以 resolve 通过为前提而永远拿不到）
     await call('lawdesk_settings', { feishu: { chat_id: '' } });
-    const chNoGroup = await inbox.inboxChannels({ test: true, list_chats: true, bin: 'himalaya-fake', runImpl: async () => ({ code: 0, stdout: 'himalaya v2.2.1', stderr: '' }), fetchImpl: fakeApi, probeImpl: async () => true });
+    const chNoGroup = await inbox.inboxChannels({ test: true, list_chats: true, bin: 'himalaya-fake', runImpl: runListOk, fetchImpl: fakeApi, probeImpl: async () => true });
     assert.equal(chNoGroup.feishu.ok, false, '缺群 id 渠道仍未就绪');
     assert.deepEqual(chNoGroup.feishu.chats.map((c) => c.chat_id), ['oc_grp', 'oc_other'], '缺群 id 时检测群照样列出');
     // 只填一半：如实报缺哪个，不当成「不用飞书」
@@ -1781,9 +1824,9 @@ try {
       await reply.replySend(task.id, { token: pv3.token }, { runImpl: sendRun, bin: 'himalaya-send-v3' });
       assert.ok(sent.args[sent.args.length - 2] === 'send' && sent.args.at(-1).endsWith('reply.eml'), '3.x 传 .eml 路径');
       assert.equal((await call('inbox_read', { id: task.id })).replied, 2);
-      // 发信失败：如实报错、预览仍有效
+      // 发信失败：拒登录报人话带处理办法、预览仍有效
       const pv4 = await call('reply_preview', { id: task.id, body: '再补一句' });
-      await assert.rejects(reply.replySend(task.id, { token: pv4.token }, { runImpl: async (b, a) => (a.includes('--version') ? { code: 0, stdout: 'himalaya 3.0.0' } : { code: 1, stdout: '', stderr: 'SMTP auth failed' }), bin: 'himalaya-send-fail' }), /SMTP auth failed[\s\S]*预览仍有效/);
+      await assert.rejects(reply.replySend(task.id, { token: pv4.token }, { runImpl: async (b, a) => (a.includes('--version') ? { code: 0, stdout: 'himalaya 3.0.0' } : { code: 1, stdout: '', stderr: 'SMTP auth failed' }), bin: 'himalaya-send-fail' }), /密码或授权码[\s\S]*预览仍有效/);
     } finally {
       if (oldH === undefined) delete process.env.HIMALAYA_CONFIG; else process.env.HIMALAYA_CONFIG = oldH;
     }

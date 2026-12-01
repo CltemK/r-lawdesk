@@ -8,7 +8,7 @@
     {
       "name": "r-lawdesk",
       "source": "./r-lawdesk",
-      "version": "1.3.0",
+      "version": "1.3.1",
       "description": "律所工作台（Law Desk）：新建项目、编辑与删除、案件=项目多会话、分类公共中转站归集、期限登记、扫描件 OCR（/ocr）、项目看板。自带一套去品牌通用版办案技能（案件管理、材料预处理、法律检索分析、文书生成、合同审查）与检索/文档子代理，开箱即用；也兼容 ZCode 里另装的技能。",
       "displayName": "Law Desk",
       "displayName_i18n": {
