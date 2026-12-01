@@ -107,7 +107,8 @@ function mailChip(ib) {
     a?.last_fetch_at ? `上次收取：${hm(a.last_fetch_at)}` : '',
     failed ? `上次自动收取失败：${a.last_auto.error || a.last_auto.status}` : '',
   ].filter(Boolean).join('\n');
-  return `<button class="chip ${failed ? 'warn' : ''}" data-act="mail-fetch" title="${esc(tip)}">${ICON.mail}收取${ib?.open ? ` ${ib.open}` : ''}</button>`;
+  const log = a?.last_fetch_at ? `<button class="chip" data-act="mail-fetch-log" title="上一次收取（含自动收取）读到了哪些邮件和短信：新到、跳过、群里其他消息、问题，逐条核对">${ICON.list}收取明细</button>` : '';
+  return `<button class="chip ${failed ? 'warn' : ''}" data-act="mail-fetch" title="${esc(tip)}">${ICON.mail}收取${ib?.open ? ` ${ib.open}` : ''}</button>${log}`;
 }
 
 /** 刻度尺：n 根细刻度，heights[i]（0–1）给出数据峰值；每 step 根一根长刻度做分段。 */

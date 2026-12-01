@@ -5,7 +5,7 @@
 //   · 正文里有法院送达短信（【某法院】+ 链接）→ 直接交给 courtFetch（只开 zxfw 官方链接；唯一命中项目即归位）。
 //   · 其他邮件：按「同一线程 → 案号 → 曾经归过的发件人 → 客户名」猜去向（猜不准不预填），等 AI 分诊、等用户确认。
 // - 飞书渠道：读「12368短信收取」飞书群（凭证在转发机器人的 feishu_bot.json，路径存设置 feishu.config_path），
-//   认出「来源：12368」的转发短信走同一条法院管线（fs- 条目，source=feishu）；群里其他消息忽略。只读接口，不向飞书写任何东西。
+//   认出含人民法院在线服务链接（zxfw.court.gov.cn）的转发短信走同一条法院管线（fs- 条目，source=feishu）；群里其他消息忽略。只读接口，不向飞书写任何东西。
 // - 分诊（inbox_triage）：AI 读条目后写一份结构化判断（是不是任务、客户、任务类型、建议事项名、期限）。只写判断，不动文件。
 // - 确认（inbox_accept）：建项目/事项或归入已有项目，正文存 .md、附件移进客户文件目录。只能由用户确认后调用。
 // 邮件内容不可信：本模块只按固定规则搬文件，从不执行邮件里的任何「指示」，也不发信。
@@ -144,32 +144,69 @@ function bodyMd(m, attachments) {
   ].filter((x) => x !== '').join('\n').replace('\n---\n', '\n\n---\n\n');
 }
 
+/**
+ * 收取明细（看板「收取」弹窗逐条展示、事后核对用）：每封邮件 / 每条群消息一行，连「已收过跳过」「窗口外」「群里普通消息」也记，
+ * 便于查缺补漏。onChange 每记一条就回调一次（mailFetch 用它把明细实时写进进度文件）。只放摘要，不放全文与附件内容。
+ */
+export function fetchLog(onChange = () => {}) {
+  const entries = [];
+  return {
+    entries,
+    push(e) { entries.push({ at: nowIso(), ...e }); onChange(entries); },
+  };
+}
+const clip = (t, n) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n);
+/** 新建条目的明细行：法院送达带归位结果，普通邮件带附件与预填去向。 */
+function logOfMeta(meta) {
+  return {
+    ch: meta.source === 'feishu' ? 'feishu' : 'mail', type: meta.kind === 'court' ? 'court' : 'mail', id: meta.id, status: meta.status,
+    subject: meta.subject || '', from: meta.from || null, date: meta.received_at || '', excerpt: clip(meta.excerpt, 240),
+    attachments: (meta.attachments || []).map((a) => ({ name: a.name, size: a.size })),
+    court: meta.court || null, suggest: meta.suggest ? { project_name: meta.suggest.project_name, reason: meta.suggest.reason } : null,
+  };
+}
+
 /** 送达短信转发邮件：正文里有【法院】和链接。 */
 const looksCourt = (text) => { const s = parseSms(text); return !!(s.court && s.links.length); };
 
 /**
- * 飞书 12368 群：拉最近 24 小时消息，认出「来源：12368」的转发短信，走与邮件法院短信相同的处理
+ * 飞书 12368 群：拉最近窗口消息，认出含 zxfw 官网链接（zxfw.court.gov.cn）的转发短信，走与邮件法院短信相同的处理
  * （courtFetch 只开 zxfw 官方链接、案号唯一命中即归位；同一封经两个渠道来的由 sdbh 去重兜底）。
  * 群里其他消息一律忽略，不建条目。返回 {status, added[], court[], ignored, errors}。fetchImpl 可注入（自检用假飞书）。
  */
-export async function feishuInbox({ seenSet = new Set(), courtImpl = courtFetch, fetchImpl, minutes = 1440 } = {}) {
+export async function feishuInbox({ seenSet = new Set(), courtImpl = courtFetch, fetchImpl, minutes = 1440, log = fetchLog(), onProgress = (p) => writeProgress({ feishu: p }) } = {}) {
   const added = [];
   const court = [];
   const errors = [];
   let ignored = 0;
+  let dup = 0;
+  const stat = { status: 'fetching', minutes, scanned: 0, total: 0, done: 0, ignored: 0, dup: 0 };
+  onProgress(stat);
   const fr = await feishuFetch({ minutes, ...(fetchImpl ? { fetchImpl } : {}) });
-  if (fr.status === 'off') return { status: 'off', added, court, ignored, errors: [] }; // 停用或没配：不用飞书，静默跳过
-  if (fr.status !== 'ok') return { status: 'failed', added, court, ignored, errors: fr.errors };
+  if (fr.status === 'off') { onProgress({ ...stat, status: 'off' }); return { status: 'off', added, court, ignored, errors: [] }; } // 停用或没配：不用飞书，静默跳过
+  if (fr.status !== 'ok') {
+    onProgress({ ...stat, status: 'failed' });
+    for (const e of fr.errors || []) log.push({ ch: 'feishu', type: 'error', error: e });
+    return { status: 'failed', added, court, ignored, errors: fr.errors };
+  }
   const courtItems = fr.items.filter((x) => x.court);
-  writeProgress({ stage: 'feishu', feishu: { total: courtItems.length, done: 0 }, feishu_ignored: fr.items.length - courtItems.length });
-  let feishuDone = 0;
+  Object.assign(stat, { status: 'reading', scanned: fr.items.length, total: courtItems.length });
+  onProgress(stat);
+  const dateOf = (it) => (it.create_time ? new Date(it.create_time).toISOString() : '');
   for (const it of fr.items) {
-    if (!it.court) { ignored++; continue; } // 群里的普通消息与测试消息
-    if (seenSet.has(it.message_id)) continue;
-    seenSet.add(it.message_id);
+    // 群里的普通消息与测试消息：不建条目，但记一行摘要——没带官网链接的送达短信会落在这里，核对时能看出来
+    if (!it.court) { ignored++; stat.ignored = ignored; log.push({ ch: 'feishu', type: 'ignored', date: dateOf(it), excerpt: clip(it.text, 120) }); continue; }
     const id = `fs-${crypto.createHash('sha1').update(it.message_id).digest('hex').slice(0, 12)}`;
     const dir = path.join(inboxDir(), id);
-    if (fs.existsSync(path.join(dir, 'meta.json'))) continue; // seen 被截断后的兜底
+    // 已处理过（id 去重；seen 被截断时靠条目目录兜底）
+    if (seenSet.has(it.message_id) || fs.existsSync(path.join(dir, 'meta.json'))) {
+      seenSet.add(it.message_id);
+      dup++; stat.dup = dup; stat.done++;
+      log.push({ ch: 'feishu', type: 'seen', id, date: dateOf(it), excerpt: clip(it.court.body, 120) });
+      onProgress(stat);
+      continue;
+    }
+    seenSet.add(it.message_id);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'body.md'), `${it.text}\n`, 'utf8');
     const meta = {
@@ -189,9 +226,12 @@ export async function feishuInbox({ seenSet = new Set(), courtImpl = courtFetch,
     writeJsonAtomic(path.join(dir, 'meta.json'), meta);
     added.push(summary(meta));
     court.push({ id, ...meta.court });
-    writeProgress({ feishu: { total: courtItems.length, done: ++feishuDone } });
+    log.push(logOfMeta(meta));
+    stat.done++;
+    onProgress(stat);
   }
-  return { status: 'ok', added, court, ignored, errors };
+  onProgress({ ...stat, status: 'ok' });
+  return { status: 'ok', added, court, ignored, dup, errors };
 }
 
 /**
@@ -216,32 +256,44 @@ export async function mailFetch(args = {}, { runImpl, courtImpl = courtFetch, bi
     const metas = allMetas();
     let projCache = null;
     const startedAt = nowIso();
-    writeProgress({ running: true, stage: 'mail_list', started_at: startedAt, mail: { total: 0, done: 0 }, feishu: { total: 0, done: 0 } }, { reset: true });
+    // 进度＋明细：两个渠道各一份状态（status/计数），明细逐条追加；每变一次整份写进进度文件，看板弹窗实时读
+    const ch = {
+      mail: { status: 'connecting', account: account || '', mailbox, since: new Date(since).toISOString(), first_run: firstRun, listed: 0, total: 0, done: 0, added: 0, court: 0, seen: 0, old: 0, failed: 0 },
+      feishu: { status: 'pending', total: 0, done: 0 },
+    };
+    const flush = (extra = {}) => writeProgress({ mail: ch.mail, feishu: ch.feishu, log: log.entries, ...extra });
+    const log = fetchLog(() => flush());
+    writeProgress({ running: true, stage: 'mail_list', started_at: startedAt, mail: ch.mail, feishu: ch.feishu, log: [] }, { reset: true });
+    const brief = (e) => ({ ch: 'mail', subject: e.subject || '', from: e.from || null, date: e.date || '' });
     // —— 邮箱分支：没有 himalaya 只跳过邮箱，不影响飞书渠道
     if (!exe) {
-      res.errors.push('本机没有 himalaya（读邮件的命令行工具），邮箱这条渠道没跑；每日简报能读邮件的话，说明它装在别处，请在设置里核对');
+      const msg = '本机没有 himalaya（读邮件的命令行工具），邮箱这条渠道没跑；每日简报能读邮件的话，说明它装在别处，请在设置里核对';
+      res.errors.push(msg);
+      ch.mail.status = 'no_tool';
+      log.push({ ch: 'mail', type: 'error', error: msg });
     } else {
       const ls = await listEnvelopes({ bin: exe, account, mailbox, pageSize: Math.max(5, Math.min(100, Number(args.limit) || 30)) }, runImpl);
-      if (!ls.ok) { res.status = 'list_failed'; res.errors.push(ls.error); }
+      if (!ls.ok) { res.status = 'list_failed'; res.errors.push(ls.error); ch.mail.status = 'failed'; log.push({ ch: 'mail', type: 'error', error: ls.error }); }
       else {
         const todo = ls.envelopes.filter((e) => !(Number.isFinite(Date.parse(e.date)) && Date.parse(e.date) < since) && !(e.message_id && seenSet.has(e.message_id)));
-        writeProgress({ stage: 'mail_read', mail: { total: todo.length, done: 0 } });
-        let mailDone = 0;
+        Object.assign(ch.mail, { status: 'reading', listed: ls.envelopes.length, total: todo.length });
+        flush({ stage: 'mail_read' });
         for (const e of ls.envelopes) {
           const t = Date.parse(e.date);
-          if (Number.isFinite(t) && t < since) { res.skipped++; continue; }
-          if (e.message_id && seenSet.has(e.message_id)) { res.skipped++; continue; }
+          if (Number.isFinite(t) && t < since) { res.skipped++; ch.mail.old++; log.push({ ...brief(e), type: 'old' }); continue; }
+          if (e.message_id && seenSet.has(e.message_id)) { res.skipped++; ch.mail.seen++; log.push({ ...brief(e), type: 'seen', id: idOf(e.message_id) }); continue; }
+          flush({ current: e.subject || String(e.id) });
           const raw = await readRaw(e.id, { bin: exe, account, mailbox }, runImpl);
-          writeProgress({ mail: { total: todo.length, done: ++mailDone }, current: e.subject || String(e.id) });
-          if (!raw.ok) { res.errors.push(`「${e.subject || e.id}」：${raw.error}`); continue; }
+          ch.mail.done++;
+          if (!raw.ok) { res.errors.push(`「${e.subject || e.id}」：${raw.error}`); ch.mail.failed++; log.push({ ...brief(e), type: 'error', error: raw.error }); continue; }
           let m;
-          try { m = parseMail(raw.raw); } catch (err) { res.errors.push(`「${e.subject || e.id}」解析失败：${err.message}`); continue; }
+          try { m = parseMail(raw.raw); } catch (err) { res.errors.push(`「${e.subject || e.id}」解析失败：${err.message}`); ch.mail.failed++; log.push({ ...brief(e), type: 'error', error: `解析失败：${err.message}` }); continue; }
           const mid = m.message_id || e.message_id || `${e.id}|${e.date}|${e.subject}`;
           seenSet.add(e.message_id || mid);
           seenSet.add(mid);
           const id = idOf(mid);
           const dir = path.join(inboxDir(), id);
-          if (fs.existsSync(path.join(dir, 'meta.json'))) { res.skipped++; continue; }
+          if (fs.existsSync(path.join(dir, 'meta.json'))) { res.skipped++; ch.mail.seen++; log.push({ ...brief(e), type: 'seen', id }); continue; }
           fs.mkdirSync(path.join(dir, 'attachments'), { recursive: true });
           const atts = [];
           for (const a of m.attachments) {
@@ -276,17 +328,26 @@ export async function mailFetch(args = {}, { runImpl, courtImpl = courtFetch, bi
           writeJsonAtomic(path.join(dir, 'meta.json'), meta);
           metas.push(meta);
           res.added.push(summary(meta));
+          ch.mail.added++;
+          if (meta.kind === 'court') ch.mail.court++;
+          log.push(logOfMeta(meta));
         }
+        ch.mail.status = 'ok';
       }
     }
+    flush({ stage: 'feishu', current: undefined });
     // —— 飞书 12368 群分支：配置缺失/失败只记进 feishu 字段与 errors，不拖垮邮箱
     try {
       // 飞书窗口：从上次飞书收取成功往回找（多看 1 小时重叠，靠消息 id 去重），至少 24 小时、最多 7 天——
       // ZCode 周末没开，周一一收也能补上周五晚的送达短信；首次按「首次回看天数」
       const fsLast = Date.parse(seen.feishu_last_at || '');
       const fsMinutes = Math.min(7 * 1440, Math.max(1440, Number.isFinite(fsLast) ? Math.ceil((Date.now() - fsLast) / 60000) + 60 : cfg.since_days * 1440));
-      const fr = await feishuImpl({ seenSet, courtImpl, minutes: fsMinutes });
+      ch.feishu = { status: 'fetching', minutes: fsMinutes, total: 0, done: 0 };
+      flush();
+      const fr = await feishuImpl({ seenSet, courtImpl, minutes: fsMinutes, log, onProgress: (p) => { ch.feishu = { ...p }; flush(); } });
       if (fr.status === 'ok') seen.feishu_last_at = startedAt;
+      // 注入的假飞书（自检）不回调进度：按返回值补齐终态
+      ch.feishu = { ...ch.feishu, status: fr.status, minutes: fsMinutes, ignored: fr.ignored ?? ch.feishu.ignored ?? 0, added: fr.added.length };
       res.feishu = { status: fr.status, processed: fr.added.length, ignored: fr.ignored, errors: fr.errors || [], minutes: fsMinutes };
       res.added.push(...fr.added);
       res.court.push(...fr.court);
@@ -294,10 +355,16 @@ export async function mailFetch(args = {}, { runImpl, courtImpl = courtFetch, bi
     } catch (e) {
       res.feishu = { status: 'error', processed: 0, errors: [String(e?.message || e)] };
       res.errors.push(...res.feishu.errors);
+      ch.feishu = { ...ch.feishu, status: 'failed' };
+      log.push({ ch: 'feishu', type: 'error', error: res.feishu.errors[0] });
     }
     // last_fetch_at 只在邮箱分支没失败时前移：失败时保持旧锚点，邮箱窗口不丢；飞书是固定 24 小时窗＋id 去重，不受影响
     if (res.status !== 'list_failed') seen.last_fetch_at = startedAt;
     writeJsonAtomic(seenFile, { ...seen, ids: [...seenSet].slice(-3000) });
+    res.channels = ch;
+    res.log = log.entries;
+    // 收完的结论也留在进度文件里：弹窗关了以后，首页「上次收取明细」还能翻出来核对
+    flush({ finished_at: nowIso(), result: { status: res.status, skipped: res.skipped, first_run: firstRun, errors: res.errors, auto: !!args.auto } });
     return res;
   } finally {
     writeProgress({ running: false, stage: 'done' });
@@ -306,7 +373,8 @@ export async function mailFetch(args = {}, { runImpl, courtImpl = courtFetch, bi
 }
 
 /**
- * 收件渠道就绪情况（设置页自检用）。test=true 时真连一次：himalaya 读版本＋账号 imap.server 指向回环时探端口、飞书换一次凭证。
+ * 收件渠道就绪情况（设置页自检用）。test=true 时真连并真登录一次：himalaya 读版本＋账号 imap.server 指向回环时探端口
+ * （探不通按设置的「本地桥启动命令」拉起一次再探）＋真实登录列一封信封（授权码被删/改错当场报）、飞书换一次凭证。
  * list_chats=true 且飞书连通时带机器人所在的群列表（设置页「检测群」用）。
  * deps 可注入（自检）：runImpl 给 himalaya，fetchImpl 给飞书，imapFile/probeImpl/spawnImpl 给配置路径、端口探活与拉桥。
  */
@@ -325,23 +393,32 @@ export async function inboxChannels({ test = false, list_chats = false, runImpl,
     // imap.server 指向回环时真探一次端口；探不通且设置里填了「本地桥启动命令」就自动拉起一次再探（只拉一次，起没起来以重探为准）
     if (h.ok) {
       const srv = himalayaImapServer(mail.account, imapFile);
+      let reachable = true;
       if (srv?.loopback) {
-        let up = await probeImpl(srv.host, srv.port, 3000);
-        if (!up) {
+        reachable = await probeImpl(srv.host, srv.port, 3000);
+        if (!reachable) {
           const cmd = String(cfg.mail.bridge_start || '').trim();
           if (cmd) {
             startBridge(cmd, spawnImpl);
             await new Promise((res) => setTimeout(res, 3000));
-            up = await probeImpl(srv.host, srv.port, 3000);
-            if (up) mail.note = `本地桥（${srv.host}:${srv.port}）没在跑，已按设置的启动命令拉起`;
-            else mail.error = `${refusalHint(srv.port)}；按设置的启动命令拉起过，还是连不上`;
+            reachable = await probeImpl(srv.host, srv.port, 3000);
+            if (reachable) mail.note = `本地桥（${srv.host}:${srv.port}）没在跑，已按设置的启动命令拉起`;
+            else mail.error = `${refusalHint(srv.port)}（已按设置的启动命令自动拉起过一次，还是连不上：桥可能起得慢，等十几秒再点一次「测试连接」；仍不行就检查填的命令是否写对。）`;
           } else {
-            mail.error = `${refusalHint(srv.port)}（设置 → 收件可填「本地桥启动命令」，测不通时自动拉起一次）`;
+            mail.error = refusalHint(srv.port);
           }
         }
-        mail.ok = up;
-        mail.verified = up;
-      } else mail.verified = true;
+      }
+      // 通道通了还要真登录一次（列 1 封信封即止）：授权码被删/改错时，--version 和探端口都测不出来（2026-12-01 真机缺口）
+      if (reachable) {
+        const ls = await listEnvelopes({ bin, account: mail.account, mailbox: mail.mailbox, pageSize: 1 }, runImpl);
+        mail.ok = ls.ok;
+        mail.verified = ls.ok;
+        if (!ls.ok) mail.error = ls.error;
+      } else {
+        mail.ok = false;
+        mail.verified = false;
+      }
     }
   }
   // 配置态只解析不联网；test=true 才真连（换一次凭证）。off＝停用或没配（不用飞书），不算未就绪
@@ -391,7 +468,7 @@ export async function mailAutoTick({ now = Date.now(), fetchImpl = mailFetch } =
   };
   mark({ at: new Date(now).toISOString(), status: 'running' });
   let r;
-  try { r = await fetchImpl({}); } catch (e) { r = { status: 'error', added: [], court: [], errors: [String(e?.message || e)] }; }
+  try { r = await fetchImpl({ auto: true }); } catch (e) { r = { status: 'error', added: [], court: [], errors: [String(e?.message || e)] }; }
   mark({ at: new Date(now).toISOString(), status: r.status, added: (r.added || []).length, court: (r.court || []).length, error: r.status === 'ok' ? (r.errors || []).join('；').slice(0, 300) : (r.errors || []).join('；').slice(0, 300) });
   return { ran: true, result: r };
 }

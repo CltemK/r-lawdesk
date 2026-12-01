@@ -1,7 +1,7 @@
-// 期限：统一弹窗（诉讼按 13 项规则推算，非诉讼自由填报）+ 期限的色阶 / 文案小工具。
+// 期限：统一弹窗（诉讼按 13 项规则推算，也可切「自定义期限」自填类型；非诉讼自由填报）+ 期限的色阶 / 文案小工具。
 // 条目存 _case_state.json，与 lawdesk-casebench 同库。
 
-import { $, CAT_LABEL, CAT_ORDER, call, cnDate, esc, findProject, on, onChange, state, toast, withBtn } from './core.js';
+import { $, CAT_LABEL, CAT_ORDER, call, cnDate, esc, findProject, on, onChange, seg, state, toast, withBtn } from './core.js';
 import { renderProjectPage } from './focus.js';
 import { renderHome } from './home.js';
 import { modalHead, modalOpen, openModal, setModalBody } from './modal.js';
@@ -49,9 +49,34 @@ function autoOf(r, asset) { return r?.auto_by_asset ? r.auto_by_asset[asset] || 
 /** 打开期限弹窗：pid 可空（看板「登记期限」时先选项目）；date 预填登记日期（日历点选的那天）。 */
 export function openDeadlines(pid = '', { date = '', focus = '', rule = '' } = {}) {
   const p = pid ? findProject(pid) : null;
-  state.dl = { pid: p ? p.id : '', list: p?.deadlines || [], edit: null, rule: rule || state.dl?.rule || 'R01', asset: state.dl?.asset || '银行存款', date, focus, armed: '' };
+  state.dl = { pid: p ? p.id : '', list: p?.deadlines || [], edit: null, rule: rule || state.dl?.rule || 'R01', asset: state.dl?.asset || '银行存款', mode: rule ? 'rule' : state.dl?.mode || 'rule', date, focus, armed: '' };
   openModal(renderDlModal(), { width: 620 });
   syncDlForm();
+}
+
+// 诉讼「自定义期限」的常见类型（法院指定的举证期限、自行安排的取证节点等不在 13 项法定期间里）；可直接改写
+const LIT_CUSTOM_TYPES = ['收集证据', '提交证据', '补充证据', '申请调查取证', '申请证人出庭', '申请鉴定', '提交鉴定材料', '提交答辩状', '提交代理词', '缴纳诉讼费', '补正材料', '庭前会议', '和解谈判截止'];
+/** 期限类型候选：用户以前自己登记过的（去掉「（补充说明）」尾巴，新的在前）+ 常见类型。 */
+function customTypes(p) {
+  const mine = (state.data?.projects || []).filter((x) => x.category === p.category).flatMap((x) => x.deadlines || [])
+    .filter((d) => !d.rule && d.title).map((d) => d.title.replace(/（[^（）]*）$/, '').trim()).filter((t) => t.length <= 14).reverse(); // 长句是一次性事项，不当类型推荐
+  return [...new Set([...mine, ...(p.category === 'litigation' ? LIT_CUSTOM_TYPES : [])])].filter(Boolean).slice(0, 40);
+}
+/** 自由登记表单（非诉讼项目；诉讼项目的「自定义期限」）：类型/标题自己填，截止日直接填或按「起算日＋天数」推算。 */
+function freeFormHtml(p, s) {
+  const lit = p.category === 'litigation';
+  return `
+        <div class="dl-grid">
+          <div><label>${lit ? '期限类型' : '期限标题'}<span class="req">*</span></label><input id="dl-free-title" list="dl-type-list" autocomplete="off" placeholder="${lit ? '如：收集证据（可下拉选或自填）' : '如：尽调报告提交 / 租赁合同反馈截止'}" />
+            <datalist id="dl-type-list">${customTypes(p).map((t) => `<option value="${esc(t)}"></option>`).join('')}</datalist></div>
+          <div><label id="dl-date-label">截止日</label><input type="date" id="dl-date" data-act="dl-date" value="${esc(s.date || '')}" /></div>
+        </div>
+        <div class="dl-grid">
+          <div><label>按天数推算（可空）</label><div class="dl-days"><input type="date" id="dl-from" data-act="dl-days" title="起算日（如通知书送达日）" /><span>＋</span><input type="number" id="dl-days" data-act="dl-days" min="1" max="3650" placeholder="天数" /><span>日</span></div></div>
+          <div><label>补充说明（可空）</label><input id="dl-note" placeholder="${lit ? '如：法院通知 15 日内 / 对某某公司' : '如：某某项目 / 对接人张总'}" /></div>
+        </div>
+        <div class="dl-calc" id="dl-calc"></div>
+        <div class="dl-line"><span class="note" id="dl-basis"></span><button class="btn primary" data-act="dl-rule-add" style="margin-left:auto">登记</button></div>`;
 }
 
 function renderDlModal() {
@@ -95,16 +120,8 @@ function renderDlModal() {
       <div class="dl-reg">
         ${!p ? `<div class="dl-form-title">登记期限</div><div class="ag-empty" style="margin:4px 0 2px">先在上面选一个项目</div>` : `
         <div class="dl-form-title">登记期限</div>
-        ${p.category !== 'litigation' ? `
-        <div class="dl-grid">
-          <div><label>期限标题<span class="req">*</span></label><input id="dl-free-title" placeholder="如：尽调报告提交 / 租赁合同反馈截止" /></div>
-          <div><label id="dl-date-label">截止日</label><input type="date" id="dl-date" data-act="dl-date" value="${esc(s.date || '')}" /></div>
-        </div>
-        <div class="dl-grid" style="grid-template-columns:1fr">
-          <div><label>补充说明（可空）</label><input id="dl-note" placeholder="如：某某项目 / 对接人张总" /></div>
-        </div>
-        <div class="dl-calc" id="dl-calc"></div>
-        <div class="dl-line"><span class="note" id="dl-basis"></span><button class="btn primary" data-act="dl-rule-add" style="margin-left:auto">登记</button></div>` : `
+        ${p.category === 'litigation' ? `<div class="dl-mode">${seg([['rule', '法定期限（13 项规则）'], ['custom', '自定义期限']], s.mode, 'dl-mode')}</div>` : ''}
+        ${p.category !== 'litigation' || s.mode === 'custom' ? freeFormHtml(p, s) : `
         <select id="dl-rule" data-act="dl-rule">${deadlineRules().map((x) => `<option value="${esc(x.id)}" ${x.id === s.rule ? 'selected' : ''}>${esc(`${x.name}（${shortPeriod(x.period)}）`)}</option>`).join('')}</select>
         <div class="dl-grid" id="dl-asset-row" ${r?.auto_by_asset ? '' : 'hidden'}>
           <div><label>财产类型（决定期限长短）</label><select id="dl-asset" data-act="dl-asset">${Object.entries(r?.auto_by_asset || ruleById('R06')?.auto_by_asset || {}).map(([k, v]) => `<option value="${esc(k)}" ${k === s.asset ? 'selected' : ''}>${esc(`${v.label}（${v.n}${v.unit}）`)}</option>`).join('')}</select></div>
@@ -121,13 +138,23 @@ function renderDlModal() {
     <div class="modal-foot"><span class="note">推算未顺延节假日，请回原件核对。</span><button class="btn ghost" data-act="modal-close">关闭</button></div>`;
 }
 
-/** 规则 / 日期变动：只改标签与推算结果，不重绘（保住输入）。非诉讼项目自由填报，无规则可同步。 */
+/** 当前登记区是自由填报（非诉讼项目，或诉讼项目切到「自定义期限」）。 */
+function isFree() {
+  const p = findProject(state.dl?.pid);
+  return !!p && (p.category !== 'litigation' || state.dl.mode === 'custom');
+}
+
+/** 规则 / 日期变动：只改标签与推算结果，不重绘（保住输入）。自由填报无规则可同步。 */
 function syncDlForm() {
-  if (findProject(state.dl?.pid)?.category !== 'litigation') { // 仅诉讼按规则；顾问/专项/其他自由填报，无规则可同步
+  if (isFree()) { // 顾问/专项/其他、诉讼「自定义期限」：自由填报，只按「起算日＋天数」帮着算截止日
     const lab = $('dl-date-label');
     if (lab) lab.textContent = '截止日';
     const calc = $('dl-calc');
-    if (calc) calc.innerHTML = '';
+    const from = $('dl-from')?.value || '';
+    const n = Math.floor(Number($('dl-days')?.value || 0));
+    const due = from && n > 0 && n <= 3650 ? addPeriod(from, n, '日') : '';
+    if (due && $('dl-date')) $('dl-date').value = due;
+    if (calc) calc.innerHTML = due ? `截止日 <b>${due}</b>（${esc(cnDate(due))}）<span class="muted"> · 起算日不计入，未顺延节假日，已填入截止日</span>` : '';
     return;
   }
   const r = ruleById($('dl-rule')?.value || '');
@@ -193,10 +220,11 @@ async function registerDeadline(btn) {
   let args;
   let tail = '';
   let ms = 4200;
-  if (findProject(s.pid)?.category !== 'litigation') {
-    // 非诉讼项目（顾问/专项/其他）：不套诉讼 13 项规则——标题 + 截止日自由登记
+  if (isFree()) {
+    // 非诉讼项目（顾问/专项/其他）、诉讼「自定义期限」：不套 13 项规则——类型/标题 + 截止日自由登记
+    const lit = findProject(s.pid)?.category === 'litigation';
     const title = ($('dl-free-title')?.value || '').trim();
-    if (!title) return toast('请填期限标题');
+    if (!title) return toast(lit ? '请填期限类型，如：收集证据' : '请填期限标题');
     if (!date) return toast('请填截止日');
     args = { project: s.pid, title: withNote(title), date };
   } else {
@@ -212,7 +240,7 @@ async function registerDeadline(btn) {
   await withBtn(btn, async () => {
     const res = await call('deadline_save', args);
     s.date = '';
-    for (const id of ['dl-date', 'dl-free-title', 'dl-note']) if ($(id)) $(id).value = '';
+    for (const id of ['dl-date', 'dl-free-title', 'dl-note', 'dl-from', 'dl-days']) if ($(id)) $(id).value = '';
     toast(`已登记：${res.saved.title} ${res.saved.date}${tail}`, ms);
     afterDlWrite(s.pid, res.deadlines);
   });
@@ -231,6 +259,7 @@ on({
   'dl-open': (el) => openDeadlines(el.dataset.id, { focus: el.dataset.dl || '' }),
   'dl-new': (el) => openDeadlines('', { date: el.dataset.date || '' }),
   'dl-rule-add': (el) => registerDeadline(el),
+  'dl-mode': (el) => { if (!state.dl || state.dl.mode === el.dataset.v) return; state.dl.date = $('dl-date')?.value || ''; state.dl.mode = el.dataset.v; redrawDlModal(); },
   'dl-edit': (el) => { state.dl.edit = el.dataset.dl; state.dl.armed = ''; redrawDlModal(); },
   'dl-edit-cancel': () => { state.dl.edit = null; redrawDlModal({ keepNote: false }); },
   'dl-edit-save': (el) => {
@@ -258,6 +287,7 @@ onChange({
   'dl-rule': () => syncDlForm(),
   'dl-date': () => syncDlForm(),
   'dl-asset': () => syncDlForm(),
+  'dl-days': () => syncDlForm(),
   'dl-proj': (el) => {
     const p = findProject(el.value);
     state.dl = { ...state.dl, pid: p ? p.id : '', list: p?.deadlines || [], edit: null, armed: '', focus: '', date: $('dl-date')?.value || '' };
