@@ -7,5 +7,5 @@ argument-hint: "<分类或项目名>"
 
 1. 参数是分类名（诉讼/顾问/专项/其他）→ `intake_scan category=<分类>`，看该类公共中转站；是项目名 → `intake_scan project=<项目>`（存量案件自己的旧中转站）。为空时默认看「诉讼」。
 2. 把每个文件（或整个文件夹）的「目标项目 + 项目内去向」列成表给用户确认；建议只是按文件名预填，没有建议的可以读文件内容后提出你的看法，但必须由用户确认。
-3. 用户确认后调用 `intake_collect`（移动，不是复制）；告诉用户批次号，提醒可用 `intake_undo` 撤销。
+3. 用户确认后调用 `intake_collect`（若未暴露写入组，先调 `lawdesk_tools` action=enable group=write 打开；移动，不是复制）；告诉用户批次号，提醒可用 `intake_undo` 撤销。
 不要在用户确认前移动任何文件。

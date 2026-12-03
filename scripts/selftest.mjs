@@ -25,7 +25,7 @@ delete process.env.ZCODE_DATA_BASE_DIR;
 const lib = path.join(tmp, '案件库');
 const year = String(new Date().getFullYear());
 
-const { callTool, dispatch, TOOLS } = await importAbs(path.join(ROOT, 'mcp', 'server.mjs'));
+const { callTool, dispatch, TOOLS, visibleTools } = await importAbs(path.join(ROOT, 'mcp', 'server.mjs'));
 const store = await importAbs(path.join(ROOT, 'mcp', 'lib', 'store.mjs'));
 const call = async (name, args = {}) => {
   const r = await callTool(name, args);
@@ -566,8 +566,64 @@ assert.ok(hit.file.endsWith('SKILL.md') && hit.line === 6, '给出文件与行�
 assert.ok(doc.counts.conflict >= 2);
 
 // ---- JSON-RPC 面
+const init = await dispatch({ jsonrpc: '2.0', id: 0, method: 'initialize', params: {} });
+assert.equal(init.result?.capabilities?.tools?.listChanged, true, 'initialize 声明 tools.listChanged 能力');
 const list = await dispatch({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
-assert.equal(list.result.tools.length, TOOLS.length);
+assert.equal(list.result.tools.length, visibleTools().length);
+assert.ok(!list.result.tools.some((t) => t.name === 'lawdesk_settings'), '默认收起管理/维护工具');
+assert.ok(!list.result.tools.some((t) => t.name === 'project_delete'), '默认收起破坏性工具');
+assert.ok(!list.result.tools.some((t) => t.name === 'mail_fetch'), '默认收起收件与送达工具');
+assert.ok(!list.result.tools.some((t) => t.name === 'reply_send'), '默认收起定稿回信工具');
+assert.ok(list.result.tools.some((t) => t.name === 'project_update'), 'standard 档默认保留写入工具');
+assert.ok(list.result.tools.some((t) => t.name === 'lawdesk_tools'), '分组开关本身常驻');
+const progTool = list.result.tools.find((t) => t.name === 'inbox_progress');
+assert.deepEqual(progTool?._meta?.ui?.visibility, ['app'], 'inbox_progress 标为仅面板可见');
+const gateOn = await dispatch({ jsonrpc: '2.0', id: 91, method: 'tools/call', params: { name: 'lawdesk_tools', arguments: { action: 'enable', group: 'maintenance' } } });
+assert.ok(!gateOn.result.isError, 'lawdesk_tools 能打开分组');
+const listOn = await dispatch({ jsonrpc: '2.0', id: 92, method: 'tools/list' });
+assert.ok(listOn.result.tools.some((t) => t.name === 'lawdesk_settings'), '打开后管理工具回到列表');
+const gateOff = await dispatch({ jsonrpc: '2.0', id: 93, method: 'tools/call', params: { name: 'lawdesk_tools', arguments: { action: 'disable', group: 'maintenance' } } });
+assert.ok(!gateOff.result.isError, 'lawdesk_tools 能关闭分组');
+// standard 档下关闭默认打开的 write 组必须真生效，不能假关闭
+const writeOff = await dispatch({ jsonrpc: '2.0', id: 931, method: 'tools/call', params: { name: 'lawdesk_tools', arguments: { action: 'disable', group: 'write' } } });
+assert.ok(!writeOff.result.isError && writeOff.result.structuredContent?.enabled === false, 'standard 档能真关闭 write 组');
+assert.ok(!(await dispatch({ jsonrpc: '2.0', id: 932, method: 'tools/list' })).result.tools.some((t) => t.name === 'project_update'), '关闭 write 后 project_update 从列表消失');
+assert.deepEqual(store.libraryToolGroups(lib).off, ['write'], '关闭写入 _lawdesk.json tool_groups_off');
+const writeOn = await dispatch({ jsonrpc: '2.0', id: 933, method: 'tools/call', params: { name: 'lawdesk_tools', arguments: { action: 'enable', group: 'write' } } });
+assert.ok(!writeOn.result.isError && writeOn.result.structuredContent?.enabled === true, '重新打开 write 组');
+assert.deepEqual(store.libraryToolGroups(lib).off, [], '恢复默认后清掉 tool_groups_off');
+const inboxOn = await dispatch({ jsonrpc: '2.0', id: 934, method: 'tools/call', params: { name: 'lawdesk_tools', arguments: { action: 'enable', group: 'inbox' } } });
+assert.ok(!inboxOn.result.isError && (await dispatch({ jsonrpc: '2.0', id: 935, method: 'tools/list' })).result.tools.some((t) => t.name === 'mail_fetch'), '打开 inbox 组后 mail_fetch 回到列表');
+await dispatch({ jsonrpc: '2.0', id: 936, method: 'tools/call', params: { name: 'lawdesk_tools', arguments: { action: 'disable', group: 'inbox' } } });
+// 通过 lawdesk_settings 切换三档工具档位（设置页三档下拉同路径）
+const setMin = await call('lawdesk_settings', { tool_profile: 'minimal' });
+assert.equal(setMin.tool_profile, 'minimal', 'lawdesk_settings 能切到 minimal 档');
+assert.equal(setMin.tool_profile_source, 'library', '档位写入案件库 _lawdesk.json');
+assert.ok(!(await dispatch({ jsonrpc: '2.0', id: 937, method: 'tools/list' })).result.tools.some((t) => t.name === 'project_create'), '切到 minimal 后 project_create 立即收起');
+const setFull = await call('lawdesk_settings', { tool_profile: 'full' });
+assert.equal(setFull.tool_profile, 'full', '能切到 full 档');
+assert.ok((await dispatch({ jsonrpc: '2.0', id: 938, method: 'tools/list' })).result.tools.some((t) => t.name === 'lawdesk_settings'), '切到 full 后全部工具立即可见');
+await call('lawdesk_settings', { tool_profile: 'standard' });
+assert.ok(!(await dispatch({ jsonrpc: '2.0', id: 939, method: 'tools/list' })).result.tools.some((t) => t.name === 'lawdesk_settings'), '切回 standard 档恢复默认');
+const brief = await dispatch({ jsonrpc: '2.0', id: 94, method: 'tools/call', params: { name: 'workflow_brief', arguments: { document: '律师函' } } });
+assert.ok(!brief.result.isError, 'workflow_brief 可用');
+assert.match(brief.result.content[0].text, /spec: lawyer-letter/, '按触发词匹配到 Spec');
+assert.ok(Buffer.byteLength(brief.result.content[0].text, 'utf8') < 4000, '简报只回路径与清单，不回全文');
+const briefAmb = await dispatch({ jsonrpc: '2.0', id: 941, method: 'tools/call', params: { name: 'workflow_brief', arguments: { document: '合同' } } });
+assert.ok(briefAmb.result.isError, '短子串「合同」触发消歧而非误命中代理合同');
+assert.match(briefAmb.result.content[0].text, /contract-drafting/, '消歧列明 contract-drafting');
+const briefById = await dispatch({ jsonrpc: '2.0', id: 942, method: 'tools/call', params: { name: 'workflow_brief', arguments: { document: 'contract-drafting' } } });
+assert.ok(!briefById.result.isError && /spec: contract-drafting/.test(briefById.result.content[0].text), '支持按 Spec id 直达');
+const briefDraftOnly = await dispatch({ jsonrpc: '2.0', id: 943, method: 'tools/call', params: { name: 'workflow_brief', arguments: { skill: 'drafting' } } });
+assert.ok(!briefDraftOnly.result.isError && /可选 Spec/.test(briefDraftOnly.result.content[0].text), 'skill=drafting 未给 document 时返回候选不报错');
+const briefDirect = await dispatch({ jsonrpc: '2.0', id: 944, method: 'tools/call', params: { name: 'workflow_brief', arguments: { task: '起草一份起诉状' } } });
+assert.ok(!briefDirect.result.isError && /spec: complaint/.test(briefDirect.result.content[0].text), 'task 含明确文书名时一步直达 Spec');
+const briefCompound = await dispatch({ jsonrpc: '2.0', id: 945, method: 'tools/call', params: { name: 'workflow_brief', arguments: { task: '帮我把这个案件的材料做个律师函' } } });
+assert.ok(!briefCompound.result.isError, '复合任务不报错');
+assert.match(briefCompound.result.content[0].text, /案件管理[\s\S]*材料预处理[\s\S]*spec: lawyer-letter/, '三技能复合任务不截断 drafting 且一步直达 Spec');
+const briefTask = await dispatch({ jsonrpc: '2.0', id: 95, method: 'tools/call', params: { name: 'workflow_brief', arguments: { task: '把扫描件整理成转换件并核对金额' } } });
+assert.ok(!briefTask.result.isError, 'workflow_brief 支持按任务路由');
+assert.match(briefTask.result.content[0].text, /材料预处理/, '任务路由到材料预处理');
 assert.ok(!list.result.tools.some((t) => t.name === 'intake_organize'), '旧一键整理已下线');
 const res = await dispatch({ jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: 'ui://r-lawdesk/board.html' } });
 assert.ok(res.result?.contents?.[0]?.text?.includes('<html'), '面板资源可读（先 npm run build）');

@@ -5,6 +5,7 @@ argument-hint: "<留空＝收新邮件并分诊；「看看」＝只列待处理
 
 收件箱：$ARGUMENTS
 
+0. **按需打开工具组**：收件与送达工具默认收起，若当前未暴露 `mail_fetch` / `inbox_list`，先调 `lawdesk_tools`（action=enable, group=inbox）打开收件与送达组。
 1. **收取**：参数不是「看看」时，先调 `mail_fetch`。法院送达短信它会自动按 court_fetch 处理，你只需转述结果（归到哪个项目、登记了什么期限）。留在诉讼中转站的（案号没对上或对上多个）：调 `court_prefill` 把法院、案号、当事人、案由、开庭时间给用户核对，用户确认后 `court_place`（新案件带 create 新建诉讼项目；同一案件进了新程序带 project 归入已有项目）；也可以让用户在看板这条送达上点按钮处理。
 2. **分诊**：对 `inbox_list`（默认 open）里标〔未分诊〕的每一封：`inbox_read` 读全文 → 判断 → `inbox_triage` 写回。
    - 是不是需要律师处理的工作任务（广告、系统通知、群发、订阅、纯寒暄 → `is_task=false`）。

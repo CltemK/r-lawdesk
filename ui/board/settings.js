@@ -10,7 +10,7 @@ import { refresh, render, renderCrumb } from './nav.js';
 import { quotaSettingsGroups } from './quota.js';
 
 const SECTIONS = [
-  ['general', '常规', ICON.library, '案件库位置与默认承办律师'],
+  ['general', '常规', ICON.library, '案件库位置、默认承办律师与对话工具档位'],
   ['appearance', '外观与动效', ICON.palette, '深浅色主题与界面动画'],
   ['deadlines', '期限与提醒', ICON.clock, '首页临近提醒的口径与法定期限规则'],
   ['items', '事项类型', ICON.list, '顾问 / 专项项目可选的事项类型'],
@@ -228,9 +228,18 @@ function inboxAskPrompt() {
 
 // ---------------------------------------------------------------- 常规
 
+const TOOL_PROFILE_META = [
+  ['minimal', '省流（8 工具，最省 Token）', '只常驻看板、查项目、期限、扫描与简报 8 个核心工具；建案/修改/归集/收件/设置对话时按需开启，较全量省约 87% 工具 Token'],
+  ['standard', '均衡（16 工具，默认推荐）', '常驻日常办案与建案/改项/归集工具；收件、法院送达、回信与管理维护按需开启，较全量省约 62% 工具 Token'],
+  ['full', '全量（40 工具，一步直达）', '对话直接暴露全部工作台工具，无需按组开启；每轮请求携带的工具说明最多'],
+];
+
 function generalGroups(cfg, first) {
   const envLocked = cfg.library_root_source === 'env';
   const custom = CAT_ORDER.some((k) => cfg.category_dirs?.[k]);
+  const prof = ['minimal', 'standard', 'full'].includes(cfg.tool_profile) ? cfg.tool_profile : 'standard';
+  const profEnv = cfg.tool_profile_source === 'env';
+  const profDesc = (TOOL_PROFILE_META.find(([k]) => k === prof) || TOOL_PROFILE_META[1])[2];
   return `
     ${group('案件库', `
       ${row('案件库文件夹', envLocked ? '已在安装时指定，这里不能改' : '所有项目的总文件夹；不存在会自动创建',
@@ -241,6 +250,12 @@ function generalGroups(cfg, first) {
       </details>
     `)}
     ${group('新建项目', row('默认承办律师', '新建项目时自动填入，可在项目里改', `<input id="s-lawyer" class="set-input" value="${esc(cfg.default_lawyer || '')}" placeholder="如 张律师" />`))}
+    ${first ? '' : group('对话工具档位（省 Token）',
+      row('工具暴露档位', profEnv ? '当前由环境变量 LAWDESK_TOOL_PROFILE 指定，这里只读' : profDesc,
+        `<select id="s-tool-profile" class="set-input" data-act="set-tool-profile" ${profEnv ? 'disabled' : ''}>
+          ${TOOL_PROFILE_META.map(([k, label]) => `<option value="${k}"${k === prof ? ' selected' : ''}>${label}</option>`).join('')}
+        </select>`),
+      '只影响 AI 对话每轮携带的工具说明，不影响专业办案质量，看板面板全部功能照常可用；配置保存在案件库 _lawdesk.json，切换后新对话或下一轮生效。')}
     <div class="set-actions"><button class="btn primary" data-act="save-settings">${first ? '开始使用' : '保存'}</button></div>`;
 }
 
@@ -690,6 +705,22 @@ async function loadSigPreview() {
 }
 
 onChange({
+  'set-tool-profile': async (el) => {
+    const prev = state.data?.config?.tool_profile || 'standard';
+    const next = el.value;
+    el.disabled = true;
+    try {
+      const cfg = await call('lawdesk_settings', { tool_profile: next });
+      if (state.data) state.data.config = cfg;
+      const meta = TOOL_PROFILE_META.find(([k]) => k === next);
+      toast(`已切换到${meta ? meta[1] : next}，新对话或下一轮生效`, 2600);
+      renderSetup(true);
+    } catch (e) {
+      el.value = prev;
+      el.disabled = false;
+      toastErr(e);
+    }
+  },
   'sig-logo': (el) => {
     const file = el.files?.[0];
     if (!file) return;

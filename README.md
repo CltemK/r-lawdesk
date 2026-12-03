@@ -55,6 +55,7 @@
 | **昨日简报**（0.4.39） | 首页与期限日历、议程并排的**简报卡**：展示 ZCode 自动化「每日邮件微信简报」的产物（昨日微信+邮件工作摘要 caption、全文、图卡 PNG），状态徽标（今日已出/生成中/今日未生成）。**每个自然日第一次打开 ZCode（律所版启动器随 ZCode 启动）自动触发**该自动化任务（无头 CLI 复用任务的 prompt/工作区/模型，日志与状态在 `~/.zcode/r-lawdesk/digest-run.log` / `digest-state.json`）；当天产物已出或原生定时已跑过会自动让路；也可点「立即生成/重跑」手动补跑。**可选功能**：在设置页填「每日简报产物目录」并保存后才启用（未设置＝整卡不出现、触发跳过）。简报的数据源工具（如 himalaya 命令行邮件客户端、微信记录读取工具）**由你自行在本机部署**，见下方「每日简报自备指南」 |
 | **导航与返回** | 分类页 / 项目沉浸页 / 事项页的返回键**按来路回退**（0.4.24 导航栈）：从分类页进项目页返回回分类页，不再一律跳看板；文案跟随实际去向。项目卡与进行中行显示**最近一次会话时间**、会话行带运行中标记——哪个案子最近工作过一眼可辨 |
 | **事项管理（顾问）** | 专注页事项按 **待处理 → 最近工作 → 其他事项** 分组：运行中、待查看、新建待开始（本地记录 + 近三天无工作稿/无会话兜底）、刚归集材料进入待处理，陶土边条与状态签突出；其他事项降低视觉权重。事项页可**改名**（沿用日期前缀，挂接的会话跟着改指）与**删除**（整夹移入 99_回收站，有会话在跑时拒绝）。归集弹窗常法卷为**两步式**：先选顾问单位再选事项（与新建事项第一步同构，切换时保留单位） |
+| **省 Token 工具分层与工作流简报**（1.3.4） | 模型每次请求都会携带 MCP 工具说明。工作台按职责拆层：**默认（均衡 `standard` 档）只下发 16 个日常办案与写入工具**，把收件/法院送达/回信（`inbox`）、管理维护（`maintenance`）与删除（`danger`）默认收起，模型侧工具上下文较旧版直降 62%；在 **设置 → 常规 → 对话工具档位** 可一键下拉切换 **省流（8 工具，省约 87%）/ 均衡（16 工具，默认）/ 全量（40 工具）**，保存到案件库 `_lawdesk.json`（环境变量 `LAWDESK_TOOL_PROFILE` 可覆盖）。需要时模型或斜杠命令调用 `lawdesk_tools` 按组开关；**面板所有功能不受影响**。另增 `workflow_brief` 工具：按文书类型或一句话任务返回技能路由、文件路径、小标题与硬规则摘要（1–2KB），替代通读整份 SKILL.md 与 `_registry.json` |
 
 <img src="screenshots/category.png" width="720">
 
@@ -177,11 +178,11 @@ zcode-plugin/
   r-lawdesk/               ← 装进 ZCode 的插件
     .zcode-plugin/plugin.json   清单（命令、侧栏面板 ui.surfaces）
     .mcp.json                   MCP 服务 lawdesk（node mcp/server.mjs）
-    mcp/server.mjs              39 个工具
+    mcp/server.mjs              49 个工具（默认 standard 档仅向模型暴露 16 个，可按组开关；面板直调不受限）
     mcp/lib/                    presets（分类与目录，照 lawdesk-casebench）· store（客户、项目、运行状态）
                                 · staging（文件中转站，与诉讼台 staging.py 同契约）· doctor（技能冲突检查）· zip
                                 · court（法院送达）· mail（himalaya 与邮件解析）· feishu（12368 短信群）· inbox（收件箱）
-                                · draft / headless（首轮初稿与后台会话）· reply（定稿回信）· ocr（MinerU）
+                                · draft / headless（首轮初稿与后台会话）· reply（定稿回信）· ocr（MinerU）· brief（工作流简报）· ai-quota（额度查询）
     hooks/                      运行中 / 运行完未读钩子（POSIX/Windows 双入口，fail-open）＋首轮初稿拦截钩子 draft-guard（只对后台初稿会话生效）
     commands/                   /lawdesk /new-matter /intake /ocr /inbox
     dist/board.html             面板页（构建产物，已提交）

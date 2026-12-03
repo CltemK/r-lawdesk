@@ -42,14 +42,17 @@ def all_text(doc):
 
 
 def forbidden_terms():
+    """复用 scripts/style_guard.py 的唯一词表解析器，消除双套解析不一致。"""
     if not FORBIDDEN.exists():
         return []
-    terms = []
-    for ln in FORBIDDEN.read_text(encoding="utf-8").splitlines():
-        m = re.match(r"^-\s+(.+?)\s*$", ln)
-        if m and "..." not in m.group(1) and len(m.group(1)) <= 12:
-            terms.append(m.group(1))
-    return terms
+    scripts_dir = str(HERE.parent / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        import style_guard as sg  # type: ignore
+        return sg.load_forbidden(FORBIDDEN)
+    except Exception:
+        return []
 
 
 def spec_audit(path, tokens):
@@ -251,13 +254,23 @@ def main():
                 report["errors"].append({"font": name, "eastAsia": ea, "theme_override": theme})
 
     hits = {}
-    for term in forbidden_terms():
-        c = body.count(term)
+    process_leaks = {}
+    for term, mode, section in forbidden_terms():
+        c = len(re.findall(term, body)) if mode == "regex" else body.count(term)
         if c:
-            hits[term] = c
+            disp = re.sub(r"\\\[\^.*?\\\]\{0,12\}", "…", term) if mode == "regex" else term
+            if "作业自证" in section:
+                process_leaks[disp] = c
+            else:
+                hits[disp] = c
+    if process_leaks:
+        report["warnings"].append({
+            "ai_process_leak": process_leaks,
+            "hint": "对外正文不得残留内部核验口令，请按 style/03-去AI味守则.md《内转外话术转换表》改写",
+        })
     if hits:
         report["notes"].append({"high_risk_expressions": hits,
-                                "hint": "逐处判断：空泛、标签化或缺少事实支撑的改写；事实充分时可保留"})
+                                "hint": "逐处判断：空泛、黑话或标签化表述请改写；完整文风与去 AI 味检查请运行 scripts/style_guard.py"})
 
     if a.render:
         outdir = Path(tempfile.mkdtemp(prefix="verify-"))

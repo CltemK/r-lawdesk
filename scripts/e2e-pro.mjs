@@ -744,5 +744,5 @@ try {
   launcher.kill();
   await browser.close();
   mockSrv.close();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch { /* Windows SQLite/Chromium 偶发占用，不掩盖原始报错 */ }
 }

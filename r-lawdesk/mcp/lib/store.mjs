@@ -74,7 +74,12 @@ export function writeJsonAtomic(file, data, { backup = false } = {}) {
   }
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmp, file);
+  try {
+    renameRetry(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* 清理残留临时文件 */ }
+    throw e;
+  }
 }
 
 export class UserError extends Error {}
@@ -269,6 +274,7 @@ export function getConfig() {
     draft_guard_ok: typeof cfg.draft_guard_ok === 'string' ? cfg.draft_guard_ok : '',
     suggested_root: defaultLibraryRoot(),
     item_types: allItemTypes(envRoot || cfg.library_root || ''),
+    ...effectiveToolProfile(envRoot || cfg.library_root || ''),
   };
 }
 
@@ -278,6 +284,72 @@ export function getConfig() {
 // （改目录会断开既有事项的会话挂接与文件链接）；删除只是不再可选，既有事项与目录原样保留。
 
 const LIB_SETTINGS = (root) => path.join(root, '_lawdesk.json');
+export const TOOL_GROUP_NAMES = ['maintenance', 'danger', 'write', 'inbox'];
+export const TOOL_PROFILES = ['minimal', 'standard', 'full'];
+
+/** 本库的模型侧工具档位：full / standard / minimal，写 _lawdesk.json 的 tool_profile（随库同步）。无效值＝''。 */
+export function libraryToolProfile(root) {
+  if (!root) return '';
+  try {
+    const v = readJson(LIB_SETTINGS(root), {})?.tool_profile;
+    return TOOL_PROFILES.includes(v) ? v : '';
+  } catch {
+    return '';
+  }
+}
+
+function effectiveToolProfile(root) {
+  const env = String(process.env.LAWDESK_TOOL_PROFILE || '').trim().toLowerCase();
+  if (TOOL_PROFILES.includes(env)) return { tool_profile: env, tool_profile_source: 'env' };
+  const lib = libraryToolProfile(root);
+  if (lib) return { tool_profile: lib, tool_profile_source: 'library' };
+  return { tool_profile: 'standard', tool_profile_source: 'default' };
+}
+
+/** 原子写回本库的模型侧工具档位，同时清除旧分组覆盖避免与新档位打架。 */
+export function saveLibraryToolProfile(root, profile) {
+  if (!root) throw new UserError('尚未设置案件库根目录，无法保存工具档位');
+  const v = String(profile || '').trim().toLowerCase();
+  if (v && !TOOL_PROFILES.includes(v)) throw new UserError(`tool_profile 只能是 ${TOOL_PROFILES.join(' / ')}`);
+  const f = LIB_SETTINGS(root);
+  withFileLock(f, () => {
+    const cur = readJsonStrict(f) || {};
+    if (v) cur.tool_profile = v;
+    else delete cur.tool_profile;
+    delete cur.tool_groups_on;
+    delete cur.tool_groups_off;
+    writeJsonAtomic(f, cur);
+  });
+}
+
+/** 本库持久覆盖的工具分组：{ on, off }（lawdesk_tools enable/disable 写入，重启后仍生效）。 */
+export function libraryToolGroups(root) {
+  if (!root) return { on: [], off: [] };
+  try {
+    const j = readJson(LIB_SETTINGS(root), {}) || {};
+    const pick = (v) => (Array.isArray(v) ? Array.from(new Set(v)).filter((g) => TOOL_GROUP_NAMES.includes(g)) : []);
+    return { on: pick(j.tool_groups_on), off: pick(j.tool_groups_off) };
+  } catch {
+    return { on: [], off: [] };
+  }
+}
+
+/** 原子写回持久覆盖的分组；空数组＝清掉对应键。兼容直接传数组（视作 { on }）。 */
+export function saveLibraryToolGroups(root, groups) {
+  if (!root) return;
+  const f = LIB_SETTINGS(root);
+  const norm = (v) => Array.from(new Set(v || [])).filter((g) => TOOL_GROUP_NAMES.includes(g));
+  const on = Array.isArray(groups) ? norm(groups) : norm(groups?.on);
+  const off = Array.isArray(groups) ? [] : norm(groups?.off).filter((g) => !on.includes(g));
+  withFileLock(f, () => {
+    const cur = readJsonStrict(f) || {};
+    if (on.length) cur.tool_groups_on = on;
+    else delete cur.tool_groups_on;
+    if (off.length) cur.tool_groups_off = off;
+    else delete cur.tool_groups_off;
+    writeJsonAtomic(f, cur);
+  });
+}
 
 function defaultItemTypes(category) {
   return Object.entries(presetOf(category).item_categories || {}).map(([label, dir]) => ({ label, dir }));
@@ -456,6 +528,10 @@ export function setConfig(patch) {
       cur.category_dirs = next;
     }
     writeJsonAtomic(CONFIG_FILE(), cur);
+    if (patch.tool_profile !== undefined) {
+      const targetRoot = process.env.LAWDESK_LIBRARY_ROOT || cur.library_root || '';
+      saveLibraryToolProfile(targetRoot, patch.tool_profile);
+    }
     return getConfig();
   });
 }

@@ -1,6 +1,6 @@
 ---
 name: lawdesk-casebench
-description: 律所案件工作台（四个超级 Skill 之一：案件管理，体系入口）。负责建案与既有目录托管、案件身份（matter.json）、结构化状态（事实/争点/待办/期限/成果/复核）、案件笔记、开工简报与收工交接，并把具体任务路由到材料预处理、法律检索分析、文书生成等技能，成果统一落回案件目录。凡用户说"新建案件/建案/整理案件材料（归类建目）/接手这个案子/续接上次/这个案子现在什么状态/记一下口径/加个待办/期限提醒/定稿归档/建常法卷/记工时"，或当前目录或上传压缩包中存在 matter.json、_case_state.json、00-案件笔记.md、DD_Handoff，或 new-case 旧版 12 目录结构时，必须先使用本技能。本技能管案件身份、状态、路由与材料归档，不替代 lawdesk-material-prep 对材料内容的转换、抽取与核数。尽调项目同时使用 legal-dd-workflow；本技能只提供共同的身份、状态与落盘协议。
+description: 案件管理入口（建案/托管、matter.json、状态/笔记/待办/期限/工时/收工交接与技能路由）。凡建案、接手/续接案件、查进度、记口径、归档定稿，或目录存在 matter.json/_case_state.json/00-案件笔记.md 时先用本技能（建议先调 workflow_brief 按需读取，不整份预载）。
 ---
 
 # 律所案件工作台 lawdesk-casebench
@@ -131,14 +131,4 @@ description: 律所案件工作台（四个超级 Skill 之一：案件管理，
 
 ## 参考文件（按需读取）
 
-| 文件 | 何时读 |
-|---|---|
-| `references/directory-protocol.md` | 建案、托管旧目录、选择预设、命名与版本规则 |
-| `references/state-contract.md` | 需要理解或手工检查 `_case_state.json` 字段 |
-| `references/system-map.md` | 体系总图：四个超级 Skill、保留工具、应停用的旧技能 |
-| `references/routing.md` | 调度其他技能前；各技能输入输出契约 |
-| `references/session-discipline.md` | 接手他人/他会话的案件；长周期案件；常设自问清单 |
-| `references/review-protocol.md` | 用户要求复核、定稿前自查、对抗审查 |
-| `references/migration.md` | 从 new-case 旧目录、DD_Handoff、散乱文件夹迁入 |
-| `references/classification-guide.md` | 材料归类的模糊场景判断 |
-| `templates/` | 案件/项目信息卡、工时记录、待办模板 |
+完整文件清单与阅读时机见 `references/manifest.md`（按需查阅，不预读）。

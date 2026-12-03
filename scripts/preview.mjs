@@ -175,7 +175,8 @@ if (!real) {
     const hc = path.join(tmp, 'himalaya.toml');
     fs.writeFileSync(hc, '[accounts.work]\nemail = "lawyer@law.example"\ndefault = true\n');
     process.env.HIMALAYA_CONFIG = hc;
-    await c('lawdesk_settings', { mail: { signature: { title: '律师', firm: '某某律师事务所', phone: '010-0000 0000', email: 'lawyer@law.example', address: '北京市某区某路 1 号', logo: path.join(root, 'branding', 'icon.png') } } });
+    const demoLogo = path.join(root, 'branding', 'icon.png');
+    await c('lawdesk_settings', { mail: { signature: { title: '律师', firm: '某某律师事务所', phone: '010-0000 0000', email: 'lawyer@law.example', address: '北京市某区某路 1 号', ...(fs.existsSync(demoLogo) ? { logo: demoLogo } : {}) } } });
   }
   console.log(`演示数据：${tmp}`);
 }

@@ -1,6 +1,6 @@
 ---
 name: lawdesk-material-prep
-description: 律所材料预处理（四个超级 Skill 之二）。把原始案件材料变成 AI 可读、可检索、可引用的数据：盘点（哈希、页数、文本层、分级、重复件）→ 转换（带页码锚点的转换件，扫描件 OCR 或逐页视觉识读）→ 抽取（事实卡、时间轴、主体表、金额表）→ 核数（自行加总、汇总行勾稽、大小写互核、利息复算、主体代码核对）→ 登记（写入 lawdesk-casebench 的事实与成果）。案卷量大的可对转换件建本地全文检索索引（case_search.py，查“这句话在哪份证据第几页”、主体/案号/证据编号追踪）。凡用户说“看一下这些材料/通读材料/整理证据/做个时间轴/梳理事实/核一下金额/材料太多先处理一下/OCR/把扫描件转文字/做台账/脱敏后再发/建检索索引/这句话出自哪份证据第几页/某主体在案卷里出现在哪”，或上传多份合同、结算书、流水、判决、聊天记录、函件并要求后续分析或起草时，先使用本技能。尽调底稿的批次盘点与本地 RAG 仍按 legal-dd-workflow，转换与抽取按本技能。不用于：法律检索与研判（lawdesk-research-analysis）、起草文书（lawdesk-drafting）。
+description: 案件材料预处理（盘点→转换/OCR→按 Spec 抽取事实/时间轴/主体/金额→核数→登记，支持案卷本地全文检索与脱敏）。凡看多份材料、扫描件转文字、整理证据、做时间轴、核金额/流水或脱敏外发时使用（建议先调 workflow_brief 按需读取）。不用于法律研判与文书起草。
 ---
 
 # 律所材料预处理 lawdesk-material-prep
@@ -65,14 +65,4 @@ description: 律所材料预处理（四个超级 Skill 之二）。把原始案
 
 ## 文件索引
 
-| 路径 | 内容 |
-|---|---|
-| `workflow/01…05` | 五步细则（06 为可选的检索环节） |
-| `specs/` | 10 类材料 Spec、`_meta-spec.md`、`_registry.json` |
-| `references/output-tables.md` | 事实卡、时间轴、主体表、金额表、核数记录的格式 |
-| `scripts/inventory.py` `convert.py` | 盘点、转换 |
-| `scripts/sums.py` | 加总、勾稽、大小写、利息复算 |
-| `scripts/text_window.py` | 长文件计数定位与窗口截取 |
-| `scripts/case_search.py` | 案卷本地全文检索：build 建索引（增量）、query 多跳查询、entity 主体/案号/证据编号追踪（`workflow/06-search.md`） |
-| `scripts/desensitize.py` | 可逆脱敏 |
-| `scripts/build_evidence_bundle.py` | 证据册组装、插页改号、标签校验（`references/evidence-bundle.md`） |
+完整脚本、参考表与 Spec 索引见 `references/manifest.md`（按需查阅，不预读）。
