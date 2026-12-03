@@ -1,43 +1,40 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""style_guard —— 中文 AI 味检测器（文风 DNA 守门）。
+"""style_guard v2.0 —— 中文法律写作去 AI 味与体例统一检测引擎。
 
-融合自三处：
-  1. sloptrim（github.com/seyedehsanhadi/sloptrim, Apache-2.0）的引擎架构：
-     模式目录 → 检测器 → 多样性加权打分 → 分档 → 字符层清洗。
-  2. 两套文风基准的量化参数（mean sentence length、标点纪律、加粗密度等），
-     经 `style/00-目标识别.md` 收敛为两个目标（数值内置在本脚本 PROFILES，语料库不随通用版分发）：
-     T1 对外沟通（说理句均长 81 字、分号 ≤4/千字、破折号归零；按 53 篇判决说理原文重标）
-     T2 公众号（句均长 58 字、加粗 4.67/千字、破折号≈0；按 35 篇公众号实务文实测）
-  3. `references/forbidden-expressions.md` 禁用/高风险表达清单（可持续追加，本脚本自动读取）。
-
-与 sloptrim 的差别：**AI 味以使用者的文风基准为坐标系**。同一个特征在通用英文清单里
-是 AI 味、在基准语料里可能是风格特征（例如"值得注意的是"是 T2 基准语料的标准引导语），
-这类词按基准设高阈值，只在密度显著超标时才提示。
-
-仅用标准库，不联网，不上传文本。
+架构：单一检测引擎（无外部依赖，纯 Python 标准库，不联网、不上传文本）。
+四档 profile，与 style/00-目标识别.md 与 style/03-去AI味守则.md 一一对应：
+  client     —— T1-B 商业/常法对外文书（意见书、备忘录、方案、报告、审查意见）
+                默认档；兼容所有既有 --profile client 调用；分号上限放宽至 8/千字。
+  litigation —— T1-A 诉讼文书（起诉状、答辩状、代理词、执行申请）
+                严格沿用裁判文书 DNA（分号 ≤4/千字、破折号归零、加粗 ≤0.5）。
+  chat       —— T1-C 微信/邮件即时沟通
+                不限制「我/你/您」与分号，专检电报式起手、冒号标签体、机械序数、
+                作业自证腔与咨询黑话。
+  public     —— T2 公众号文章（内置公众号实务文基准）
 
 用法：
-  python style_guard.py <文件> [--profile client|public]
-     client —— T1 对外沟通（文书/微信/邮件），基准=判决说理语料实测值
-     public —— T2 公众号文章，基准=公众号实务文语料实测值
-  两个 profile 与 style/00-目标识别.md 的两个目标一一对应，不设其他档。
-  python style_guard.py <文件> --json           # 只出 JSON
-  python style_guard.py <文件> --clean          # 输出清洗后的文本到 stdout
-  python style_guard.py <文件> --quiet          # 静默模式：只输出分数与命中模式名
-  python style_guard.py <文件> --no-forbidden   # 不加载禁用清单
+  python style_guard.py <文件> [--profile client|litigation|chat|public]
+  python style_guard.py <文件> --json           # 输出结构化 JSON
+  python style_guard.py <文件> --clean          # 字符层清洗输出到 stdout
+  python style_guard.py <文件> --quiet          # 精简输出
+  python style_guard.py <文件> --gate 40        # 指定分数闸门（默认 40）
+  python style_guard.py <文件> --score-only     # 退出码仅判分数，不判纪律项
 
-退出码：0 = clean/light tells；1 = mixed 及以上（可用作流水线闸门）。
+退出码：0 = 通过；1 = 分数超过闸门 或 纪律项存在超限（--score-only 时仅判分数）；2 = 读取失败。
 """
 
 from __future__ import annotations
 
 import argparse
+import html as _html
 import json
 import re
 import sys
 import unicodedata
+import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 if sys.version_info < (3, 9):
@@ -46,69 +43,150 @@ if sys.version_info < (3, 9):
 HERE = Path(__file__).resolve().parent
 DEFAULT_FORBIDDEN = HERE.parent / "references" / "forbidden-expressions.md"
 
-_SCAN_CAP = 400_000          # 最多扫描 40 万字符（约 40 万汉字）
+_SCAN_CAP = 400_000          # 最多扫描 40 万字符
 _MAX_SAMPLES = 4
-_SCORE_MIN_CHARS = 120       # 低于此字数不给分（噪音）
-_CONFIDENCE_FLOOR = 400      # 400 字以下置信度低
-_CONFIDENCE_SOLID = 1200    # 1200 字以上置信度高
-_CONTENT_CAP = 78.0
-_RHYTHM_CAP = 26.0
+_SCORE_MIN_CHARS = 120       # 低于此字数不给高置信分
+_CONFIDENCE_FLOOR = 400
+_CONFIDENCE_SOLID = 1200
+_CONTENT_CAP = 80.0
+_RHYTHM_CAP = 24.0
 _VOCAB_CAP = 18.0
-_VOCAB_FLOOR = 3.0          # 每千字允许的 AI 词基础量（真人语料实测远低于此）
-_VOCAB_SLOPE = 0.6          # 空心词密度是最可靠的中文 AI 信号，权重给陡一些
+_VOCAB_FLOOR = 3.0
+_VOCAB_SLOPE = 0.6
 
 _HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
-_SENT_END = re.compile(r"[。！？；!?;]+[”’）」』】〕]*")
 _LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z'\-]*")
 
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
 
 # ============================================================================
-# 一、文本读取与保护层
+# 一、文本读取与保护层（含 .docx 正文真实加粗统计）
 # ============================================================================
 
-def extract_text(path: Path) -> tuple[str, str]:
-    """返回 (正文, 读取说明)。支持 .md/.txt/.docx/.html；其余按纯文本尝试。"""
+def _extract_docx_with_meta(path: Path) -> tuple[str, str, dict]:
+    """解析 docx：提取段落文本，同时准确统计正文（非标题）中的真实 <w:b/> 加粗次数。"""
+    meta = {"docx_bold_runs": 0, "docx_headings": 0}
+    try:
+        with zipfile.ZipFile(path) as zf:
+            xml_bytes = zf.read("word/document.xml")
+        root = ET.fromstring(xml_bytes)
+        body = root.find(f"{_W_NS}body")
+        if body is None:
+            return "", "docx 无 body 节点", meta
+
+        para_lines: list[str] = []
+
+        def process_p(p_elem: ET.Element, in_table: bool = False) -> None:
+            ppr = p_elem.find(f"{_W_NS}pPr")
+            style_val = ""
+            if ppr is not None:
+                ps = ppr.find(f"{_W_NS}pStyle")
+                if ps is not None:
+                    style_val = (ps.attrib.get(f"{_W_NS}val") or "").lower()
+            is_heading = (
+                "heading" in style_val
+                or "title" in style_val
+                or "标题" in style_val
+                or style_val in ("1", "2", "3", "4")
+            )
+            if is_heading:
+                meta["docx_headings"] += 1
+
+            parts: list[str] = []
+            prev_bold = False
+            bold_spans_in_p = 0
+            p_han = 0
+            for r in p_elem.iter(f"{_W_NS}r"):
+                t_buf = []
+                for child in r:
+                    if child.tag == f"{_W_NS}t" and child.text:
+                        t_buf.append(child.text)
+                    elif child.tag == f"{_W_NS}tab":
+                        t_buf.append("\t")
+                    elif child.tag == f"{_W_NS}br":
+                        t_buf.append("\n")
+                r_text = "".join(t_buf)
+                if not r_text:
+                    continue
+                parts.append(r_text)
+                if not is_heading and not in_table:
+                    rpr = r.find(f"{_W_NS}rPr")
+                    is_bold = False
+                    if rpr is not None:
+                        b = rpr.find(f"{_W_NS}b")
+                        if b is not None:
+                            val = (b.attrib.get(f"{_W_NS}val") or "1").lower()
+                            is_bold = val not in ("0", "false", "off", "none")
+                    if is_bold and r_text.strip():
+                        if not prev_bold:
+                            bold_spans_in_p += 1
+                        prev_bold = True
+                    elif r_text.strip():
+                        prev_bold = False
+                    p_han += len(_HAN.findall(r_text))
+
+            line = "".join(parts).strip()
+            if line:
+                para_lines.append(line)
+                # 整段加粗的短行（如未套 Heading 样式的小标题、抬头）不计为正文行内加粗
+                if not is_heading and not in_table and bold_spans_in_p > 0:
+                    if not (bold_spans_in_p == 1 and p_han <= 22):
+                        meta["docx_bold_runs"] += bold_spans_in_p
+
+        for child in body:
+            if child.tag == f"{_W_NS}p":
+                process_p(child, in_table=False)
+            elif child.tag == f"{_W_NS}tbl":
+                for p in child.iter(f"{_W_NS}p"):
+                    process_p(p, in_table=True)
+
+        return "\n".join(para_lines), "docx(document.xml)", meta
+    except Exception as exc:  # noqa: BLE001
+        return "", f"无法读取 docx：{exc}", meta
+
+
+def extract_text_with_meta(path: Path) -> tuple[str, str, dict]:
+    """返回 (正文, 读取说明, 格式元数据)。"""
     suffix = path.suffix.lower()
     if suffix in (".docx", ".docm"):
-        try:
-            with zipfile.ZipFile(path) as zf:
-                xml = zf.read("word/document.xml").decode("utf-8", "replace")
-            # 段落级换行，其余标签剥除
-            xml = re.sub(r"</w:p>", "\n", xml)
-            xml = re.sub(r"<w:tab[^>]*/>", "\t", xml)
-            xml = re.sub(r"<[^>]+>", "", xml)
-            import html as _html
-            return _html.unescape(xml), "docx(document.xml)"
-        except Exception as exc:                      # noqa: BLE001
-            return "", f"无法读取 docx：{exc}"
+        return _extract_docx_with_meta(path)
     if suffix in (".html", ".htm"):
         raw = path.read_text(encoding="utf-8", errors="replace")
         raw = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw)
+        bold_n = len(re.findall(r"(?is)<(?:strong|b)\b[^>]*>.*?</(?:strong|b)>", raw))
         raw = re.sub(r"(?i)</(p|div|h[1-6]|li|tr|br)>", "\n", raw)
         raw = re.sub(r"<[^>]+>", "", raw)
-        import html as _html
-        return _html.unescape(raw), "html"
+        return _html.unescape(raw), "html", {"html_bold_tags": bold_n}
     if suffix in (".pdf", ".rtf", ".doc"):
-        return "", f"不支持直接读取 {suffix}（先转为 .md/.docx）"
+        return "", f"不支持直接读取 {suffix}（先转为 .md/.docx）", {}
     try:
-        return path.read_text(encoding="utf-8", errors="replace"), "text"
-    except Exception as exc:                          # noqa: BLE001
-        return "", f"无法读取：{exc}"
+        return path.read_text(encoding="utf-8", errors="replace"), "text", {}
+    except Exception as exc:  # noqa: BLE001
+        return "", f"无法读取：{exc}", {}
+
+
+def extract_text(path: Path) -> tuple[str, str]:
+    """向后兼容接口：返回 (正文, 读取说明)。"""
+    txt, note, _ = extract_text_with_meta(path)
+    return txt, note
 
 
 _CODE_FENCE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
 _INLINE_CODE = re.compile(r"`[^`\n]+`")
 _URL = re.compile(r"https?://\S+")
-# 法条/案号/文书名等verbatim引用：不作为文风统计对象
 _VERBATIM = re.compile(
     r"《[^》]{2,60}》"
     r"|[（(]\s*\d{4}\s*[）)][^，。；\s]{0,20}号"
     r"|\d{4}\s*年\s*第?\s*\d+\s*号"
 )
+# Markdown 表格与渲染器指令行（@letterhead/@meta/@to/@sign）不作为散文句式统计
+_DIRECTIVE_LINE = re.compile(r"(?m)^\s*@(?:letterhead|runninghead|to|meta|sign(?:-default)?)\b.*$")
+_MD_TABLE_SEP = re.compile(r"(?m)^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$")
 
 
 def protect_spans(text: str) -> str:
-    """把代码、链接、法条名替换为等长占位，避免污染句式统计。"""
+    """把代码、链接替换为等长占位，避免污染句式统计。"""
     def blank(m: re.Match[str]) -> str:
         s = m.group(0)
         return "\u3000" * len(s) if _HAN.search(s) else " " * len(s)
@@ -119,7 +197,9 @@ def protect_spans(text: str) -> str:
 
 
 def strip_markup(text: str) -> str:
-    """去 Markdown 构件，保留文字（加粗标记单独统计，故此处不剥星号）。"""
+    """去 Markdown 构件与渲染器控制行，保留文字。"""
+    text = _DIRECTIVE_LINE.sub("", text)
+    text = _MD_TABLE_SEP.sub("", text)
     text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", text)
     text = re.sub(r"(?m)^\s{0,3}>\s?", "", text)
     text = re.sub(r"(?m)^\s{0,3}[-*+]\s+", "", text)
@@ -131,7 +211,6 @@ def strip_markup(text: str) -> str:
 
 
 def split_sentences(text: str) -> list[str]:
-    """中文断句：。！？；及换行。引号内的句号不切（简化处理：按标点切后回并短残片）。"""
     parts: list[str] = []
     for line in text.split("\n"):
         line = line.strip()
@@ -153,7 +232,6 @@ def han_count(s: str) -> int:
 
 
 def char_count(s: str) -> int:
-    """有效字数：汉字 + 拉丁词。"""
     return han_count(s) + len(_LATIN_WORD.findall(s))
 
 
@@ -184,24 +262,8 @@ def _first_two(s: str) -> str:
     return "".join(_HAN.findall(s)[:2]) or s[:2]
 
 
-def _samples(text: str, pattern: re.Pattern[str], k: int = _MAX_SAMPLES) -> list[str]:
-    out = []
-    for m in pattern.finditer(text):
-        a = max(0, m.start() - 12)
-        b = min(len(text), m.end() + 12)
-        out.append(text[a:b].replace("\n", " "))
-        if len(out) >= k:
-            break
-    return out
-
-
 def match_spans(text: str, patterns: tuple[str, ...], literals: tuple[str, ...] = ()) -> list[str]:
-    """收集所有命中，**按位置去重**。
-
-    同一条文本常被多条式样覆盖（"具有重要的突破性意义"同时命中
-    「具有…重要意义」与「具有…突破性意义」两条式样），不去重会把一处
-    问题记成两处，凭空抬高分数。
-    """
+    """收集所有命中并按位置区间去重合并，防止同一短语双计。"""
     spans: list[tuple[int, int]] = []
     for lit in literals:
         for m in re.finditer(re.escape(lit), text):
@@ -220,56 +282,86 @@ def match_spans(text: str, patterns: tuple[str, ...], literals: tuple[str, ...] 
 
 
 # ============================================================================
-# 二、文风基准（两个目标，两个 profile，与 style/00-目标识别.md 一一对应）
-#
-#   client —— T1 对外沟通（客户/对方/法院/机构）：文书、微信、邮件
-#             基准 = 判决说理语料实测值（53 篇优秀判决「本院认为」原文，语料库不随通用版分发）
-#   public —— T2 公众号文章（大众）：基准 = 公众号实务文语料实测值（35 篇原创，18.9 万字）
-#
-# 参照项是语料统计值，不是上限；纪律项是体例规则，超限必须改。
-# 两档划分见 style/03-去AI味守则.md 第一、二、三节。
+# 二、文风基准（四档 profile，兼容旧 --profile client / public）
 # ============================================================================
 
 PROFILES: dict[str, dict] = {
     "client": {
-        "label": "T1 对外沟通（判决说理语料基准）",
-        "source": "scripts/style_guard.py 内置基准；style/01-对外沟通.md",
-        "mean_sentence": 81.0,        # 53 篇判决原文实测 p50=81.2（[。！？]切分；旧42案转述层为 63）
+        "label": "T1-B 商业/常法文书（内置顾问文书基准）",
+        "source": "style/01-对外沟通.md（商业/常法档内置基准）",
+        "mean_sentence": 52.0,        # 14 篇真人顾问语料纯散文 49.1 字、核心意见/备忘录 55.9 字
         "short_max": 15,
         "long_min": 50,
-        "long_ratio": 0.70,           # 53 篇原文实测 p50=0.696（p25-p75=0.65-0.74）
-        "semicolon_per_1k": 4.0,      # 纪律项上限；53 篇原文实测 p25-p75=1.0-2.1（中位 1.6）
-        "em_dash_per_1k": 0.3,        # 纪律项，取要旨/说理层纪律（归零）
-        "bold_per_1k": 0.5,           # 纪律项，正式文书不用加粗
+        "long_ratio": 0.42,           # 实测全品类 40.2%、核心 8 篇 47.9%
+        "semicolon_per_1k": 8.0,      # 实测 p50=2.85、p90=7.24，上限 8.0/千字
+        "em_dash_per_1k": 0.5,        # 纪律项：正文不用破折号（容忍单篇极偶发 1 处）
+        "bold_per_1k": 0.5,           # 纪律项：正式文书不用行内加粗
         "banned_pronouns": ["我", "你", "您"],
         "allow_phrases": ["值得注意的是", "综上"],
     },
-    "public": {
-        "label": "T2 公众号文章（公众号实务文基准）",
-        "source": "scripts/style_guard.py 内置基准；style/02-公众号文章.md",
-        "mean_sentence": 58.0,
+    "litigation": {
+        "label": "T1-A 诉讼文书（内置裁判说理与代理词基准）",
+        "source": "style/01-对外沟通.md（诉讼档内置基准）",
+        "mean_sentence": 59.0,        # 31 篇获奖代理词 58.6 字、42 篇裁判说理 63.0 字
         "short_max": 15,
         "long_min": 50,
-        "long_ratio": 0.541,
+        "long_ratio": 0.50,           # 实测代理词 50.5%、裁判文书 54.0%
+        "semicolon_per_1k": 4.0,      # 实测代理词 p50=1.08/p90=3.59，裁判中位 1.40
+        "em_dash_per_1k": 0.5,
+        "bold_per_1k": 0.5,
+        "banned_pronouns": ["我", "你", "您"],
+        "allow_phrases": ["值得注意的是", "综上"],
+    },
+    "chat": {
+        "label": "T1-C 微信/邮件即时沟通",
+        "source": "style/01-对外沟通.md（即时沟通档）；style/03-去AI味守则.md",
+        "mean_sentence": None,
+        "short_max": 15,
+        "long_min": 50,
+        "long_ratio": None,
+        "semicolon_per_1k": None,
+        "em_dash_per_1k": 0.5,
+        "bold_per_1k": 0.5,
+        "banned_pronouns": [],
+        "allow_phrases": ["综上"],
+    },
+    "public": {
+        "label": "T2 公众号文章（内置公众号实务文基准）",
+        "source": "style/02-公众号文章.md（公众号内置基准）",
+        "mean_sentence": 56.0,        # 35 篇纯散文实测 56.3 字
+        "short_max": 15,
+        "long_min": 50,
+        "long_ratio": 0.52,           # 实测 51.9%
         "short_ratio": 0.051,
-        "semicolon_per_1k": None,     # 公众号不限分号
-        "em_dash_per_1k": 0.3,        # 纪律项；全库 46 次 / 18.9 万字
-        "bold_per_1k": 6.0,           # 纪律项；基准 4.67，上限放宽到 6
+        "semicolon_per_1k": None,
+        "em_dash_per_1k": 0.5,
+        "bold_per_1k": 8.5,           # 35 篇真人语料多篇落在 6.3–8.5/千字
         "banned_pronouns": ["我", "你", "您"],
         "allow_phrases": ["值得注意的是", "需要指出的是", "具体而言", "本文"],
     },
 }
 
+# 去除引号内原文引述，避免当事人原话/合同原文中的“我/你/您”误触发人称禁令
+_QUOTED_SPAN = re.compile(r"“[^”\n]{1,200}”|「[^」\n]{1,200}」|\"[^\"\n]{1,200}\"")
+
+# 精准单字人称检测：放行合法中文复词（我们/我方/我司/我所/自我/敌我/你方/你们等）
+_PRONOUN_PATTERNS: dict[str, re.Pattern[str]] = {
+    "我": re.compile(r"(?<![自你他她它敌无忘故大])我(?![们方司所院局军国省市])"),
+    "你": re.compile(r"(?<![迷])你(?![们方司])"),
+    "您": re.compile(r"您"),
+}
+
+
+def count_banned_pronoun(text: str, pronoun: str) -> int:
+    clean = _QUOTED_SPAN.sub("", text)
+    pat = _PRONOUN_PATTERNS.get(pronoun)
+    if pat is None:
+        return clean.count(pronoun)
+    return len(pat.findall(clean))
+
 
 def dna_check(text: str, metrics: dict, profile_key: str) -> dict:
-    """把实测值与 DNA 基准逐项对比，输出偏差清单。不参与 AI 味打分。
-
-    两类检核项：
-      hard —— 纪律项。DNA 明令禁止或设限（破折号为零、分号上限、加粗位置、
-              人称体系、引号体例），超限即为不合格。
-      ref  —— 统计参照。DNA 的语料统计值（平均句长、长短句占比），随体裁浮动，
-              偏离只作提示，不判定不合格。
-    """
+    """把实测值与体例基准逐项对比，分「纪律项(hard)」与「参照项(ref)」。"""
     prof = PROFILES[profile_key]
     checks: list[dict] = []
 
@@ -283,8 +375,7 @@ def dna_check(text: str, metrics: dict, profile_key: str) -> dict:
         actual = metrics["mean_sentence"]
         lo, hi = prof["mean_sentence"] * 0.55, prof["mean_sentence"] * 1.45
         add("平均句长（字）", actual, prof["mean_sentence"], lo <= actual <= hi,
-            "统计参照。DNA 以长句承载「条件＋主体＋行为＋目的」，但短篇实务文可偏短；"
-            "仅当通篇读来呈资讯播报感时才需调整", "ref")
+            "统计参照。过碎呈电报感、过长则晦涩，按体裁平衡长短句", "ref")
 
     if prof["long_ratio"] is not None:
         actual = metrics["long_ratio"]
@@ -296,7 +387,7 @@ def dna_check(text: str, metrics: dict, profile_key: str) -> dict:
         actual = metrics["short_ratio"]
         add("短句（≤%d字）占比" % prof["short_max"], actual, prof["short_ratio"],
             actual <= max(prof["short_ratio"] * 4, 0.15),
-            "统计参照。DNA 中短句只用于段首论点句与结尾判断句；过多会失于零碎", "ref")
+            "统计参照。公众号短句只用于段首论点句与结尾判断句", "ref")
 
     for name, key, unit in (("分号", "semicolon_per_1k", "次/千字"),
                             ("破折号", "em_dash_per_1k", "次/千字"),
@@ -306,22 +397,28 @@ def dna_check(text: str, metrics: dict, profile_key: str) -> dict:
             continue
         actual = metrics[key]
         add("%s密度（%s）" % (name, unit), actual, cap, actual <= cap,
-            "超出 DNA 上限：%s" % {
-                "分号": "并列要件用（1）（2）（3），不用分号串联",
+            "超出体例上限：%s" % {
+                "分号": "并列要件可改用（1）（2）（3）或拆句",
                 "破折号": "补充说明一律用全角括号；引注式「——《法规名》」不计",
-                "加粗": "加粗仅限简称界说／核心结论整句／功能引导词三类位置",
+                "加粗": "正式文书正文不用加粗；公众号仅限简称界说／核心结论整句／功能引导词",
             }[name], "hard")
 
     for p in prof.get("banned_pronouns", []):
-        n = len(re.findall(r"(?<![\u4e00-\u9fff])%s(?![\u4e00-\u9fff])" % p, text))
+        n = count_banned_pronoun(text, p)
         add("人称「%s」" % p, n, 0, n == 0,
-            "DNA 的人称体系：团队文用「我们」，单人深度文用「笔者」，自称用「本文」"
-            "（引号内的原文引用不计，请人工复核）", "hard")
+            "正式文书/公众号不用单字「我/你/您」，改用「本所/我们/贵司/代理人」（引号内原文已自动排除）",
+            "hard")
 
     if metrics.get("straight_quotes", 0):
         n = metrics["straight_quotes"]
         add("半角直引号", n, 0, n == 0,
-            "中文引号一律全角「“”」，禁用半角直引号——这是 DNA 的标点纪律，不因体裁放宽", "hard")
+            "中文引号一律全角「“”‘’」，禁用半角直引号", "hard")
+
+    if metrics.get("ai_process_leak_count", 0):
+        n = metrics["ai_process_leak_count"]
+        add("AI 作业自证腔", n, 0, False,
+            "对外正文严禁出现「本次检索未发现/未核验到/核验口径/本轮核验」等内部作业口令，"
+            "按《内转外话术转换表》改写为自然法律表述", "hard")
 
     hard_fail = [c for c in checks if c["kind"] == "hard" and not c["pass"]]
     ref_fail = [c for c in checks if c["kind"] == "ref" and not c["pass"]]
@@ -343,8 +440,6 @@ def dna_check(text: str, metrics: dict, profile_key: str) -> dict:
 
 # --- 词汇层 ---------------------------------------------------------------
 
-# 「空心大词」：宣传/营销语体的套话动词与抽象名词，成串出现才是 AI 味。
-# 注意与下方 _AI_FORMAL 不得有交集——同一个词进了两张表会被记两次账。
 HOLLOW_VERBS = (
     "赋能", "助力", "打造", "织就", "谱写", "勾勒", "筑牢",
     "夯实", "护航", "焕新", "破局", "锚定", "深耕", "激活", "释放", "重塑",
@@ -355,20 +450,39 @@ HOLLOW_NOUNS = (
     "先手棋", "压舱石", "定盘星", "护城河", "天花板", "方法论",
     "底层逻辑", "顶层设计", "颗粒度", "向心力", "新动能", "强磁场", "风向标",
 )
-
-# 计分的空心词：宣传腔的实心标志，成串出现即在替内容说话。
 _AI_VOCAB = tuple(HOLLOW_VERBS) + tuple(HOLLOW_NOUNS)
 
-# 仅报告、不计分的正式语域词。42 案真实裁判文书语料实测覆盖率偏高
-# （彰显 24%、至关重要 17%、诠释 7%、全方位 7%），它们标记的是正式书面语域
-# 而非机器作者。这与 sloptrim 的同一发现一致——该项目的处理是把这类词
-# "reported as writing advice and count for nothing"。词表可按语料实测调整。
+# 2025–2026 中文法律文本高发「咨询/金融伪专业黑话」
+_CONSULT_JARGON_LIT = (
+    "合规链条", "工作链条", "全链条", "全生命周期", "传导路径", "违约金传导",
+    "风险敞口", "违约金敞口", "净头寸", "分配池", "最后窗口", "时间窗口",
+    "合规承载", "沉淀为", "制度支撑", "权属格局", "职责边界清晰", "管理框架完整",
+    "口径账", "三层叠加", "支付端", "回收端", "实际通道", "可施行性",
+)
+_CONSULT_JARGON_PAT = (
+    r"风险[^，。；\n]{0,6}已?消解",
+    r"窗口同样在",
+    r"(?:付款保障|解除权|登记|操作|执行|合同|制度)层面[：:]",
+)
+
+# AI 作业自证腔（把内部防幻觉/审计指令直接带进客户正文）
+_AI_PROCESS_LEAK_LIT = (
+    "本次检索未发现", "本次检索未核验到", "未核验到", "本轮核验",
+    "核验口径", "核验范围", "待核验", "按公开政策通例",
+    "唯一在文本上完全顺畅的路径", "应如实表述为", "未在本轮",
+)
+_AI_PROCESS_LEAK_PAT = (
+    r"（待核）|\(待核\)",
+    r"正文已逐项标明未核验",
+    r"公开检索未发现记录的[，,]应",
+)
+
+# 仅报告、不计分的正式语域词（裁判文书语料实测覆盖高）
 _AI_FORMAL = (
     "彰显", "至关重要", "举足轻重", "不可或缺", "重中之重", "诠释",
     "全方位", "多维度", "深层次", "系统性地", "全方位地",
 )
 
-# 模型方言：Claude 系与 GPT 系的中文习惯
 _DIALECT_CLAUDE = (
     "诚然", "颇具", "耐人寻味", "值得玩味", "某种意义上", "恰恰说明",
     "真正重要的是", "更像是一种", "与其说", "不禁让人", "令人深思",
@@ -392,12 +506,11 @@ _SIGNIFICANCE = (
     "写下生动注脚", "交出优异答卷", "具有里程碑意义", "具有划时代意义",
     "取得显著成效", "发挥重要作用", "发挥积极作用", "具有重要意义和深远影响",
 )
-# 「具有……重要意义／深远影响」的变体极多，用式样覆盖
 _SIGNIFICANCE_PAT = (
-    r"具有[^。，；]{0,12}(重要|重大|深远|深刻|非凡)[^。，；]{0,8}(意义|影响|价值)",
+    r"具有[^。，；]{0,12}(?:重要|重大|深远|深刻|非凡)[^。，；]{0,8}(?:意义|影响|价值)",
     r"具有[^。，；]{0,8}突破性[^。，；]{0,6}意义",
-    r"(开启|翻开)[^。，；]{0,10}(新篇章|新的一页)",
-    r"为[^。，；]{0,16}(奠定|提供)[^。，；]{0,8}(基础|支撑|保障)",
+    r"(?:开启|翻开)[^。，；]{0,10}(?:新篇章|新的一页)",
+    r"为[^。，；]{0,16}(?:奠定|提供)[^。，；]{0,8}(?:基础|支撑|保障)",
 )
 
 _VAGUE_ATTR = (
@@ -406,6 +519,7 @@ _VAGUE_ATTR = (
     "普遍认为", "众所周知", "分析人士指出", "多方观点认为",
 )
 
+# 补齐绕过旧正则的高频变体（而非 / 而不是 / 不能只…而应 / 仅是…并非）
 _NEG_PARALLEL = (
     r"不是[^，。；]{1,30}?，?而是",
     r"并非[^，。；]{1,30}?，?而是",
@@ -414,6 +528,10 @@ _NEG_PARALLEL = (
     r"不只是[^，。；]{1,30}?，?更是",
     r"与其说[^，。；]{1,30}?，?不如说",
     r"不在于[^，。；]{1,30}?，?而在于",
+    r"不能[只仅][^，。；]{1,28}?[，,]?而应",
+    r"仅是[^，。；]{1,24}?[，,]?并非",
+    r"[^，。；\n]{2,16}[，,]而非[^，。；\n]{2,16}",
+    r"[^，。；\n]{2,16}[，,]而不是[^，。；\n]{2,16}",
 )
 
 _TRANSITION = (
@@ -421,50 +539,75 @@ _TRANSITION = (
     "值得一提的是", "需要强调的是", "需要注意的是", "需要指出的是",
     "值得注意的是", "由此可见一斑", "一言以蔽之", "综上所述可知",
 )
-# 这些在用户 DNA 中是允许的标准引导语，按每千字高阈值计数
 _ALLOWED_PER_1K = 0.6
 
 _SIGNPOST = (
-    r"本文将从[^。]{0,40}?(展开|分析|梳理|探讨|论述|阐述)",
-    r"本文(旨在|试图|希望)(从|通过)",
+    r"本文将从[^。]{0,40}?(?:展开|分析|梳理|探讨|论述|阐述)",
+    r"本文(?:旨在|试图|希望)(?:从|通过)",
     r"接下来[，,]\s*让我们",
-    r"下面[，,]?\s*(将|我们来)",
-    r"我们(将|会)从以下[^。]{0,20}(方面|维度|角度)",
-    r"首先[^。]{0,40}?其次[^。]{0,60}?(最后|再次)",
+    r"下面[，,]?\s*(?:将|我们来)",
+    r"我们(?:将|会)从以下[^。]{0,20}(?:方面|维度|角度)",
+    r"首先[^。]{0,40}?其次[^。]{0,60}?(?:最后|再次)",
     r"第一[^。]{0,40}?第二[^。]{0,60}?第三",
-    r"从[^。]{0,12}(维度|层面|角度)(来看|出发)",
-    r"(需要|应当|要)把握以下[^。]{0,10}(方面|维度|要点|几点)",
-    r"以下几个(方面|维度|要点|层面)",
-    r"既要[^。]{0,30}又要[^。]{0,30}(还要|也要)",
+    r"从[^。]{0,12}(?:维度|层面|角度)(?:来看|出发)",
+    r"(?:需要|应当|要)把握以下[^。]{0,10}(?:方面|维度|要点|几点)",
+    r"以下几个(?:方面|维度|要点|层面)",
+    r"既要[^。]{0,30}又要[^。]{0,30}(?:还要|也要)",
     r"从[^。]{0,10}到[^。]{0,10}[，,][^。]{0,6}从[^。]{0,10}到[^。]{0,10}",
+)
+
+# 即时沟通 / 机械序数播报腔
+_ROBOTIC_CADENCE_PAT = (
+    r"先说结论[：:]",
+    r"最直接的一处[^。]{0,120}另一处[^。]{0,120}(?:还有一处|最后一处)",
+    r"同时备一手[。，]",
+    r"有利事实有[两三四\d]点[：:]",
+    r"应对上建议[：:]",
+)
+
+# 第二代 AI 味：极简克制·播客金句腔（“反 AI 味的 AI 味”，常见于强模型 / 培训 PPT / 去公文腔过矫）
+_MINIMALIST_APHORISM_PAT = (
+    r"[^，。；\n]{2,14}的正是[：:，,]?",
+    r"(?:能|可以)?从[^，。；\n]{2,18}看清楚的[，,]?就是这些",
+    r"(?:能说的|能看到的|能确定的)[，,]?就是这些",
+    r"不只是[“\"「][^”\"」]{1,4}[”\"」][，,]?(?:还|更)要(?:会)?[“\"「]?",
+    r"要[^，。；\n]{2,12}[，,]?更要[^，。；\n]{2,12}",
+    r"事实就是这样[，,]?但",
+    r"到了法院[，,]?事实需要证据来证明",
+    r"该[^，。；\n]{2,8}没[^，。；\n]{1,6}[，,、]该[^，。；\n]{2,8}没[^，。；\n]{1,6}",
+    r"[^，。；\n]{1,8}怎么[^，。；\n]{1,6}[，,、][^，。；\n]{1,8}怎么[^，。；\n]{1,6}[，,、][^，。；\n]{1,8}怎么[^，。；\n]{1,6}",
+    r"没有[^，。；\n]{1,8}[、，,]没有[^，。；\n]{1,8}[、，,]没有[^，。；\n]{1,8}[，,]?不等于",
+    r"对应[两三四五\d]个[^，。；\n]{2,10}[：:]",
+)
+_PSEUDO_COLLOQUIAL_HEAD_PAT = (
+    r"案子是怎么回事",
+    r"对方告了什么",
+    r"一审怎么判的",
+    r"回头看[，,]",
+    r"回到[^，。；\n]{2,10}本身",
+    r"为什么只能[^，。；\n]{2,10}",
+    r"怎么开[、，,]怎么签[、，,]怎么留",
 )
 
 _FORMULAIC_TAIL = (
     "只有[^。]{1,40}才能[^。]{1,40}",
     "让我们[^。]{1,30}",
-    "共同[^。]{1,20}(书写|开创|迎接|谱写)",
-    "为[^。]{1,20}(贡献|注入)[^。]{1,20}力量",
+    "共同[^。]{1,20}(?:书写|开创|迎接|谱写)",
+    "为[^。]{1,20}(?:贡献|注入)[^。]{1,20}力量",
 )
-# 注：「方能……」不在此列。T2 基准语料的标题公式第 5 条就是「文采化双关收尾」
-# （"方能实现'借势'而不'失势'"），是受认可的风格手段。
 
 _OPENER_CLICHE = (
-    r"^随着[^，。]{2,30}(的|不断|快速)(发展|推进|深入|演变)",
-    r"^在(当今|如今|当)今?(社会|时代|背景下)",
-    r"^在[^，。]{0,20}的(大|背景|时代|今天)",
-    r"^(近年来|近些年)[，,]?随着",
+    r"^随着[^，。]{2,30}(?:的|不断|快速)(?:发展|推进|深入|演变)",
+    r"^在(?:当今|如今|当)今?(?:社会|时代|背景下)",
+    r"^在[^，。]{0,20}的(?:大|背景|时代|今天)",
+    r"^(?:近年来|近些年)[，,]?随着",
     r"^众所周知",
-    r"日益受到[^。]{0,10}(关注|重视|瞩目)",
-    r"越来越受到[^。]{0,10}(关注|重视|瞩目)",
-    r"备受[^。]{0,6}(关注|瞩目)",
+    r"日益受到[^。]{0,10}(?:关注|重视|瞩目)",
+    r"越来越受到[^。]{0,10}(?:关注|重视|瞩目)",
+    r"备受[^。]{0,6}(?:关注|瞩目)",
 )
 
-_META_DISCOURSE = (
-    "具体而言", "简而言之", "总的来说", "总的来说", "综上", "值得注意的是",
-    "在笔者看来", "我们需要认识到", "很多人会问", "那么问题来了",
-)
-
-_SELF_QA = r"[^。！？\n]{4,40}？\s*(答案|原因|理由)?(是|就在于|在于|如下)[^。]{0,60}"
+_SELF_QA = r"[^。！？\n]{4,40}？\s*(?:答案|原因|理由)?(?:是|就在于|在于|如下)[^。]{0,60}"
 
 _HEDGE = (
     "可能", "或许", "也许", "大致", "大概", "似乎", "看上去", "应该说",
@@ -481,10 +624,10 @@ _SYCOPHANTIC = (
     "您的观点很有", "说得非常",
 )
 _DISCLAIMER = (
-    r"由于我(的)?(知识|训练)截止",
-    r"作为(一个)?(AI|人工智能|语言模型)",
-    r"我(无法|不能)(提供|给出)[^。]{0,20}(法律|专业)(意见|建议)",
-    r"建议(您)?(咨询|请教)[^。]{0,10}(专业|执业)",
+    r"由于我(?:的)?(?:知识|训练)截止",
+    r"作为(?:一个)?(?:AI|人工智能|语言模型)",
+    r"我(?:无法|不能)(?:提供|给出)[^。]{0,20}(?:法律|专业)(?:意见|建议)",
+    r"建议(?:您)?(?:咨询|请教)[^。]{0,10}(?:专业|执业)",
 )
 
 _FORMULAIC_HEADING = (
@@ -493,15 +636,20 @@ _FORMULAIC_HEADING = (
     "几点思考", "一点总结", "写在开头", "序言",
 )
 
+# 合法的抬头/签署/实务领起词，不计入冒号微标签滥用
+_COLON_LABEL_ALLOW = (
+    "致", "由", "事项", "日期", "出具日期", "审查日期", "主题", "报告单位",
+    "答辩人", "被答辩人", "原告", "被告", "上诉人", "被上诉人", "申请人", "被申请人",
+    "法定代表人", "委托诉讼代理人", "住所地", "统一社会信用代码", "答辩请求", "诉讼请求",
+    "承诺人", "受托人", "委托人", "甲方", "乙方", "丙方", "承办律师", "建议", "注",
+    "附", "附件", "说明", "另需提示", "另需说明", "需要提示", "需确认",
+)
+
 
 def detect_ai_vocab(text: str) -> dict:
-    hits: dict[str, int] = {}
-    for w in _AI_VOCAB:
-        n = text.count(w)
-        if n:
-            hits[w] = n
+    hits = {w: text.count(w) for w in _AI_VOCAB if w in text}
     total = sum(hits.values())
-    if total == 0:
+    if not total:
         return {}
     return {
         "label": "AI 空心大词（赋能/助力/抓手/底色/织就…）",
@@ -510,8 +658,154 @@ def detect_ai_vocab(text: str) -> dict:
     }
 
 
+def detect_ai_process_leak(text: str, extra_lits: tuple[str, ...] = ()) -> dict:
+    lits = tuple(dict.fromkeys(_AI_PROCESS_LEAK_LIT + extra_lits))
+    hits = match_spans(text, _AI_PROCESS_LEAK_PAT, lits)
+    if not hits:
+        return {}
+    return {
+        "label": "AI 作业自证腔（本次检索未发现/未核验到/核验口径…）",
+        "count": len(hits),
+        "samples": [h[:48] for h in hits[:_MAX_SAMPLES]],
+    }
+
+
+def detect_consult_jargon(text: str, extra_lits: tuple[str, ...] = ()) -> dict:
+    lits = tuple(dict.fromkeys(_CONSULT_JARGON_LIT + extra_lits))
+    hits = match_spans(text, _CONSULT_JARGON_PAT, lits)
+    if not hits:
+        return {}
+    counts = Counter(hits)
+    return {
+        "label": "咨询/金融伪专业黑话（合规链条/传导路径/净头寸/窗口…）",
+        "count": len(hits),
+        "samples": ["、".join(f"{w}×{n}" if n > 1 else w for w, n in counts.most_common(6))],
+    }
+
+
+def detect_robotic_cadence(text: str) -> dict:
+    hits = match_spans(text, _ROBOTIC_CADENCE_PAT)
+    if not hits:
+        return {}
+    return {
+        "label": "机械电报起手／播报节拍（先说结论／最直接的一处…另一处…）",
+        "count": len(hits),
+        "samples": [h[:46] for h in hits[:_MAX_SAMPLES]],
+    }
+
+
+def detect_minimalist_aphorism(text: str) -> dict:
+    """检测第二代 AI 味：极简克制·播客金句腔（反 AI 味的 AI 味）。"""
+    hits = match_spans(text, _MINIMALIST_APHORISM_PAT)
+    colloq = match_spans(text, _PSEUDO_COLLOQUIAL_HEAD_PAT)
+    # 伪口语播报标题单次属正常，同篇出现 ≥3 次即构成模板流水线
+    if len(colloq) >= 3:
+        hits.extend(colloq[:4])
+    if not hits:
+        return {}
+    return {
+        "label": "极简金句／伪克制播客腔（…的正是／就是这些／三连对称短句／拆字金句）",
+        "count": len(hits),
+        "samples": [h[:46] for h in hits[:_MAX_SAMPLES]],
+    }
+
+
+def detect_colon_label_abuse(prose: str, paras: list[str]) -> dict:
+    """检测「短语 + 冒号」卡片式领起句滥用。
+
+    排除合法文书抬头（致/由/事项）、诉讼主体栏、签署栏与常规单句「建议：」。
+    """
+    if len(paras) < 6:
+        return {}
+    pat = re.compile(r"^(?:（[一二三四五六七八九十\d]+）|\(\d+\)|\d+[.、])?\s*([\u4e00-\u9fff（）()A-Za-z0-9]{2,14})[：:]")
+    flagged: list[str] = []
+    for p in paras:
+        m = pat.match(p.strip())
+        if not m:
+            continue
+        lead = m.group(1).strip()
+        if any(lead == a or lead.startswith(a) for a in _COLON_LABEL_ALLOW):
+            continue
+        # 冒号后还有实质正文才算“卡片领起”，单独一行小标题不计
+        rest = p.strip()[m.end():].strip()
+        if char_count(rest) < 12:
+            continue
+        flagged.append(p.strip()[:26])
+    ratio = len(flagged) / max(len(paras), 1)
+    if len(flagged) < 4 or ratio < 0.18:
+        return {}
+    return {
+        "label": "冒号领起微标签体（以「XX路径：/XX层面：」代替自然成段）",
+        "count": len(flagged),
+        "ratio": round(ratio, 3),
+        "samples": [f"共 {len(flagged)}/{len(paras)} 段（{ratio:.0%}）"] + flagged[:3],
+    }
+
+
+def detect_template_echo(text: str) -> dict:
+    """检测同一官话/模板评语在单篇文书中反复套用（如「相衔接」出现 8 次）。"""
+    watch = ("相衔接", "相匹配", "边界清晰", "权责明确", "框架完整", "不当然")
+    over = {w: text.count(w) for w in watch if text.count(w) >= 4}
+    if not over:
+        return {}
+    return {
+        "label": "模板评语高频复读（单篇同构套话 ≥4 次）",
+        "count": sum(over.values()),
+        "samples": ["、".join(f"{w}×{n}" for w, n in sorted(over.items(), key=lambda x: -x[1]))],
+    }
+
+
+def detect_cross_section_repetition(raw: str) -> dict:
+    """检测跨一级章节的事实/法条机械复述（总—分—总车轱辘话）。"""
+    # 按 ## 一级章节切分；无 Markdown 标题时按「一、二、三、」切分
+    sections = re.split(r"(?m)^##\s+.+$", raw)
+    if len(sections) < 3:
+        sections = re.split(r"(?m)^[一二三四五六七八九十]+、.+$", raw)
+    if len(sections) < 3:
+        return {}
+
+    # 排除文书首部/书名号内长专名
+    quoted_titles = set(re.findall(r"《([^》]{8,60})》", raw))
+
+    n = 16
+    sec_grams: list[set[str]] = []
+    for sec in sections:
+        clean = strip_markup(protect_spans(sec))
+        for qt in quoted_titles:
+            clean = clean.replace(qt, "")
+        han = "".join(_HAN.findall(clean))
+        if len(han) < 45:
+            continue
+        grams = {han[i:i + n] for i in range(0, len(han) - n + 1, 2)}
+        sec_grams.append(grams)
+
+    if len(sec_grams) < 3:
+        return {}
+
+    # 统计在 ≥3 个不同一级章节中同时出现的 16 字片段
+    gram_sec_count: Counter[str] = Counter()
+    for gs in sec_grams:
+        for g in gs:
+            gram_sec_count[g] += 1
+
+    repeated = [g for g, c in gram_sec_count.items() if c >= 3]
+    if len(repeated) < 4:
+        return {}
+    # 合并相邻重叠片段以给出可读样本
+    samples: list[str] = []
+    for g in repeated:
+        if not any(g[:8] in s or g[-8:] in s for s in samples):
+            samples.append(g)
+        if len(samples) >= 3:
+            break
+    return {
+        "label": "跨章节机械复述（同一事实/法条在 3 个以上章节反复抄写）",
+        "count": len(samples),
+        "samples": [f"「{s}…」跨≥3章复现" for s in samples],
+    }
+
+
 def detect_formal_register(text: str) -> dict:
-    """正式语域词：只报告，不计分。见 _AI_FORMAL 的说明。"""
     hits = {w: text.count(w) for w in _AI_FORMAL if w in text}
     if not hits:
         return {}
@@ -559,17 +853,11 @@ def detect_neg_parallel(text: str) -> dict:
     found = match_spans(text, _NEG_PARALLEL)
     if not found:
         return {}
-    return {"label": "否定平行结构（不是…而是…／不仅…更是…）", "count": len(found),
+    return {"label": "否定平行结构（不是…而是…／…而非…／不能只…而应…）", "count": len(found),
             "samples": [s[:46] for s in found[:_MAX_SAMPLES]]}
 
 
 def detect_rule_of_three(text: str) -> dict:
-    """三个并列短语连用，如「分清义务档位、盯住关联边界、预留沟通空间」。
-
-    法条原文列举（"拒绝、拖延、谎报""责令改正、通报批评、警告"）与含连词的
-    名词并列（"财务、会计及业务、管理资料"）是合法公文用语，全部排除；
-    只保留抽象动宾短语的三连排比——那才是 AI 味的排比腔。
-    """
     pat = re.compile(r"(?:[\u4e00-\u9fff]{4,8}[、，,]){2}[\u4e00-\u9fff]{4,8}(?=[，。；、])")
     official = re.compile(r"责令|不得|应当|可以|给予|予以|处[以罚]|依照|本条|前款")
     out = []
@@ -588,15 +876,12 @@ def detect_rule_of_three(text: str) -> dict:
 
 
 def detect_transition(text: str, chars: int) -> dict:
-    hits: dict[str, int] = {}
-    for w in _TRANSITION:
-        n = text.count(w)
-        if n:
-            hits[w] = n
+    hits = {w: text.count(w) for w in _TRANSITION if w in text}
     if not hits:
         return {}
     per_1k = sum(hits.values()) / max(chars, 1) * 1000
     return {"label": "空洞过渡语密度", "count": sum(hits.values()),
+            "hits": hits,
             "per_1k": round(per_1k, 2),
             "samples": ["、".join(f"{w}×{n}" for w, n in sorted(hits.items(), key=lambda x: -x[1])[:6])]}
 
@@ -691,14 +976,22 @@ def detect_bullet_abuse(text: str, prose_paras: int) -> dict:
             "samples": [f"{bullet_paras} 个清单项 / {prose_paras} 个散文段（占比 {ratio:.0%}）"]}
 
 
-def detect_degenerate_repetition(text: str) -> dict:
-    """模型循环的标志是长片段整体复读。
+def detect_degenerate_repetition(text: str, raw: str = "") -> dict:
+    """检测模型退化循环。先剥除标题、项目全称、书名号长名，防止真人定稿专名误报。"""
+    cleaned = text
+    # 剥除书名号内的长合同/法规/项目名
+    cleaned = re.sub(r"《[^》]{6,80}》", "", cleaned)
+    # 剥除文书首行标题里的主体/项目名片段
+    first_lines = [ln.strip() for ln in (raw or text).splitlines()[:8] if ln.strip()]
+    for fl in first_lines:
+        fl_han = "".join(_HAN.findall(fl))
+        if len(fl_han) >= 12:
+            # 去掉“关于…的法律意见书”壳，留核心项目名
+            core = re.sub(r"^关于|的?(?:法律意见书|法律咨询备忘录|备忘录|工作报告|服务方案|审查意见书|律师函|民事起诉状|民事答辩状)$", "", fl_han)
+            if len(core) >= 8:
+                cleaned = cleaned.replace(core, "")
 
-    裁判文书天然重复当事人姓名与"不法侵害行为""超过必要限度"这类固定表述，
-    6-8 字片段阈值会把合法重复全部误判（实测 42 案语料 910 处假阳性），
-    故取 12 字片段且只认 ≥3 次复现。
-    """
-    han = _HAN.findall(text)
+    han = _HAN.findall(cleaned)
     if len(han) < 600:
         return {}
     n = 12
@@ -744,16 +1037,16 @@ def detect_opener_repetition(paras: list[str]) -> dict:
     dup = {k: v for k, v in counts.items() if v >= 3}
     if not dup:
         return {}
-    return {"label": "段首重复", "count": len(dup),
+    return {"label": "段首重复（仅报告，不计分）", "count": len(dup),
             "samples": ["、".join(f"「{k}…」×{v}" for k, v in dup.items())]}
 
 
 # --- 格式与标点层 ---------------------------------------------------------
 
 def detect_em_dash(text: str, chars: int) -> dict:
-    """破折号。引用式「——《审计法》第三十四条」是引注体例，不计入。"""
-    total = text.count("——") + text.count("—") // 2
-    citation = len(re.findall(r"—{1,2}\s*《", text))
+    """破折号准确计数（修复双倍计数）。引注式「——《法规名》」与署名副题「——XX律师事务所」不计。"""
+    total = len(re.findall(r"——|—", text))
+    citation = len(re.findall(r"(?:——|—)\s*(?:《|[^，。\n]{0,18}律师事务所)", text))
     n = max(total - citation, 0)
     per_1k = n / max(chars, 1) * 1000
     return {"count": n, "per_1k": round(per_1k, 3), "citation_dashes": citation}
@@ -765,21 +1058,27 @@ def detect_semicolon(text: str, chars: int) -> dict:
     return {"count": n, "per_1k": round(per_1k, 3)}
 
 
-def detect_bold(text: str, chars: int, headings: int) -> dict:
-    """加粗密度。**…** 计一次；标题里的星号不计。"""
-    body = re.sub(r"(?m)^\s{0,3}#{1,6}\s*.*$", "", text)
-    n = len(re.findall(r"\*\*[^*\n]+\*\*", body))
+def detect_bold(text: str, chars: int, headings: int, meta: dict | None = None) -> dict:
+    """加粗密度：Markdown 统计 **…**（跳过标题），docx/html 统计真实富文本加粗。"""
+    meta = meta or {}
+    if "docx_bold_runs" in meta:
+        n = meta["docx_bold_runs"]
+        headings = max(headings, meta.get("docx_headings", 0))
+    elif "html_bold_tags" in meta:
+        n = meta["html_bold_tags"]
+    else:
+        body = re.sub(r"(?m)^\s{0,3}#{1,6}\s*.*$", "", text)
+        n = len(re.findall(r"\*\*[^*\n]+\*\*", body))
     per_1k = n / max(chars, 1) * 1000
     return {"count": n, "per_1k": round(per_1k, 2), "headings": headings}
 
 
 def detect_halfwidth_punct(text: str) -> dict:
-    """中文语境中的半角标点混排（排除数字、英文、URL 上下文）。"""
     pat = re.compile(r"[\u4e00-\u9fff]\s*([,;:!?])\s*[\u4e00-\u9fff]")
     found = [m.group(0) for m in pat.finditer(text)]
     if not found:
         return {}
-    return {"label": "中文语境半角标点混排", "count": len(found),
+    return {"label": "中文语境半角标点混排（仅报告，不计分）", "count": len(found),
             "samples": [s[:30] for s in found[:_MAX_SAMPLES]]}
 
 
@@ -792,8 +1091,6 @@ def detect_straight_quotes(text: str) -> dict:
 
 
 def detect_md_leak(text: str, fmt: str) -> dict:
-    """Markdown 构件残留。`.md` 源文件本身就以 Markdown 为载体，不计泄漏；
-    只有渲染成品（docx/html）里出现星号、井号才算渲染失败。"""
     if fmt == "markdown":
         return {}
     leaks = re.findall(r"(?m)^\s{0,3}#{1,6}\s+\S", text) if text.count("#") else []
@@ -811,27 +1108,16 @@ _INVISIBLE = {
 _NONSTD_SPACES = {0x00A0, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
                   0x2006, 0x2007, 0x2008, 0x2009, 0x200A, 0x202F, 0x205F,
                   0x1680}
-# 注：U+3000（全角空格）不在列。中文排版用全角空格做标题字距（"引　言"）与缩进，
-# 是正当排版手段，不是机器痕迹。
-
 _FULLWIDTH_LATIN = {cp: chr(cp - 0xFEE0) for cp in range(0xFF01, 0xFF5F)}
 
 
 def strip_page_furniture(text: str) -> str:
-    """剥离扫描件/网页转来的页面装饰：HTML 注释、重复出现的页眉页脚。
-
-    裁判文书 raw 语料带有重复书名页眉（"双百优秀裁判文书的形与神——裁判思路与
-    说理技巧"），若不剥离，会把 1.26/千字的破折号误记成文风问题。
-    """
     text = re.sub(r"(?s)<!--.*?-->", "\n", text)
     lines = text.split("\n")
     counts: dict[str, int] = {}
     for ln in lines:
         s = ln.strip()
-        if len(s) >= 20:
-            # 长行重复两次即可判为页眉页脚：正文里不会有整行重复 20 字以上
-            counts[s] = counts.get(s, 0) + 1
-        elif len(s) >= 8:
+        if len(s) >= 8:
             counts[s] = counts.get(s, 0) + 1
     furniture = {s for s, n in counts.items()
                  if (n >= 2 and len(s) >= 20) or n >= 3}
@@ -871,7 +1157,7 @@ def detect_trailing_ws(text: str) -> dict:
 # --- 用户禁用清单 ---------------------------------------------------------
 
 def load_forbidden(path: Path) -> list[tuple[str, str, str]]:
-    """解析 forbidden-expressions.md → [(词, 模式, 章节)]。模式：literal / prefix。"""
+    """解析 forbidden-expressions.md → [(词, 模式, 章节)]。支持自动剥离「（改写：…）」。"""
     if not path.exists():
         return []
     terms: list[tuple[str, str, str]] = []
@@ -892,9 +1178,12 @@ def load_forbidden(path: Path) -> list[tuple[str, str, str]]:
             continue
         if t.endswith("...") or t.endswith("……"):
             terms.append((t.rstrip(".…"), "prefix", section))
+        elif "……" in t or "..." in t:
+            # 含省略号中间占位，转为正则片段
+            pat = re.escape(t).replace(re.escape("……"), r"[^，。；\n]{0,12}").replace(re.escape("..."), r"[^，。；\n]{0,12}")
+            terms.append((pat, "regex", section))
         else:
             terms.append((t, "literal", section))
-    # 去重，长词优先（避免短词先命中遮蔽长词）
     seen: dict[str, tuple[str, str, str]] = {}
     for t, mode, sec in terms:
         if t not in seen:
@@ -907,10 +1196,16 @@ def detect_forbidden(text: str, terms: list[tuple[str, str, str]]) -> dict:
         return {}
     by_section: dict[str, list[str]] = {}
     total = 0
-    for term, _mode, section in terms:
-        if term in text:
-            total += 1
-            by_section.setdefault(section, []).append(term)
+    for term, mode, section in terms:
+        if mode == "regex":
+            n = len(re.findall(term, text))
+            disp = re.sub(r"\\\[\^.*?\\\]\{0,12\}", "…", term)
+        else:
+            n = text.count(term)
+            disp = term
+        if n:
+            total += n
+            by_section.setdefault(section, []).append(f"{disp}×{n}" if n > 1 else disp)
     if not total:
         return {}
     return {
@@ -922,74 +1217,43 @@ def detect_forbidden(text: str, terms: list[tuple[str, str, str]]) -> dict:
 
 
 # ============================================================================
-# 四、打分（移植 sloptrim 的多样性加权模型）
+# 四、打分（多样性加权模型 + 新一代法律 AI 味信号）
 # ============================================================================
 
 _DECISIVE = {
-    "invisible_chars", "neg_parallelism", "self_qa", "assistant_register",
-    "disclaimer",
+    "invisible_chars", "ai_process_leak", "neg_parallelism", "self_qa",
+    "assistant_register", "disclaimer",
 }
 _STRONG = {
     "significance", "hollow_nouns", "formulaic_tail", "signpost",
     "opener_cliche", "forbidden", "sycophantic", "degenerate_repetition",
     "vague_attribution", "model_dialect", "ai_vocab",
+    "consult_jargon", "colon_label_abuse", "robotic_cadence",
+    "cross_section_repetition", "template_echo", "minimalist_aphorism",
 }
-_SOFT = {"halfwidth_punct", "formulaic_headings"}
-# 只报告、不计分：
-#   md_leak / bullet_abuse / bold_overuse —— 版式问题，由 verify.py 与 DNA 检核管
-#   straight_quotes —— 标点纪律，已在 dna_check 硬指标专检
-#   halfwidth_punct —— 42 案真实裁判文书语料覆盖率 100%，是源件转换瑕疵而非机器痕迹
-#   opener_repetition —— 判决书以"关于……""本案……""经查……"起段是体裁特征，
-#                        42 案覆盖率 93%
-#   formal_register —— 正式语域词，见 _AI_FORMAL
-_STYLE_ONLY = {"md_leak", "bullet_abuse", "bold_overuse", "straight_quotes",
-               "halfwidth_punct", "opener_repetition", "formal_register"}
+_SOFT = {"formulaic_headings"}
 
-# ---------------------------------------------------------------------------
-# 豁免额：使用者自己的文风指南明确认可的写法，超过豁免额才算 AI 味。
-#
-# 「否定平行结构」（不是…而是…／不仅…更是…）**不在此列**。
-# 2026-10-15 用户指出：该句式是高权重 AI 特征，`humanize.md` 原先把它列为
-# 推荐表达是文档自身的缺陷（一份去 AI 味指南不该推荐模型高频句式），已改。
-# 本检测器原先据该表述设了 2 次豁免额，依据既已撤销，豁免一并删除。
-#
-# 其余豁免额仍以下列依据为准（均出自使用者自己的语料实测或 DNA 明文）：
-#   · 三连排比 —— 法条列举、要件并陈，及裁判文书 DNA「五理并举」的并列修辞；
-#                 42 案语料覆盖率 69%。
-#   · 过度对冲 —— 概率化措辞是 DNA 的风险表达纪律（"存在被认定……的可能"）。
-#   · 格言式收尾 —— DNA 标题公式认可文采化收尾。
-#   · 段首重复 —— 围绕同一主体的文章（"审计……""我们……"）本就同头。
-# ---------------------------------------------------------------------------
+# 只报告、不计分（唯一定义，修复旧版第 979 行重复覆盖 Bug）
+_STYLE_ONLY = {
+    "md_leak", "bullet_abuse", "bold_overuse", "straight_quotes",
+    "halfwidth_punct", "opener_repetition", "formal_register",
+    "trailing_whitespace",
+}
+
 _EXEMPT = {
     "rule_of_three": 4,
     "hedge_stack": 2,
     "formulaic_tail": 1,
-    "opener_repetition": 1,
     "model_dialect": 1,
     "transition_cluster": 1,
 }
-# rule_of_three 豁免 4 次的依据：裁判文书 DNA「五理并举」与「以裁判树规则」本身就是
-# 并列修辞（"把情理说通、把事理说清、把法理说透"），42 案语料覆盖率 69%。
-# 豁免额给足，只把成串排比（第 5 次起）留给 AI 味判据。
 
-# 软模式的密度权重：它们指出的多是偏好而非机器痕迹，不该凭次数堆积推高分数。
 _SOFT_LOAD = 0.4
-_RHYTHM = {"sentence_monotony", "para_monotony", "opener_repetition",
-           "readability_uniform"}
-_STYLE_ONLY = {"md_leak", "bullet_abuse", "bold_overuse", "straight_quotes"}
+_RHYTHM = {"sentence_monotony", "para_monotony", "readability_uniform"}
 _ESCALATORS = _DECISIVE | _STRONG
 
 
 def _band(score: int) -> str:
-    """分档。阈值按中文语料实测重标定，不沿用英文基准（clean ≤20）。
-
-    参照系（本机实测，2026-10）：
-      42 篇真实裁判文书（《双百优秀裁判文书》，确定为人写）
-          分位：p50=31  p75=44  p90=51  p95=55  最高 63
-      本地编写的 AI 味对照稿：中等 56 ／ 强化 90
-    取 clean ≤32、light ≤55，使 97% 的真人优秀法律文本落在 clean/light，
-    中等 AI 味文本进入 mixed。
-    """
     if score <= 32:
         return "clean"
     if score <= 55:
@@ -1022,7 +1286,6 @@ def score(result: dict, chars: int, burst: dict, promono: dict) -> dict:
     load = 0.0
     rhythm_flags = 0
     singletons = 0
-    # Density counts every hit; diversity counts each catalogue family once.
     families: set[str] = set()
 
     for key, val in result.items():
@@ -1033,9 +1296,9 @@ def score(result: dict, chars: int, burst: dict, promono: dict) -> dict:
         if key in _RHYTHM:
             rhythm_flags += 1
             continue
-        count = min(val.get("count", 1), 5)
+        count = min(val.get("count", 1), 6)
         if key in _DECISIVE:
-            weight = 3.0
+            weight = 3.2
         elif key in _STRONG:
             weight = 2.0
         elif key in _SOFT:
@@ -1043,14 +1306,13 @@ def score(result: dict, chars: int, burst: dict, promono: dict) -> dict:
         else:
             weight = 1.0
         load += weight * count
-        fam = key
-        if fam in families:
+        if key in families:
             continue
-        families.add(fam)
-        # 模式要有复现才算模式。孤立出现一次是措辞，不是习惯：首次只记 5 分，
-        # 但孤立命中本身会累积——不同套路的堆叠正是 AI 文本的特征（多样性高于密度），
-        # 所以第 2、3 个孤立命中分别记 8、11 分，第 3 个起与整族权重持平。
-        if count < 2:
+        families.add(key)
+        # ai_process_leak 与 invisible_chars 单次即决定性证据
+        if key in ("invisible_chars", "ai_process_leak"):
+            diversity += 18.0
+        elif count < 2:
             singletons += 1
             diversity += min(5.0 + 3.0 * (singletons - 1), 11.0)
         elif key in _DECISIVE:
@@ -1062,7 +1324,7 @@ def score(result: dict, chars: int, burst: dict, promono: dict) -> dict:
         else:
             diversity += 5.0
 
-    density_bonus = min(10.0, load / eff * 1000 * 0.9)
+    density_bonus = min(12.0, load / eff * 1000 * 0.95)
     content_term = min(_CONTENT_CAP, diversity + density_bonus)
 
     cv = burst.get("length_cv")
@@ -1075,16 +1337,14 @@ def score(result: dict, chars: int, burst: dict, promono: dict) -> dict:
     vocab_term = min(_VOCAB_CAP, max(0.0, vocab_rate - _VOCAB_FLOOR) * _VOCAB_SLOPE)
 
     total = round(min(100.0, content_term + rhythm_term + vocab_term))
-    # 决定性证据要有分量才算数：一次孤立的「闭环」不构成机器痕迹，
-    # 不可见字符例外——一个零宽字符就足以说明文本被机器处理过。
+
     strong_decisive = {
         k for k in result
         if k in _DECISIVE
-        and (k == "invisible_chars" or (result[k].get("count") or 0) >= 2)
+        and (k in ("invisible_chars", "ai_process_leak") or (result[k].get("count") or 0) >= 2)
     }
     thin = confidence(chars, len(families))["confidence"] in ("none", "low")
     if len(strong_decisive) >= 2:
-        # 两个以上决定性证据互相印证
         total = max(total, 62)
     elif len(strong_decisive) == 1 and not thin:
         total = max(total, 38)
@@ -1097,9 +1357,9 @@ def score(result: dict, chars: int, burst: dict, promono: dict) -> dict:
             total = max(total, 25)
     elif chars >= 1500:
         if len(families) >= 7:
-            total = max(total, 45)
+            total = max(total, 48)
         elif len(families) >= 6:
-            total = max(total, 25)
+            total = max(total, 30)
 
     return {"score": total, "band": _band(total),
             "families": len(families), "decisive": len(strong_decisive)}
@@ -1110,7 +1370,6 @@ def score(result: dict, chars: int, burst: dict, promono: dict) -> dict:
 # ============================================================================
 
 def clean_text(text: str) -> str:
-    """清洗不可见字符、同形码、非标准空格与行尾空格。代码块与法条引用保护。"""
     spans: list[tuple[int, int]] = []
     for m in _CODE_FENCE.finditer(text):
         spans.append((m.start(), m.end()))
@@ -1147,8 +1406,25 @@ def clean_text(text: str) -> str:
 # 六、主流程
 # ============================================================================
 
+def _split_forbidden_buckets(
+    terms: list[tuple[str, str, str]]
+) -> tuple[tuple[str, ...], tuple[str, ...], list[tuple[str, str, str]]]:
+    """按章节把 forbidden-expressions.md 分流到专属检测器，消除同一词双计。"""
+    leak_lits: list[str] = []
+    jargon_lits: list[str] = []
+    general: list[tuple[str, str, str]] = []
+    for term, mode, section in terms:
+        if "作业自证" in section and mode != "regex":
+            leak_lits.append(term)
+        elif "伪专业黑话" in section and mode != "regex":
+            jargon_lits.append(term)
+        else:
+            general.append((term, mode, section))
+    return tuple(leak_lits), tuple(jargon_lits), general
+
+
 def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
-            fmt: str = "text") -> dict:
+            fmt: str = "text", meta: dict | None = None) -> dict:
     raw = strip_page_furniture(text[:_SCAN_CAP])
     prose = strip_markup(protect_spans(raw))
     sents = split_sentences(prose)
@@ -1156,12 +1432,15 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
     chars = char_count(prose)
     headings = len(re.findall(r"(?m)^\s{0,3}#{1,6}\s+\S", raw))
 
+    leak_extra, jargon_extra, general_forbidden = _split_forbidden_buckets(forbidden)
+
     sents_len = [char_count(s) for s in sents]
     burst = detect_burstiness(sents)
     promono = detect_para_monotony(paras)
     emd = detect_em_dash(prose, chars)
     semi = detect_semicolon(prose, chars)
-    bold = detect_bold(raw, chars, headings)
+    bold = detect_bold(raw, chars, headings, meta)
+    leak = detect_ai_process_leak(prose, leak_extra)
 
     metrics = {
         "chars": chars,
@@ -1177,9 +1456,10 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
         "em_dash_count": emd["count"],
         "bold_per_1k": bold["per_1k"],
         "bold_count": bold["count"],
-        "headings": headings,
+        "headings": bold["headings"],
         "straight_quotes": len(re.findall(r'[\u4e00-\u9fff]["\']|["\'][\u4e00-\u9fff]', prose)),
         "citation_dashes": emd["citation_dashes"],
+        "ai_process_leak_count": leak.get("count", 0),
     }
 
     result: dict = {}
@@ -1189,6 +1469,14 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
             val = dict(val)
             val.setdefault("label", label)
             result[key] = val
+
+    put("ai_process_leak", leak, "AI 作业自证腔")
+    put("consult_jargon", detect_consult_jargon(prose, jargon_extra), "咨询/金融伪专业黑话")
+    put("colon_label_abuse", detect_colon_label_abuse(prose, paras), "冒号领起微标签体")
+    put("robotic_cadence", detect_robotic_cadence(prose), "机械电报起手／播报节拍")
+    put("minimalist_aphorism", detect_minimalist_aphorism(prose), "极简金句／伪克制播客腔")
+    put("template_echo", detect_template_echo(prose), "模板评语高频复读")
+    put("cross_section_repetition", detect_cross_section_repetition(raw), "跨章节机械复述")
 
     put("ai_vocab", detect_ai_vocab(prose), "AI 空心大词")
     put("formal_register", detect_formal_register(prose), "正式语域词（仅报告）")
@@ -1209,11 +1497,11 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
     put("formulaic_headings", detect_formulaic_headings(raw), "空洞小标题")
     put("halfwidth_punct", detect_halfwidth_punct(prose), "半角标点混排")
     put("straight_quotes", detect_straight_quotes(prose), "直引号")
-    put("degenerate_repetition", detect_degenerate_repetition(prose), "退化重复")
+    put("degenerate_repetition", detect_degenerate_repetition(prose, raw), "退化重复")
     put("bullet_abuse", detect_bullet_abuse(raw, len(paras)), "清单滥用")
-    put("forbidden", detect_forbidden(prose, forbidden), "禁用/高风险表达")
+    put("forbidden", detect_forbidden(prose, general_forbidden), "禁用/高风险表达")
 
-    # 应用豁免额：使用者文风指南认可的写法，扣除豁免额后仍有剩余才算 AI 味。
+    # 应用豁免额
     for key, allowance in _EXEMPT.items():
         v = result.get(key)
         if not v:
@@ -1225,50 +1513,63 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
             v["count"] = net
             v["exempted"] = allowance
 
-    # 过渡语：DNA 允许的标准引导语按高阈值计
+    # 过渡语：从原文精确扣除 DNA 允许词的实际次数（修复旧版从 samples 计数的 Bug）
     trans = detect_transition(prose, chars)
     if trans:
-        allowed_hits = sum(trans.get("samples", [""])[0].count(w) for w in PROFILES[profile_key]["allow_phrases"])
-        net = trans["per_1k"] - allowed_hits / max(chars, 1) * 1000
-        if net > _ALLOWED_PER_1K:
-            result["transition_cluster"] = trans
+        hits_map = trans.get("hits", {})
+        allowed_hits = sum(hits_map.get(w, 0) for w in PROFILES[profile_key]["allow_phrases"])
+        net_count = max(trans["count"] - allowed_hits, 0)
+        net_per_1k = net_count / max(chars, 1) * 1000
+        if net_count > 0 and net_per_1k > _ALLOWED_PER_1K:
+            t_out = {k: v for k, v in trans.items() if k != "hits"}
+            t_out["count"] = net_count
+            t_out["per_1k"] = round(net_per_1k, 2)
+            result["transition_cluster"] = t_out
         metrics["transition_per_1k"] = trans["per_1k"]
 
-    if detect_invisible(prose):
-        inv = detect_invisible(prose)
+    inv = detect_invisible(prose)
+    if inv:
         result["invisible_chars"] = {
+            "label": "不可见字符（零宽/BOM/控制符）",
             "count": sum(inv.values()),
             "samples": ["、".join(f"{k}×{v}" for k, v in list(inv.items())[:5])],
         }
     nsp = detect_nonstd_spaces(prose)
     if nsp:
         result["nonstandard_spaces"] = {
+            "label": "非标准空白字符",
             "count": sum(nsp.values()),
             "samples": ["、".join(f"{k}×{v}" for k, v in list(nsp.items())[:5])],
         }
     if burst["monotonous"]:
         result["sentence_monotony"] = {
+            "label": "句长单调",
             "count": 1, "samples": ["句长变异系数 cv=%s（低于 0.35）" % burst["length_cv"]]}
     if promono["monotonous"]:
         result["para_monotony"] = {
+            "label": "段长均一",
             "count": 1, "samples": ["段长变异系数 cv=%s（低于 0.30）" % promono["cv"]]}
     put("opener_repetition", detect_opener_repetition(paras), "段首重复")
 
     tws = detect_trailing_ws(raw)
     if tws["eol"] or tws["blanks"]:
         result["trailing_whitespace"] = {
+            "label": "行尾多余空白（仅报告，不计分）",
             "count": tws["eol"] + tws["blanks"],
             "samples": ["%d 行行尾空格 / %d 处行尾空白" % (tws["eol"], tws["blanks"])],
         }
-    if bold["per_1k"] > PROFILES[profile_key]["bold_per_1k"]:
+    bold_cap = PROFILES[profile_key].get("bold_per_1k")
+    if bold_cap is not None and bold["per_1k"] > bold_cap:
         result["bold_overuse"] = {
+            "label": "加粗过密（由体例纪律专检）",
             "count": bold["count"],
-            "samples": ["加粗 %d 次，密度 %.2f/千字（DNA 上限 %.1f）"
-                        % (bold["count"], bold["per_1k"], PROFILES[profile_key]["bold_per_1k"])],
+            "samples": ["加粗 %d 次，密度 %.2f/千字（上限 %.1f）"
+                        % (bold["count"], bold["per_1k"], bold_cap)],
         }
     md = detect_md_leak(raw, fmt)
     if md.get("count"):
-        result["md_leak"] = {"count": md["count"], "samples": [f"Markdown 构件残留 {md['count']} 处"]}
+        result["md_leak"] = {"label": "Markdown 构件残留", "count": md["count"],
+                             "samples": [f"Markdown 构件残留 {md['count']} 处"]}
 
     sc = score(result, chars, burst, promono)
     metrics["ai_tell_score"] = sc["score"]
@@ -1300,7 +1601,8 @@ def render(result: dict, quiet: bool = False) -> str:
         lines.append("命中模式（%d）：" % len(pats))
         for k, v in sorted(pats.items(),
                            key=lambda x: -(x[1].get("count") or 0)):
-            lines.append("  · %s｜%s 处" % (v.get("label", k), v.get("count")))
+            tag = " [仅报告]" if k in _STYLE_ONLY else ""
+            lines.append("  · %s%s｜%s 处" % (v.get("label", k), tag, v.get("count")))
             if not quiet:
                 for s in (v.get("samples") or [])[:3]:
                     lines.append("      %s" % s)
@@ -1313,7 +1615,7 @@ def render(result: dict, quiet: bool = False) -> str:
     state = "纪律项全部通过" if not hard else "纪律项 %d 项超限" % len(hard)
     if ref:
         state += "；统计参照 %d 项偏离" % len(ref)
-    lines.append("文风 DNA 检核（%s，基准见 %s）：%s"
+    lines.append("体例与文风检核（%s，基准见 %s）：%s"
                  % (dna["profile_label"], dna["source"], state))
     if not quiet:
         for c in dna["checks"]:
@@ -1332,29 +1634,31 @@ def render(result: dict, quiet: bool = False) -> str:
 
 def main() -> int:
     try:
-        sys.stdout.reconfigure(encoding="utf-8")     # Windows 控制台
-    except Exception:                                # noqa: BLE001
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:  # noqa: BLE001
         pass
 
-    ap = argparse.ArgumentParser(description="中文 AI 味检测器（文风 DNA 守门）")
+    ap = argparse.ArgumentParser(description="中文法律写作去 AI 味与体例统一检测引擎 v2.0")
     ap.add_argument("path", help="待检文件（.md/.txt/.docx/.html）")
     ap.add_argument("--profile", default="client",
                     choices=sorted(PROFILES),
-                    help="文风目标：client=T1 对外沟通 / public=T2 公众号文章")
+                    help="文风档：client=商业常法文书 / litigation=诉讼文书 / chat=微信邮件 / public=公众号")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
     ap.add_argument("--quiet", action="store_true", help="精简输出")
     ap.add_argument("--clean", action="store_true", help="输出清洗后文本")
     ap.add_argument("--forbidden", default=str(DEFAULT_FORBIDDEN), help="禁用清单路径")
     ap.add_argument("--no-forbidden", action="store_true", help="不加载禁用清单")
-    ap.add_argument("--gate", type=int, default=None,
-                    help="闸门：分数超过此值时退出码为 1")
+    ap.add_argument("--gate", type=int, default=40,
+                    help="分数闸门：超过此值返回 1（默认 40）")
+    ap.add_argument("--score-only", action="store_true",
+                    help="退出码仅判分数，不因体例纪律项超限返回 1")
     args = ap.parse_args()
 
     path = Path(args.path)
     if not path.exists():
         print("文件不存在：%s" % path, file=sys.stderr)
         return 2
-    text, note = extract_text(path)
+    text, note, meta = extract_text_with_meta(path)
     if not text:
         print("读取失败：%s" % note, file=sys.stderr)
         return 2
@@ -1367,14 +1671,15 @@ def main() -> int:
            "txt": "text", "docx": "docx", "docm": "docx",
            "html": "html", "htm": "html"}.get(path.suffix.lower().lstrip("."), "text")
     forbidden = [] if args.no_forbidden else load_forbidden(Path(args.forbidden))
-    result = analyse(text, args.profile, forbidden, fmt)
+    result = analyse(text, args.profile, forbidden, fmt, meta=meta)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(render(result, quiet=args.quiet))
 
-    limit = args.gate if args.gate is not None else 40
-    return 1 if result["_score"]["score"] > limit else 0
+    score_fail = result["_score"]["score"] > args.gate
+    hard_fail = bool(result["_dna"]["hard_failures"]) and not args.score_only
+    return 1 if (score_fail or hard_fail) else 0
 
 
 if __name__ == "__main__":

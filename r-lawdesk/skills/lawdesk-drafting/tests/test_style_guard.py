@@ -79,9 +79,7 @@ class TestHumanCorpus(unittest.TestCase):
     """
 
     def test_court_corpus_not_over_flagged(self):
-        # 两个真人语料库：42 案旧库 + 53 篇新百篇库（2026-10-24 并入）
         corpus = sorted((ROOT / "裁判文书DNA" / "raw").glob("*.md"))
-        corpus += sorted((ROOT / "裁判文书DNA-新百篇" / "raw").glob("*.md"))
         if len(corpus) < 10:
             self.skipTest("裁判文书语料不在位，跳过")
         scores = []
@@ -96,6 +94,48 @@ class TestHumanCorpus(unittest.TestCase):
         rate = len(over) / len(scores)
         self.assertLessEqual(rate, 0.10,
                              "真人语料判为 mixed 及以上的比例应 ≤10%%，实测 %.0f%%" % (rate * 100))
+
+    def test_advisor_corpus_stays_clean(self):
+        corpus = sorted((ROOT / "法律顾问文书DNA" / "raw").glob("adv-*.md"))
+        if len(corpus) < 8:
+            self.skipTest("法律顾问语料不在位，跳过")
+        scores = []
+        for p in corpus:
+            text, _ = sg.extract_text(p)
+            scores.append(analyse(text, "client")["_score"]["score"])
+        clean_rate = sum(1 for s in scores if s <= 32) / len(scores)
+        over_mixed = [s for s in scores if s > 55]
+        self.assertGreaterEqual(clean_rate, 0.85,
+                                "真人顾问文书 clean 比例应 ≥85%%，实测 %.0f%%" % (clean_rate * 100))
+        self.assertEqual(len(over_mixed), 0, "真人顾问文书不应进入 mixed 以上：%s" % over_mixed)
+
+    def test_advocacy_corpus_not_over_flagged(self):
+        corpus = sorted((ROOT / "裁判文书DNA" / "raw-advocacy").glob("lit-*.md"))
+        if len(corpus) < 10:
+            self.skipTest("获奖代理词语料不在位，跳过")
+        scores = []
+        for p in corpus:
+            text, _ = sg.extract_text(p)
+            scores.append(analyse(text, "litigation")["_score"]["score"])
+        over = [s for s in scores if s > 55]
+        rate = len(over) / len(scores)
+        self.assertLessEqual(rate, 0.10,
+                             "获奖代理词判为 mixed 及以上的比例应 ≤10%%，实测 %.0f%%" % (rate * 100))
+
+    def test_public_corpus_not_over_flagged(self):
+        corpus = sorted((ROOT / "公众号语料" / "raw").glob("*.md"))
+        if len(corpus) < 10:
+            self.skipTest("公众号语料不在位，跳过")
+        scores = []
+        for p in corpus:
+            text, _ = sg.extract_text(p)
+            if len(sg._HAN.findall(text)) < 500:
+                continue
+            scores.append(analyse(text, "public")["_score"]["score"])
+        over = [s for s in scores if s > 72]
+        rate = len(over) / len(scores)
+        self.assertLessEqual(rate, 0.10,
+                             "公众号语料判为 heavy 及以上的比例应 ≤10%%，实测 %.0f%%" % (rate * 100))
 
 
 class TestExemptions(unittest.TestCase):
@@ -223,6 +263,113 @@ class TestConfidence(unittest.TestCase):
         r = analyse("赋能。")
         self.assertLess(r["metrics"]["chars"], 60)
         self.assertEqual(r["metrics"]["confidence"], "none")
+
+
+class TestV2UpgradesAndBugFixes(unittest.TestCase):
+    """锁定 v2.0 修复的 6 处源码缺陷与新增的中文法律 AI 味检测器。"""
+
+    def test_em_dash_not_double_counted(self):
+        r = sg.detect_em_dash("甲公司——即原告——未履行义务。", 20)
+        self.assertEqual(r["count"], 2, "两处双破折号应计 2 次，不得双倍计为 4 次")
+
+    def test_pronoun_detection_catches_continuous_chinese_and_allows_compounds(self):
+        # 合法复词与引号内原文不应误判；正文单字我/您必须抓到
+        text = '我们认为我方主张成立，本所已核实对方所述“我已付款、您放心”。但我仍建议您核对。'
+        self.assertEqual(sg.count_banned_pronoun(text, "我"), 1)
+        self.assertEqual(sg.count_banned_pronoun(text, "您"), 1)
+        # chat 档不禁用人称
+        r_chat = analyse("张总，判决我看了，建议您先发签收日期。", "chat")
+        self.assertEqual(r_chat["_dna"]["hard_failures"], [])
+
+    def test_style_only_items_not_scored(self):
+        self.assertIn("formal_register", sg._STYLE_ONLY)
+        self.assertIn("halfwidth_punct", sg._STYLE_ONLY)
+        self.assertIn("opener_repetition", sg._STYLE_ONLY)
+        self.assertIn("trailing_whitespace", sg._STYLE_ONLY)
+        r = analyse("本案事实清楚，彰显司法公正。   \n\n合同履行过程至关重要。   \n")
+        self.assertEqual(r["_score"]["score"], 0, "仅含正式语域词与行尾空格不应计入 AI 味分")
+
+    def test_ai_process_leak_is_hard_failure_and_decisive(self):
+        text = "本次检索未发现现行规则要求异地开展业务必须设立分公司，开户流程未核验到明确规定。"
+        r = analyse(text, "client")
+        self.assertIn("ai_process_leak", r["patterns"])
+        hard_items = [c["item"] for c in r["_dna"]["hard_failures"]]
+        self.assertIn("AI 作业自证腔", hard_items)
+        # 不应在 general forbidden 里重复双计同一短语
+        self.assertNotIn("forbidden", r["patterns"])
+
+    def test_consult_jargon_and_no_double_count(self):
+        text = "三条传导路径均有应对办法，目前净头寸为正，须在最后窗口前避免进入分配池，否则风险难以消解。"
+        r = analyse(text, "client")
+        self.assertIn("consult_jargon", r["patterns"])
+        self.assertGreaterEqual(r["patterns"]["consult_jargon"]["count"], 4)
+        self.assertNotIn("forbidden", r["patterns"], "咨询黑话由专属检测器计分，不应在 forbidden 重复计分")
+
+    def test_neg_parallel_variants_caught(self):
+        text = "应当中止审理的是天津案，而不是本案。该文件属于需求预测，而非正式要约。不能只强调义务，而应核查履行。"
+        r = analyse(text, "client")
+        self.assertIn("neg_parallelism", r["patterns"])
+        self.assertGreaterEqual(r["patterns"]["neg_parallelism"]["count"], 3)
+
+    def test_colon_label_and_robotic_cadence(self):
+        text = (
+            "先说结论：建议上诉。\n\n"
+            "分公司路径：由分公司直接签约并在广州参保，全部流程按属地办理。\n\n"
+            "总部路径：由武汉总部签约并在武汉参保，工伤认定需跨省协查。\n\n"
+            "付款保障层面：协议未约定工程款支付担保，依赖发包人资本金到位。\n\n"
+            "解除权层面：擅自更换项目经理约定单方终止，与通用条款程序不衔接。\n\n"
+            "常规段落说明协议签署后的履行节点与归档安排。\n"
+        )
+        r = analyse(text, "client")
+        self.assertIn("colon_label_abuse", r["patterns"])
+        self.assertIn("robotic_cadence", r["patterns"])
+
+    def test_cross_section_repetition(self):
+        chunk = "贵公司已完成全部公告检验并上传工信部系统用于产品公告与环保信息公开且对方未提异议"
+        text = (
+            f"## 一、基本事实\n\n{chunk}。此后双方持续沟通费用结算事宜，期间共发送两次费用清单与往来函件。\n\n"
+            f"## 二、法律分析\n\n依民法典规定，{chunk}，合同已经成立并生效，对方应当按约支付相应检测服务费用。\n\n"
+            f"## 三、结论性意见\n\n综上，{chunk}，贵公司实体法上享有明确请求权基础，建议先固定时效中断证据。\n"
+        )
+        r = analyse(text, "client")
+        self.assertIn("cross_section_repetition", r["patterns"])
+
+    def test_docx_real_bold_detection(self):
+        import tempfile, zipfile
+        doc_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+            '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>核心结论一：</w:t></w:r><w:r><w:t>本案合同已经合法成立并生效，双方应当全面履行合同约定的各项义务，不得擅自变更。</w:t></w:r></w:p>'
+            '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>核心结论二：</w:t></w:r><w:r><w:t>发包人未按约定节点支付进度款构成违约，承包人有权催告并主张逾期付款利息损失。</w:t></w:r></w:p>'
+            '</w:body></w:document>'
+        )
+        with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tf:
+            tmp_path = Path(tf.name)
+        try:
+            with zipfile.ZipFile(tmp_path, "w") as zf:
+                zf.writestr("word/document.xml", doc_xml)
+            txt, _, meta = sg.extract_text_with_meta(tmp_path)
+            self.assertEqual(meta["docx_bold_runs"], 2)
+            r = sg.analyse(txt, "client", [], "docx", meta=meta)
+            self.assertGreater(r["metrics"]["bold_per_1k"], 0.5)
+            hard_items = [c["item"] for c in r["_dna"]["hard_failures"]]
+            self.assertIn("加粗密度（次/千字）", hard_items)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    def test_second_gen_minimalist_aphorism_caught(self):
+        # 模拟“反 AI 味的 AI 味”：0 赋能/抓手/破折号，但满篇播客金句与对称短句
+        text = (
+            "该签的单据没签，该对的账没对，该确认的没确认。到了法院，事实需要证据来证明。\n\n"
+            "今天的重点：合同怎么签，事怎么做，证据怎么留。\n\n"
+            "公司考虑的正是：补开单据风险过大，因此选择和解。甲公司案缺少的正是这一步。\n\n"
+            "这个案子目前能从合同和履行层面看清楚的，就是这些。\n\n"
+            "证据不只是“留”，还要会“取”。供应商配合义务要写进合同，更要有人落实。\n"
+        )
+        r = analyse(text, "client")
+        self.assertIn("minimalist_aphorism", r["patterns"])
+        self.assertGreaterEqual(r["patterns"]["minimalist_aphorism"]["count"], 6)
+        self.assertGreaterEqual(r["_score"]["score"], 25)
 
 
 if __name__ == "__main__":

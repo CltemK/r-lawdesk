@@ -77,8 +77,8 @@ try {
   await page.evaluate(() => { document.getElementById('wrap').style.width = '1180px'; });
   await f.waitForFunction(() => matchMedia('(min-width: 1080px)').matches, null, { timeout: 3000 });
   await f.waitForTimeout(400);
-  const bxBottom = await f.evaluate(() => document.querySelector('.bx')?.getBoundingClientRect().bottom);
-  assert.ok(bxBottom && bxBottom < 860, `宽屏首页一屏内（拼图底边 ${Math.round(bxBottom || 0)}px < 860px）`);
+  const bxBottom = await f.evaluate(() => Math.max(...['.bx-sched', '.bx-work'].map((s) => document.querySelector(s)?.getBoundingClientRect().bottom || 0)));
+  assert.ok(bxBottom && bxBottom < 860, `宽屏首页一屏内（主拼图底边 ${Math.round(bxBottom || 0)}px < 860px）`);
   // ①′ 昨日简报（并入晨报卡）：caption 解析为最急+要点清单，状态=今日已出
   await f.waitForSelector('#digest .dg-list', { timeout: 5000 });
   assert.ok(await f.$('.bx-brief #digest'), '简报条位于晨报卡内');

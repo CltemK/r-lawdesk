@@ -22,13 +22,14 @@ import { courtFetch, courtLog } from './lib/court.mjs';
 import { courtPlace, courtPrefill, courtUnplace } from './lib/court-intake.mjs';
 import { inboxAccept, inboxBoard, inboxChannels, inboxDismiss, inboxList, inboxRead, inboxTriage, mailAutoTick, mailFetch, readMeta, readProgress } from './lib/inbox.mjs';
 import { draftStart, draftView } from './lib/draft.mjs';
+import { workflowBrief } from './lib/brief.mjs';
 import { draftLabel } from './lib/draft-state.mjs';
 import { replyContext, replyPreview, replySend, signaturePreview, styleCheck } from './lib/reply.mjs';
 // 微信疑似任务（lib/wechat.mjs）2026-11-27 用户决定冻结：语音、电话等上下文不在微信里，AI 难以判断是否需要承办；工具不注册，代码与模块级自检保留
 import { refreshUpdate, updateState, updateText } from './lib/update.mjs';
 import { PROVIDERS as QUOTA_PROVIDERS, importQuotaAccounts, quotaAccounts, quotaAll, quotaText, saveQuotaAccounts } from './lib/ai-quota.mjs';
 
-const SERVER_INFO = { name: 'r-lawdesk', version: '1.3.1' };
+const SERVER_INFO = { name: 'r-lawdesk', version: '1.3.4' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BOARD_URI = 'ui://r-lawdesk/board.html';
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -44,14 +45,12 @@ const S = (description, extra = {}) => ({ type: 'string', description, ...extra 
 const TOOLS = [
   {
     name: 'lawdesk_board',
-    description:
-      '打开律所工作台看板：四类项目（诉讼/顾问/专项/其他）按「运行中 → 运行完未读 → 在办 → 暂停 → 结案」排列，附客户、期限、中转站待归集数。' +
-      '用户想看项目全貌、找项目、或要新建项目/管客户/归集材料时调用；桌面端显示可交互看板。',
+    description: '打开律所工作台看板（四类项目按运行中→未读→在办→暂停→结案排序，附期限与待归集数）。桌面端显示可交互看板。',
     inputSchema: {
       type: 'object',
       properties: {
-        category: S('只看某一类：诉讼/顾问/专项/其他（可省）', { enum: CAT_ENUM }),
-        status: S('只看某一状态：在办/暂停/结案（可省）', { enum: STATUS_ENUM }),
+        category: S('分类过滤（可省）', { enum: CAT_ENUM }),
+        status: S('状态过滤（可省）', { enum: STATUS_ENUM }),
       },
     },
     _meta: { ui: { resourceUri: BOARD_URI, visibility: ['model', 'app'] } },
@@ -99,6 +98,7 @@ const TOOLS = [
           description: '飞书 12368 短信群（mail_fetch 连带轮询）：app_id/app_secret＝读取用的飞书应用凭证（用户从开放平台「凭证与基础信息」复制，secret 只写不回显）、chat_id＝群 id（oc_ 开头，可用 inbox_channels list_chats=true 检测）、enabled＝是否启用（默认开）。兼容旧部署：config_path＝feishu_bot.json 绝对路径（直接凭证优先于文件）',
           properties: { app_id: S('飞书应用 App ID（cli_ 开头）；空字符串＝清除'), app_secret: S('App Secret；空字符串＝清除'), chat_id: S('群 id（oc_ 开头）'), enabled: { type: 'boolean', description: 'false＝停用该渠道' }, config_path: S('兼容模式：feishu_bot.json 绝对路径；空字符串＝清除') },
         },
+        tool_profile: { type: 'string', enum: ['minimal', 'standard', 'full'], description: '模型侧工具档位（写案件库 _lawdesk.json）：minimal 省流 8 工具 / standard 均衡 16 工具（默认）/ full 全量 40 工具' },
       },
     },
   },
@@ -149,34 +149,29 @@ const TOOLS = [
   },
   {
     name: 'deadline_rules',
-    description:
-      '期限规则库（13 条，自原本工作台 20-期限库移植，均经核验；**仅诉讼类项目可用**，顾问/专项/其他项目直接给 date 自由登记）。' +
-      '用户给到传票、判决书、裁定书、保全裁定、缴费通知、起诉状副本、举证通知书等文书，或说到上诉期/答辩期/举证期限/开庭日/再审/执行/保全续行/诉讼时效时，先查这里拿规则，再按起算日算出截止日，用 deadline_save 登记（可带 rule 与 event_date 自动计算）。' +
-      '没有对应规则的（如缴费通知的缴费期限）按文书载明的日期登记，不要编造。',
+    description: '查询 13 条诉讼法定期限规则（仅诉讼类可用；非诉讼直接自由填 date）。涉及传票/判决/裁定/保全/上诉/答辩/举证/再审/执行/时效时先查规则再调 deadline_save。',
     inputSchema: {
       type: 'object',
       properties: {
-        query: S('检索词：规则名/类别（上诉、答辩、举证、开庭、保全、再审、执行、时效）或文书类型（传票、判决书、裁定书、保全裁定、缴费通知…）'),
+        query: S('规则名/类别或文书类型（如 上诉、保全、传票、判决书）'),
       },
     },
   },
   {
     name: 'deadline_save',
-    description: '新增或修改项目期限（存 _case_state.json，条目格式与 lawdesk-casebench 一致：deadline_id=DL-0001、status=open/closed）：带 id 改、不带 id 增。' +
-      'date 必须是真实存在的日历日期（2026-02-31 这类会被拒绝）；rule 仅诉讼类项目可用（13 条均为民诉期间规则，数据层校验）。' +
-      '按规则推算的日期遵循开始日不计入、月末对齐，但不顺延节假日；未经律师回原件核对前一律 verified=false。',
+    description: '新增或修改项目期限（存 _case_state.json，带 id 改、不带 id 增）。rule 仅诉讼可用；按规则推算不顺延节假日；未经律师回原件核对一律 verified=false。',
     inputSchema: {
       type: 'object',
       properties: {
         project: PROJECT_REF,
-        id: S('期限 id（修改时必填，即 DL-0001 形式的 deadline_id）'),
-        title: S('期限标题，如「上诉期届满（判决送达）」「举证期限」；带 rule 时可省（默认规则名）'),
-        date: S('期限日期 YYYY-MM-DD；带 rule+event_date 时可省（按规则自动算）'),
-        rule: S('期限规则 id（R01…R13，deadline_rules 查询）：标题默认规则名、日期可自动算、条目挂法律依据'),
-        asset: S('仅 R06 查封/冻结：财产类型，决定期限长短（银行存款 1 年、动产 2 年、不动产/其他财产权 3 年）；配 event_date＝查封/冻结实施之日。一份保全裁定涉及多类财产的，每类各登记一条', { enum: ['银行存款', '动产', '不动产', '其他财产权'] }),
-        event_date: S('起算日 YYYY-MM-DD（与 rule 的自动规则配合算截止日，如判决书送达日、收到起诉状副本日、保全措施日）'),
-        verified: { type: 'boolean', description: '律师已回原件核对日期（默认 false；只有用户明确确认时才填 true）' },
-        status: S('open/closed（默认 open；办结填 closed，done 视同 closed）', { enum: ['open', 'closed', 'done'] }),
+        id: S('修改时必填（DL-0001）'),
+        title: S('期限标题（带 rule 时可省）'),
+        date: S('截止日 YYYY-MM-DD（带 rule+event_date 可省）'),
+        rule: S('规则 id（R01…R13，仅诉讼）'),
+        asset: S('仅 R06 查封/冻结：按财产类型定年限，多类分条登记', { enum: ['银行存款', '动产', '不动产', '其他财产权'] }),
+        event_date: S('起算日 YYYY-MM-DD（配合 rule 自动推算）'),
+        verified: { type: 'boolean', description: '回原件核对确认后才填 true（默认 false）' },
+        status: S('open / closed', { enum: ['open', 'closed', 'done'] }),
       },
       required: ['project'],
     },
@@ -339,14 +334,12 @@ const TOOLS = [
   },
   {
     name: 'intake_scan',
-    description:
-      `查看文件中转站：传 category 走该类项目的**公共中转站**（<该类项目文件夹>/12_<分类>中转站，如 12_诉讼中转站；旧名 ${STAGING_DIR} 首次访问时自动改名，推荐日常用法），传 project 走单个项目的旧中转站（存量案件）。` +
-      '自动解压 zip（解压成功后原压缩包自动移入中转站 _回收站，防 _解压 目录归集后重解压「复活」），树状列出待归集文件，标出重复件与「建议去向」（公共模式还会按文件名先猜目标项目，再猜项目内目录）。建议只是预填，去向必须由用户确认后再调 intake_collect；不要的条目可用 intake_trash 移入 _回收站。',
+    description: `只读扫描文件中转站：传 category 看分类公共中转站（12_<分类>中转站，旧名 ${STAGING_DIR}），传 project 看单项目旧中转站。自动解压 zip、标重复与建议去向；去向须用户确认后再调 intake_collect。`,
     inputSchema: {
       type: 'object',
       properties: {
-        category: S('公共中转站模式：诉讼/顾问/专项/其他（与 project 二选一）', { enum: CAT_ENUM }),
-        project: S('单项目模式：项目引用（存量案件的旧收料口）'),
+        category: S('公共中转站分类（与 project 二选一）', { enum: CAT_ENUM }),
+        project: S('单项目引用（存量旧中转站）'),
       },
     },
   },
@@ -473,8 +466,9 @@ const TOOLS = [
   },
   {
     name: 'inbox_progress',
-    description: '看板「收取」弹窗轮询用：最近一次收取的进度与明细（两个渠道的状态与计数、逐条摘要 log：新到/已收过/窗口外/群里其他消息/问题；收完带 result 与 finished_at，首页「收取明细」据此翻看上次）。返回 JSON。',
+    description: '看板「收取」弹窗轮询用：最近一次收取的进度与明细。',
     inputSchema: { type: 'object', properties: {} },
+    _meta: APP_ONLY,
   },
   {
     name: 'inbox_channels',
@@ -632,7 +626,128 @@ const TOOLS = [
       required: ['project', 'task_id', 'item_rel'],
     },
   },
+  {
+    name: 'workflow_brief',
+    description: '工作流简报（省上下文）：按文书类型/一句话任务/技能名，返回路由、文件路径、小标题与硬规则摘要，不回全文。办案起草、材料整理、检索研判前先调它，替代通读 SKILL.md 与 _registry.json。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: S('文书类型/触发词/Spec id（如 律师函、起诉状、contract-drafting）'),
+        task: S('一句话任务（自动路由 casebench/material/research/drafting，含明确文书名时一步直达 Spec）'),
+        skill: S('指定技能：casebench / material / research / drafting'),
+        stage: { type: 'string', enum: ['all', '0', '1', '2', '3', '4'], description: '文书步骤（0 定目标/1 狂想者/2 建筑师/3 木匠/4 法官，默认 all）' },
+        skill_dir: S('可选：技能目录绝对路径'),
+      },
+    },
+  },
+  {
+    name: 'lawdesk_tools',
+    description:
+      '工作台工具分组开关。默认只带日常办案核心工具；收件/法院送达/回信（inbox）、管理维护（maintenance）、删项目/事项（danger）默认收起；minimal 档连建案/修改/归集写入（write）也收起。' +
+      'action=list 查状态；enable/disable 按需开关对应组并写入 _lawdesk.json。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'enable', 'disable'], description: 'list 查看；enable/disable 开关分组' },
+        group: { type: 'string', enum: ['maintenance', 'danger', 'write', 'inbox'], description: '分组名' },
+      },
+      required: ['action'],
+    },
+  },
 ];
+
+// ---------------------------------------------------------------- 工具分层（只影响模型侧）
+// 模型每次请求都要带全部工具说明；面板走 app.callServerTool 按名直调，不受 tools/list 过滤影响。
+// 档位 LAWDESK_TOOL_PROFILE=full | standard（默认）| minimal（也可写案件库根 _lawdesk.json 的 tool_profile）：
+//   standard：常驻 workflow + write；收起 maintenance / danger / inbox；
+//   minimal：仅常驻 workflow（8 个核心工具）；收起 write / maintenance / danger / inbox；
+//   full：全部模型工具默认打开（仍可用 lawdesk_tools disable 单独关闭某组）。
+const TOOL_GROUPS = {
+  // maintenance：管理/维护
+  lawdesk_settings: 'maintenance',
+  lawdesk_doctor: 'maintenance',
+  skill_toggle: 'maintenance',
+  update_check: 'maintenance',
+  ai_quota: 'maintenance',
+  item_types: 'maintenance',
+  session_link: 'maintenance',
+  inbox_channels: 'maintenance',
+  // danger：破坏性操作
+  project_delete: 'danger',
+  counsel_item_delete: 'danger',
+  // write：建案、修改、归集写入
+  project_create: 'write',
+  project_update: 'write',
+  counsel_item_add: 'write',
+  counsel_item_rename: 'write',
+  intake_collect: 'write',
+  intake_undo: 'write',
+  intake_trash: 'write',
+  deadline_remove: 'write',
+  // inbox：收件箱、法院送达、首轮初稿与定稿回信
+  mail_fetch: 'inbox',
+  inbox_list: 'inbox',
+  inbox_read: 'inbox',
+  inbox_triage: 'inbox',
+  inbox_accept: 'inbox',
+  inbox_dismiss: 'inbox',
+  court_fetch: 'inbox',
+  court_log: 'inbox',
+  court_prefill: 'inbox',
+  court_place: 'inbox',
+  draft_start: 'inbox',
+  reply_style_check: 'inbox',
+  reply_preview: 'inbox',
+  reply_send: 'inbox',
+};
+const GROUP_LABELS = {
+  maintenance: '管理/维护（设置、自检、版本、额度、事项类型、会话归口、收件渠道）',
+  danger: '破坏性操作（删除项目/事项）',
+  write: '建案与写入（建案、改项目、加/改事项、归集移动/撤销/回收、删期限）',
+  inbox: '收件与送达（收邮件、分诊归入、法院送达下载归位、首轮初稿、定稿回信）',
+};
+const memOverrides = { on: new Set(), off: new Set() }; // 无库根或写盘失败时的进程内兜底
+
+function currentLibRoot() {
+  try { return store.getConfig().library_root || ''; } catch { return ''; }
+}
+function currentProfile() {
+  const p = String(process.env.LAWDESK_TOOL_PROFILE || '').trim().toLowerCase();
+  if (['full', 'standard', 'minimal'].includes(p)) return p;
+  try {
+    const lib = store.libraryToolProfile(currentLibRoot());
+    if (lib) return lib;
+  } catch { /* 读不到库配置就用默认 */ }
+  return 'standard';
+}
+function defaultHidden(group, prof) {
+  if (group === 'workflow') return false;
+  if (prof === 'full') return false;
+  if (prof === 'minimal') return true;
+  return group === 'maintenance' || group === 'danger' || group === 'inbox';
+}
+function currentOverrides() {
+  const root = currentLibRoot();
+  if (root) {
+    const saved = store.libraryToolGroups(root);
+    return { on: new Set(saved.on), off: new Set(saved.off) };
+  }
+  return { on: new Set(memOverrides.on), off: new Set(memOverrides.off) };
+}
+const groupOf = (name) => TOOL_GROUPS[name] || 'workflow';
+function hiddenByProfile(group) {
+  if (group === 'workflow') return false;
+  const ov = currentOverrides();
+  if (ov.on.has(group)) return false;
+  if (ov.off.has(group)) return true;
+  return defaultHidden(group, currentProfile());
+}
+function visibleTools() {
+  return TOOLS.filter((t) => !hiddenByProfile(groupOf(t.name)));
+}
+function groupTools(group) {
+  return TOOLS.filter((t) => groupOf(t.name) === group).map((t) => t.name);
+}
 
 const RESOURCES = [
   { uri: BOARD_URI, name: '律所工作台', mimeType: 'text/html;profile=mcp-app', description: '项目看板：运行中优先、四类分区；新建项目、公共文件中转站归集、期限管理、技能冲突检查' },
@@ -817,13 +932,18 @@ async function handleCall(name, args = {}) {
     case 'board_data':
       return ok('ok', boardData(args));
     case 'lawdesk_settings': {
-      const has = args.library_root !== undefined || args.default_lawyer !== undefined || args.category_dirs !== undefined || args.allow_cloud_ocr !== undefined || args.digest_dir !== undefined || args.wechat_tool_dir !== undefined || args.check_update !== undefined || args.court_verify !== undefined || args.mail !== undefined || args.feishu !== undefined;
+      const has = args.library_root !== undefined || args.default_lawyer !== undefined || args.category_dirs !== undefined || args.allow_cloud_ocr !== undefined || args.digest_dir !== undefined || args.wechat_tool_dir !== undefined || args.check_update !== undefined || args.court_verify !== undefined || args.mail !== undefined || args.feishu !== undefined || args.tool_profile !== undefined;
       const cfg = has ? store.setConfig(args) : store.getConfig();
+      if (args.tool_profile !== undefined) {
+        memOverrides.on.clear();
+        memOverrides.off.clear();
+        notifyToolsChanged();
+      }
       const dirs = CATEGORIES
         .map((c) => `  ${c.label}：${cfg.category_dirs?.[c.key] || `${cfg.library_root || '（未设置库根）'}\\${c.folder}（默认）`}`).join('\n');
       const digestDir = cfg.digest_dir ? cfg.digest_dir : cfg.digest_dir === '' ? '（已关闭）' : '（未设置——在面板设置页填写产物目录并保存后启用）';
       return ok(
-        `案件库根目录：${cfg.library_root || '（未设置）'}${cfg.library_root_source === 'env' ? '（来自环境变量 LAWDESK_LIBRARY_ROOT）' : ''}\n四类项目文件夹：\n${dirs}\n默认承办律师：${cfg.default_lawyer || '（未设置）'}\n云端 OCR（MinerU 云端 API；本机 mineru CLI 解析不上传数据，不受此开关限制）：${cfg.allow_cloud_ocr ? '已授权（云端识别不再逐次询问）' : '未授权（云端识别前先征得同意；本机 mineru CLI 可直接用）'}\n昨日简报产物目录：${digestDir}\n法院送达核验：${cfg.court_verify.set ? `已设置（${cfg.court_verify.type === 'zjhm' ? '证件号' : '手机号'}后四位）` : '未设置'}\n收件邮箱：${cfg.mail.account || 'himalaya 默认账号'} / ${cfg.mail.mailbox}，首次回看 ${cfg.mail.since_days} 天，自动收取${cfg.mail.auto_minutes ? `每 ${cfg.mail.auto_minutes} 分钟（ZCode 开着时；须先手动收过一次）` : '已关'}\n回信署名：${[cfg.mail.signature.name || cfg.default_lawyer, cfg.mail.signature.title, cfg.mail.signature.firm, cfg.mail.signature.phone, cfg.mail.signature.email].filter(Boolean).join(' / ') || '（未设置）'}${cfg.mail.signature.logo ? '，带 logo' : ''}\n飞书 12368 短信群：${cfg.feishu.enabled ? (cfg.feishu.app_id && cfg.feishu.app_secret_set ? `已配置（App ID ${cfg.feishu.app_id}${cfg.feishu.chat_id ? `，群 ${cfg.feishu.chat_id}` : '，群 id 未填'}${cfg.feishu.config_path ? `；另有凭证文件 ${cfg.feishu.config_path}（直接凭证优先）` : ''}）` : cfg.feishu.config_path ? `已配置（凭证文件 ${cfg.feishu.config_path}${cfg.feishu.chat_id ? `，群 ${cfg.feishu.chat_id}` : ''}）` : '未配置（在设置 → 收件里填 App ID 和 App Secret，或用 lawdesk_settings 的 feishu 写入）') : '已停用'}`,
+        `案件库根目录：${cfg.library_root || '（未设置）'}${cfg.library_root_source === 'env' ? '（来自环境变量 LAWDESK_LIBRARY_ROOT）' : ''}\n四类项目文件夹：\n${dirs}\n默认承办律师：${cfg.default_lawyer || '（未设置）'}\n模型侧工具档位：${cfg.tool_profile || 'standard'}${cfg.tool_profile_source === 'env' ? '（来自环境变量 LAWDESK_TOOL_PROFILE）' : ''}\n云端 OCR（MinerU 云端 API；本机 mineru CLI 解析不上传数据，不受此开关限制）：${cfg.allow_cloud_ocr ? '已授权（云端识别不再逐次询问）' : '未授权（云端识别前先征得同意；本机 mineru CLI 可直接用）'}\n昨日简报产物目录：${digestDir}\n法院送达核验：${cfg.court_verify.set ? `已设置（${cfg.court_verify.type === 'zjhm' ? '证件号' : '手机号'}后四位）` : '未设置'}\n收件邮箱：${cfg.mail.account || 'himalaya 默认账号'} / ${cfg.mail.mailbox}，首次回看 ${cfg.mail.since_days} 天，自动收取${cfg.mail.auto_minutes ? `每 ${cfg.mail.auto_minutes} 分钟（ZCode 开着时；须先手动收过一次）` : '已关'}\n回信署名：${[cfg.mail.signature.name || cfg.default_lawyer, cfg.mail.signature.title, cfg.mail.signature.firm, cfg.mail.signature.phone, cfg.mail.signature.email].filter(Boolean).join(' / ') || '（未设置）'}${cfg.mail.signature.logo ? '，带 logo' : ''}\n飞书 12368 短信群：${cfg.feishu.enabled ? (cfg.feishu.app_id && cfg.feishu.app_secret_set ? `已配置（App ID ${cfg.feishu.app_id}${cfg.feishu.chat_id ? `，群 ${cfg.feishu.chat_id}` : '，群 id 未填'}${cfg.feishu.config_path ? `；另有凭证文件 ${cfg.feishu.config_path}（直接凭证优先）` : ''}）` : cfg.feishu.config_path ? `已配置（凭证文件 ${cfg.feishu.config_path}${cfg.feishu.chat_id ? `，群 ${cfg.feishu.chat_id}` : ''}）` : '未配置（在设置 → 收件里填 App ID 和 App Secret，或用 lawdesk_settings 的 feishu 写入）') : '已停用'}`,
         cfg,
       );
     }
@@ -1172,6 +1292,51 @@ async function handleCall(name, args = {}) {
         sessions: sessionsFor(p, idx, links, store.runningByProject(), { full: true }) || [],
       });
     }
+    case 'workflow_brief': {
+      const r = workflowBrief(args);
+      return ok(r.text, r.data);
+    }
+    case 'lawdesk_tools': {
+      const action = String(args.action || 'list');
+      const prof = currentProfile();
+      const groups = {};
+      for (const g of store.TOOL_GROUP_NAMES) {
+        groups[g] = { label: GROUP_LABELS[g], enabled: !hiddenByProfile(g), tools: groupTools(g) };
+      }
+      if (action === 'list') {
+        const hidden = TOOLS.filter((t) => hiddenByProfile(groupOf(t.name))).map((t) => t.name);
+        return ok(`当前档位：${prof}${hidden.length ? `；已收起：${hidden.join('、')}` : '；全部工具可用'}`, {
+          profile: prof, groups, hidden, visible: visibleTools().map((t) => t.name),
+        });
+      }
+      const group = String(args.group || '').trim();
+      if (!GROUP_LABELS[group]) throw new store.UserError(`group 只能是 ${store.TOOL_GROUP_NAMES.join(' / ')}`);
+      if (action !== 'enable' && action !== 'disable') {
+        throw new store.UserError(`未知 action：${action}（只能是 list / enable / disable）`);
+      }
+      const ov = currentOverrides();
+      const on = action === 'enable';
+      if (on) {
+        ov.off.delete(group);
+        if (defaultHidden(group, prof)) ov.on.add(group);
+        else ov.on.delete(group);
+      } else {
+        ov.on.delete(group);
+        if (!defaultHidden(group, prof)) ov.off.add(group);
+        else ov.off.delete(group);
+      }
+      memOverrides.on = new Set(ov.on);
+      memOverrides.off = new Set(ov.off);
+      const root = currentLibRoot();
+      if (root) {
+        try { store.saveLibraryToolGroups(root, { on: [...ov.on], off: [...ov.off] }); } catch { /* 写不进就只在本次会话生效 */ }
+      }
+      notifyToolsChanged();
+      const enabledNow = !hiddenByProfile(group);
+      return ok(`${enabledNow ? '已打开' : '已关闭'}「${GROUP_LABELS[group]}」${enabledNow ? `：${groupTools(group).join('、')}（若宿主下一轮才刷新工具表，下一轮即可直接调用）` : ''}`, {
+        profile: prof, group, enabled: enabledNow, tools: groupTools(group),
+      });
+    }
     default:
       return fail(`未知工具：${name}`);
   }
@@ -1196,12 +1361,20 @@ function rpcError(id, code, message) {
   return { jsonrpc: '2.0', id, error: { code, message } };
 }
 
+/** 通知宿主重新拉 tools/list（分组开关变化后）。 */
+function notifyToolsChanged() {
+  if (!isMain) return;
+  try {
+    process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n`);
+  } catch { /* 宿主收不到就等下次会话 */ }
+}
+
 async function dispatch(msg) {
   const { id, method } = msg;
   if (method === 'initialize') {
-    return rpcResult(id, { protocolVersion: msg.params?.protocolVersion || PROTOCOL_VERSION, capabilities: { tools: {}, resources: {} }, serverInfo: SERVER_INFO });
+    return rpcResult(id, { protocolVersion: msg.params?.protocolVersion || PROTOCOL_VERSION, capabilities: { tools: { listChanged: true }, resources: {} }, serverInfo: SERVER_INFO });
   }
-  if (method === 'tools/list') return rpcResult(id, { tools: TOOLS });
+  if (method === 'tools/list') return rpcResult(id, { tools: visibleTools() });
   if (method === 'tools/call') return rpcResult(id, await callTool(msg.params?.name, msg.params?.arguments || {}));
   if (method === 'resources/list') return rpcResult(id, { resources: RESOURCES });
   if (method === 'resources/read') {
@@ -1222,7 +1395,7 @@ async function dispatch(msg) {
 }
 
 // 供自检脚本直接调用
-export { callTool, dispatch, TOOLS };
+export { callTool, dispatch, TOOLS, visibleTools };
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {

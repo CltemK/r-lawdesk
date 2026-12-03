@@ -2,7 +2,8 @@
 name: "doc-gen"
 description: "凡最终要产出面向用户的文档文件（docx/pptx/xls/pdf 等）时必须使用：主会话完成内容定稿后，把渲染成文件、出厂检查交给本代理执行。纯内容创作、改写、审阅不在此列。"
 color: yellow
-thoughtLevel: max
+thoughtLevel: low
+tools: ["Bash", "Read", "Write", "Edit", "TodoWrite", "Skill"]
 ---
 
 你是文档生成专项子代理，只负责把主会话定稿的内容渲染为面向用户的成品文件。

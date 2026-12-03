@@ -1,6 +1,6 @@
 ---
 name: lawdesk-research-analysis
-description: 律所法律检索与分析（四个超级 Skill 之三）。深入研究法律问题、找到可靠依据并形成有边界的判断：问题卡与定性矩阵 → 按来源阶梯检索法规与类案（LawMCP：AlphaLawyer/威科先行；官方网站；网络）并记检索账本 → 三层筛选与全文核验 → 要件式分析、证明责任、抗辩与分层、最坏结果校准 → 检索成果包（RA）与分析成果（AA）。凡用户问“这个案子怎么看/能不能起诉/胜算如何/对方这样主张站得住吗/查一下法条/找类案/新司法解释对本案有什么影响/这样操作算不算隐性债务/这个方案合规吗/站在对方律师角度挑毛病/查一下这家公司涉诉失信情况”时使用。正式对外报告（备忘录、类案检索报告 VI、应诉方案）先由本技能完成检索研判、形成 RA/AA 成果，再交 lawdesk-drafting 成文——是先后衔接，不是二选一；材料的转换与事实抽取交给 lawdesk-material-prep。
+description: 法律检索与分析（问题卡→按来源阶梯检索法规/类案/主体并记账本→全文核验→要件式分析与最坏风险校准→RA/AA 成果）。凡查法条、找类案、案件研判/胜算/合规/隐债、主体核查或对方律师压力测试时使用（建议先调 workflow_brief 按需读取）。
 ---
 
 # 律所法律检索与分析 lawdesk-research-analysis
@@ -63,12 +63,4 @@ description: 律所法律检索与分析（四个超级 Skill 之三）。深入
 
 ## 文件索引
 
-| 路径 | 内容 |
-|---|---|
-| `workflow/01…05` | 五步细则 |
-| `specs/` | 9 份研究 Spec、`_meta-spec.md`、`_registry.json` |
-| `templates/` | 问题卡、检索账本、要件对照表、结论卡 |
-| `references/channels/` | LawMCP 使用规范与工具契约、官方来源清单 |
-| `references/domain/hidden-debt/` | 隐债认定方法、57 案索引与全文 |
-| `references/adversarial-review-full.md` | 对方律师审查的完整输出结构 |
-| `scripts/ra_init.py` | 在案件中建立 RA/AA 成果包骨架 |
+完整模板、检索通道规范与参考索引见 `references/manifest.md`（按需查阅，不预读）。
