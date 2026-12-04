@@ -151,8 +151,6 @@ def spec_audit(path, tokens):
         check("单元格上下边距", tb["cell_tb"], attr(re.search(r"<w:tblCellMar>.*?</w:tblCellMar>", x, re.S).group(0), "top", "w"))
         check("单元格左右边距", tb["cell_lr"], attr(re.search(r"<w:tblCellMar>.*?</w:tblCellMar>", x, re.S).group(0), "left", "w"))
         break
-    # 落款防孤页：末组右对齐落款段应带 keepLines（三行各自不拆）
-    # 与 keepNext 链（前两行分别绑定后行）——落款不得单独落在末页、三行之间不得断页。
     sig_ps = re.findall(r"<w:p>(?:(?!</w:p>).)*?<w:jc w:val=\"right\"/>(?:(?!</w:p>).)*?</w:p>", doc, re.S)
     if sig_ps:
         blk = "".join(sig_ps[-3:])
@@ -161,6 +159,32 @@ def spec_audit(path, tokens):
         check("落款防孤页 keepLines", "是", "是" if nkl >= 3 else f"否（仅{nkl}行）")
         check("落款防拆页 keepNext 链", "是", "是" if nkn >= 2 else f"否（仅{nkn}处）")
     return rows
+
+
+def _prepare_temp_outdir(stem: str) -> Path:
+    """统一放系统临时目录 %TEMP%/yc-verify/，并顺手清理超过 24 小时的旧预览目录，绝不污染案件同步目录。"""
+    import time
+    base = Path(tempfile.gettempdir()) / "yc-verify"
+    base.mkdir(parents=True, exist_ok=True)
+    cutoff = time.time() - 86400
+    for child in base.iterdir():
+        try:
+            if child.is_dir() and child.stat().st_mtime < cutoff:
+                shutil.rmtree(child, ignore_errors=True)
+        except OSError:
+            pass
+    safe = re.sub(r'[\\/:*?"<>|\s]+', "_", stem)[:32] or "doc"
+    return Path(tempfile.mkdtemp(prefix=f"{safe}-", dir=str(base)))
+
+
+def _pick_page_indices(total: int, limit: int) -> list[int]:
+    """智能抽页（0-based）：总页数 <= limit 全渲；否则必含首页、次页与末页，避免 Agent 自建 render_v*/ 目录。"""
+    if limit <= 0 or total <= limit:
+        return list(range(total))
+    if limit == 1:
+        return [0]
+    idxs = list(range(limit - 1)) + [total - 1]
+    return sorted(set(idxs))
 
 
 def _find_soffice():
@@ -177,32 +201,42 @@ def _find_soffice():
     return None
 
 
-def _pdf_to_png(pdf: Path, outdir: Path, pages: int) -> list[str]:
-    """PDF 前 N 页转 PNG。优先 pdftoppm，缺失则退回 PyMuPDF（本机通常只有后者）。"""
+def _pdf_to_png(pdf: Path, outdir: Path, pages: int, render_all: bool = False) -> tuple[list[str], int]:
+    """PDF 转 PNG（优先 PyMuPDF 支持精准抽首页+末页，回退 pdftoppm）。返回 (图片路径列表, 总页数)。"""
     out: list[str] = []
-    if shutil.which("pdftoppm"):
-        subprocess.run(["pdftoppm", "-r", "70", "-png", "-f", "1", "-l", str(pages), str(pdf), str(outdir / "page")],
-                       capture_output=True, timeout=120)
-        out = sorted(str(p) for p in outdir.glob("page*.png"))
-    if out:
-        return out
+    fitz = None
     try:
-        import pymupdf as fitz            # PyMuPDF ≥1.24 的新名
+        import pymupdf as fitz  # type: ignore
     except ImportError:
         try:
-            import fitz
+            import fitz  # type: ignore
         except ImportError:
-            return []
-    try:
-        doc = fitz.open(str(pdf))
-        for n in range(min(pages, doc.page_count)):
-            pix = doc.load_page(n).get_pixmap(dpi=70)
-            f = outdir / f"page-{n + 1}.png"
-            pix.save(str(f))
-            out.append(str(f))
-    except Exception as exc:                              # noqa: BLE001
-        print(f"PyMuPDF 转图失败：{exc}", file=sys.stderr)
-    return out
+            fitz = None
+
+    if fitz is not None:
+        try:
+            doc = fitz.open(str(pdf))
+            total = doc.page_count
+            idxs = list(range(total)) if render_all else _pick_page_indices(total, pages)
+            for n in idxs:
+                pix = doc.load_page(n).get_pixmap(dpi=90)
+                f = outdir / f"page-{n + 1:02d}.png"
+                pix.save(str(f))
+                out.append(str(f))
+            doc.close()
+            return out, total
+        except Exception as exc:                              # noqa: BLE001
+            print(f"PyMuPDF 转图失败：{exc}", file=sys.stderr)
+
+    if shutil.which("pdftoppm"):
+        cmd = ["pdftoppm", "-r", "90", "-png"]
+        if not render_all:
+            cmd += ["-f", "1", "-l", str(pages)]
+        cmd += [str(pdf), str(outdir / "page")]
+        subprocess.run(cmd, capture_output=True, timeout=120)
+        out = sorted(str(p) for p in outdir.glob("page*.png"))
+        return out, len(out)
+    return [], 0
 
 
 def main():
@@ -210,7 +244,8 @@ def main():
     ap.add_argument("docx")
     ap.add_argument("--expect-eastasia")
     ap.add_argument("--footer-rule", default="pages-only", choices=["pages-only", "any"])
-    ap.add_argument("--render", type=int, default=0)
+    ap.add_argument("--render", type=int, default=0, help="抽页渲染至系统临时目录 %%TEMP%%/yc-verify/（自动含首页与末页）")
+    ap.add_argument("--render-all", action="store_true", help="渲染全部页面至系统临时目录 %%TEMP%%/yc-verify/")
     ap.add_argument("--spec", choices=["lawdesk-standard"])
     ap.add_argument("--spec-table", help="把逐项审计表写入该 Markdown 文件")
     a = ap.parse_args()
@@ -272,21 +307,27 @@ def main():
         report["notes"].append({"high_risk_expressions": hits,
                                 "hint": "逐处判断：空泛、黑话或标签化表述请改写；完整文风与去 AI 味检查请运行 scripts/style_guard.py"})
 
-    if a.render:
-        outdir = Path(tempfile.mkdtemp(prefix="verify-"))
+    if a.render or a.render_all:
+        outdir = _prepare_temp_outdir(Path(a.docx).stem)
         soffice = _find_soffice()
         if soffice:
             subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", str(outdir), a.docx],
                            capture_output=True, timeout=180)
         pdf = next(outdir.glob("*.pdf"), None)
         if pdf:
-            imgs = _pdf_to_png(pdf, outdir, a.render)
+            imgs, total_pages = _pdf_to_png(pdf, outdir, a.render or 3, render_all=bool(a.render_all))
             if imgs:
-                report["render"] = {"pdf": str(pdf), "pages": imgs}
+                report["render"] = {
+                    "temp_dir": str(outdir),
+                    "pdf": str(pdf),
+                    "total_pages": total_pages,
+                    "pages": imgs,
+                    "cleanup_hint": "渲染预览位于系统临时目录（24 小时自动清理），勿复制到案件同步目录",
+                }
                 report["notes"].append("LibreOffice 无楷体等中文字体时会回退显示；字体以 XML 检查结果为准。"
                                        "目录与页码域在 Word 打开后更新。")
             else:
-                report["render"] = {"pdf": str(pdf), "pages": []}
+                report["render"] = {"temp_dir": str(outdir), "pdf": str(pdf), "total_pages": total_pages, "pages": []}
                 report["warnings"].append("PDF 已生成但无法转 PNG：装 poppler（pdftoppm）或 PyMuPDF 后可出图")
         else:
             report["warnings"].append("PDF 渲染失败：" + ("未找到 soffice" if not soffice

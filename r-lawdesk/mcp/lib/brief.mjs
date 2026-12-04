@@ -1,6 +1,6 @@
-// r-lawdesk · 工作流简报
+// r-lawdesk · 工作流简报（L1/L2/L3 三档分级版）
 // 目的：把「SKILL.md 全文 + workflow 全文 + registry + spec + style」约 40–55KB 的装配，
-// 换成一次工具调用返回的 1–2KB：路由到哪个技能/哪一步、该读哪些文件、小标题清单。
+// 换成一次工具调用返回的 1–2KB：先定重量级（L1 极速 / L2 常规 / L3 重案），再给最小必要路径与规则。
 // 只读技能目录、不写文件；找不到技能或匹配不到文书类型时给候选，不猜。
 
 import fs from 'node:fs';
@@ -10,17 +10,17 @@ import { fileURLToPath } from 'node:url';
 import { UserError } from './store.mjs';
 
 const SKILLS = {
-  casebench: { dir: 'lawdesk-casebench', label: '案件管理', entry: 'python scripts/bench.py brief --case <案件根>（开工先跑）' },
-  material: { dir: 'lawdesk-material-prep', label: '材料预处理', entry: 'python scripts/inventory.py <材料目录>（盘点）' },
-  research: { dir: 'lawdesk-research-analysis', label: '法律检索与分析', entry: 'python scripts/ra_init.py（建 RA 包）' },
+  casebench: { dir: 'lawdesk-casebench', label: '案件管理', entry: 'python scripts/bench.py brief --case <案件根> --compact [--topic <事项>]' },
+  material: { dir: 'lawdesk-material-prep', label: '材料预处理', entry: 'S档(≤5份清晰件)直读免转换；M/L档跑 scripts/inventory.py' },
+  research: { dir: 'lawdesk-research-analysis', label: '法律检索与分析', entry: 'L1靶向直查免建目录；L2/L3用 scripts/ra_init.py --mode standard|heavy' },
   drafting: { dir: 'lawdesk-drafting', label: '文书生成', entry: '' },
 };
 
 const DRAFT_STEPS = [
-  ['1', '01-madman.md', '狂想者'],
-  ['2', '02-architect.md', '建筑师'],
-  ['3', '03-carpenter.md', '木匠'],
-  ['4', '04-judge.md', '法官'],
+  ['1', '01-madman.md', '搜集'],
+  ['2', '02-architect.md', '架构'],
+  ['3', '03-carpenter.md', '起草'],
+  ['4', '04-judge.md', '把关'],
 ];
 const STYLE = [
   ['00', '00-目标识别.md'],
@@ -30,14 +30,26 @@ const STYLE = [
 ];
 const CONTRACT_SPECS = new Set(['contract-drafting', 'agency-contract']);
 const PUBLIC_SPECS = new Set(['wechat-article']);
+const HEAVY_SPECS = new Set(['legal-opinion-vi', 'case-research-report', 'case-strategy', 'bond-bookbuilding-opinion']);
+const LIGHT_SPECS = new Set(['filing-forms']);
 
 // 任务关键词 → 技能（按 01→02→03→04 流程顺序）
 const ROUTES = [
   ['casebench', ['案件', '建案', '接手', '续接', '状态', '笔记', '期限', '待办', '归档', '定稿', '工时', '卷宗', 'matter']],
   ['material', ['材料', '扫描', 'ocr', '转换', '抽取', '核对金额', '核数', '时间轴', '证据目录', '盘点', '页数']],
-  ['research', ['法条', '条文', '法规', '类案', '案例', '检索', '研判', '胜诉', '胜算', '站得住', '能不能起诉', '风险', '合规', '隐债', '债务', '效力', '解释']],
+  ['research', ['咨询', '法条', '条文', '法规', '类案', '案例', '检索', '研判', '胜诉', '胜算', '站得住', '能不能起诉', '风险', '合规', '隐债', '债务', '效力', '解释', '代付', '注意事项']],
   ['drafting', ['起诉状', '答辩状', '代理词', '上诉状', '质证', '执行申请', '管辖权异议', '意见书', '律师函', '催告函', '催款函', '备忘录', '合同', '协议', '方案', '报告', '公众号', '回复', '微信', '邮件', '承诺', '声明', '起草']],
 ];
+
+const LIGHT_HINTS = /(微信|邮件|短回复|日常咨询|简单问|咨询一下|回个微信|回个邮件|怎么回复|注意事项|口头咨询|帮我答复)/i;
+const HEAVY_HINTS = /(尽调|尽职调查|重大诉讼|提交法院|国资报审|类案检索报告|法律意见书|应诉方案|处置方案|报审议案|簿记建档|全面核查|深度研判)/i;
+const MATERIAL_HEAVY_HINTS = /(扫描件|ocr|批量|转换件|核对金额|核数|盘点)/i;
+
+const TIER_GUIDE = {
+  light: '【执行档位：L1 极速档（目标 2–5 分钟）】靶向核验 1–3 个变动/关键点，主会话直查直出；不建 RA/AA/工作底稿目录，不存原始 JSON，不写任务单与 v1~v3，不跑 style_guard 落盘日志；收工仅 bench.py quick-note 记 1 条 qa 笔记（免改 _case_state.json、免 validate、免写 WORKLOG）。',
+  standard: '【执行档位：L2 常规档（目标 10–20 分钟）】S 档材料直读，研判合为单份《研判底稿.md》（不存原始 JSON），文书合并构思与起草（≤3000 字主会话直出），1 轮实质把关 + 定稿前 1 次机检；收工只登记最终交付件与待办期限 + 1 条笔记 + 简短 WORKLOG（≤8 行）。',
+  heavy: '【执行档位：L3 重案/交付档】精简为最多 2 份研判核心文档（无原始响应 JSON；核心引用案例核对全文）；最多 1 轮实质把关（主会话核对或 1 次隔离审查，二选一不叠加）+ 1 轮出厂机检；严禁在案件目录残留 _logs/、render_v* 与临时脚本。',
+};
 
 function homeRoots(name) {
   const home = os.homedir();
@@ -94,7 +106,7 @@ function workflowFiles(root) {
   return fs.readdirSync(dir)
     .filter((f) => /^\d+[-_].*\.md$/i.test(f))
     .sort()
-    .map((f) => ({ name: f, path: path.join(dir, f), heads: headings(path.join(dir, f)).slice(0, 8) }));
+    .map((f) => ({ name: f, path: path.join(dir, f), heads: headings(path.join(dir, f)).slice(0, 6) }));
 }
 
 /** 抽取 SKILL.md 里「纪律/总纲/禁止/全局规则」小节的条目，压成清单（不返回全文）。 */
@@ -109,9 +121,9 @@ function hardRules(root) {
     const b = line.match(/^(?:[-*]|\d+\.)\s+(.+)/);
     if (!b) continue;
     const t = b[1].replace(/\*\*/g, '').trim();
-    out.push(t.length > 120 ? `${t.slice(0, 120)}…` : t);
+    out.push(t.length > 100 ? `${t.slice(0, 100)}…` : t);
   }
-  return out.slice(0, 10);
+  return out.slice(0, 6);
 }
 
 function inferSkills(task) {
@@ -123,6 +135,17 @@ function inferSkills(task) {
     if (hit.length) hits.push({ skill, hit });
   }
   return hits;
+}
+
+function inferTier(args, matchedSpecId = null) {
+  const explicit = String(args?.tier || '').trim().toLowerCase();
+  if (['light', 'standard', 'heavy'].includes(explicit)) return explicit;
+  const text = `${args?.task || ''} ${args?.document || ''}`.trim();
+  if (matchedSpecId && HEAVY_SPECS.has(matchedSpecId)) return 'heavy';
+  if (HEAVY_HINTS.test(text)) return 'heavy';
+  if (matchedSpecId && LIGHT_SPECS.has(matchedSpecId)) return 'light';
+  if (!matchedSpecId && !MATERIAL_HEAVY_HINTS.test(text) && LIGHT_HINTS.test(text)) return 'light';
+  return 'standard';
 }
 
 function disambiguationHints(reg, query, matchedIds = []) {
@@ -143,16 +166,11 @@ function skillBrief(skill, args) {
   const root = pickRoot(meta.dir, args.skill_dir);
   const wfs = workflowFiles(root);
   const lines = [`【${meta.label}】${meta.dir}`];
-  lines.push(`技能入口：${path.join(root, 'SKILL.md')}（只按需查，不整份读）`);
+  lines.push(`技能入口：${path.join(root, 'SKILL.md')}（按需查，不整份读）`);
   if (meta.entry) lines.push(`入口命令：${meta.entry}`);
   for (const wf of wfs) {
     lines.push(`  ${wf.name}：${wf.path}`);
     if (wf.heads.length) lines.push(`     要点：${wf.heads.join(' / ')}`);
-  }
-  const refs = path.join(root, 'references');
-  if (fs.existsSync(refs)) {
-    const names = fs.readdirSync(refs).filter((f) => f.endsWith('.md')).slice(0, 4);
-    if (names.length) lines.push(`  参考（按需）：${names.map((n) => path.join(refs, n)).join('；')}`);
   }
   const rules = hardRules(root);
   if (rules.length) {
@@ -160,6 +178,30 @@ function skillBrief(skill, args) {
     for (const r of rules) lines.push(`   - ${r}`);
   }
   return { skill, root, workflows: wfs, text: lines.join('\n') };
+}
+
+function lightConsultationBrief(args) {
+  const resRoot = pickRoot(SKILLS.research.dir, args.skill_dir);
+  const drRoot = pickRoot(SKILLS.drafting.dir, args.skill_dir);
+  const cbRoot = pickRoot(SKILLS.casebench.dir, args.skill_dir);
+  const quickSpec = path.join(resRoot, 'specs', 'quick-answer.md');
+  const chatStyle = path.join(drRoot, 'style', '01-对外沟通.md');
+  const benchPy = path.join(cbRoot, 'scripts', 'bench.py');
+  const lines = [
+    TIER_GUIDE.light,
+    `靶向核验规范（按需）：${quickSpec}`,
+    `即时沟通文风（只看第五节 T1-C）：${chatStyle}`,
+    `案件内极速开工/收工：python "${benchPy}" brief --case <案件根> --compact --topic <事项> ；收工仅 quick-note`,
+    '无需加载完整四步/五步 workflow；仅在发现重大材料或改要正式 Word 意见书时升档为 L2/L3。',
+  ];
+  return {
+    text: lines.join('\n'),
+    data: {
+      tier: 'light',
+      skills: ['quick-answer', 'chat-reply'],
+      paths: { quick_spec: quickSpec, chat_style: chatStyle, bench: benchPy },
+    },
+  };
 }
 
 function matchSpec(reg, q) {
@@ -177,14 +219,12 @@ function matchSpec(reg, q) {
     } else if (trigs.some((t) => t.toLowerCase() === ql)) {
       score = 95;
     } else {
-      // query 包含触发词（长触发词更具体，如「要素式起诉状」>「起诉状」）
       const contained = trigs.filter((t) => t && t.length >= 2 && ql.includes(t.toLowerCase()));
       if (contained.length) {
         score = 70 + Math.min(20, Math.max(...contained.map((t) => t.length)));
       } else if (name.length >= 2 && ql.includes(nl)) {
         score = 70 + Math.min(20, name.length);
       } else if (query.length >= 2 && (trigs.some((t) => t.toLowerCase().includes(ql)) || nl.includes(ql))) {
-        // query 只是多个触发词/名称的短子串（如「合同」「方案」）：同分 50，触发歧义提示
         score = 50;
       }
     }
@@ -235,9 +275,9 @@ function draftingCandidates(root, reg, task = '') {
   const names = Object.entries(reg.specs || {}).map(([id, s]) => `${s.name}(${id})`);
   const hints = disambiguationHints(reg, task);
   const lines = [
-    `【文书生成】${SKILLS.drafting.dir}（需先确定文书类型）`,
+    `【文书生成】${SKILLS.drafting.dir}（需先确定文书类型；若为微信/日常邮件短回复，直接走 L1 即时沟通档，无需选 Spec）`,
     `可选 Spec：${names.join('、')}`,
-    '确定后调 workflow_brief(document="<名称或id>") 拿 Spec 与四步文件。',
+    '确定后调 workflow_brief(document="<名称或id>") 拿 Spec 与精简步骤。',
   ];
   if (hints.length) lines.push(`消歧提示：${hints.join('；')}`);
   return {
@@ -255,6 +295,7 @@ function styleTarget(specId) {
 function draftingBrief(args, preloaded = null) {
   const { root, regFile, reg } = preloaded || loadDraftRegistry(args.skill_dir);
   const hit = args._hit || matchSpec(reg, args.document);
+  const tier = inferTier(args, hit.id);
   const stage = String(args.stage || 'all').trim();
   if (!['all', '0', '1', '2', '3', '4'].includes(stage)) {
     throw new UserError('stage 只能是 all / 0 / 1 / 2 / 3 / 4');
@@ -268,31 +309,31 @@ function draftingBrief(args, preloaded = null) {
   const styles = STYLE.map(([n, file]) => ({ key: n, path: path.join(root, 'style', file), exists: fs.existsSync(path.join(root, 'style', file)) }));
 
   const lines = [];
+  if (!args._omitTierHeader) lines.push(TIER_GUIDE[tier]);
   lines.push(`【文书生成】${hit.name}（spec: ${hit.id}）`);
   lines.push(`文风：${styleTarget(hit.id)}`);
   if (hit.spec?.renderer) lines.push(`渲染器：${hit.spec.renderer}${hit.spec.template ? `；模板：${hit.spec.template}` : ''}`);
   lines.push(`Spec：${specFile}`);
   if (specHeads.length) lines.push(`  Spec 小节：${specHeads.join(' / ')}`);
-  const want = stage === 'all' ? ['1', '2', '3', '4'] : [stage];
+  const want = stage === 'all' ? (tier === 'light' ? ['3', '4'] : ['1', '2', '3', '4']) : [stage];
   for (const s of steps) {
     if (!want.includes(s.step)) continue;
-    const short = s.heads.length ? s.heads.slice(0, 6).join(' / ') : '（文件缺失）';
-    lines.push(`第${s.step}步 ${s.label}：${s.path}`);
-    lines.push(`  要点：${short}`);
+    const short = s.heads.length ? s.heads.slice(0, 4).join(' / ') : '（文件缺失）';
+    lines.push(`第${s.step}步 ${s.label}：${s.path}（${short}）`);
   }
-  if (stage === '0' || stage === 'all') lines.push(`第0步 目标识别：${styles[0].path}`);
   const styleFile = PUBLIC_SPECS.has(hit.id) ? styles[2] : styles[1];
   if (!CONTRACT_SPECS.has(hit.id)) lines.push(`文风包：${styleFile.path}`);
-  lines.push(`交付前检核：${styles[3].path}（先跑 style_guard.py，只查命中项，不预先通读）`);
+  lines.push(`定稿检核：${styles[3].path}（定稿前跑 1 次 style_guard.py，终端看结论不落 _logs/）`);
   const rules = hardRules(root);
   if (rules.length) {
-    lines.push('硬规则（全文见 SKILL.md 全局规则）：');
+    lines.push('硬规则：');
     for (const r of rules) lines.push(`  - ${r}`);
   }
 
   return {
     text: lines.join('\n'),
     data: {
+      tier,
       skill: 'drafting',
       skill_root: root,
       spec_id: hit.id,
@@ -313,7 +354,7 @@ function draftingBrief(args, preloaded = null) {
 
 /**
  * 返回 { text, data }：text 给模型看（短），data 给面板/调用方（结构化）。
- * 参数：document（文书类型）、task（自然语言任务，用于路由）、skill（指定技能）、stage、skill_dir。
+ * 参数：document（文书类型）、task（自然语言任务，用于路由）、skill（指定技能）、stage、tier、skill_dir。
  */
 export function workflowBrief(args = {}) {
   const data = { skills: [] };
@@ -332,7 +373,8 @@ export function workflowBrief(args = {}) {
       return draftingCandidates(loaded.root, loaded.reg, args.task);
     }
     const b = skillBrief(map[key], args);
-    return { text: b.text, data: { skill: map[key], skill_root: b.root, paths: { skill: path.join(b.root, 'SKILL.md'), workflow: b.workflows.map((w) => w.path), references: path.join(b.root, 'references') } } };
+    const tier = inferTier(args);
+    return { text: `${TIER_GUIDE[tier]}\n\n${b.text}`, data: { tier, skill: map[key], skill_root: b.root, paths: { skill: path.join(b.root, 'SKILL.md'), workflow: b.workflows.map((w) => w.path), references: path.join(b.root, 'references') } } };
   }
 
   if (args.document) return draftingBrief(args);
@@ -341,13 +383,29 @@ export function workflowBrief(args = {}) {
   if (!routes.length) {
     throw new UserError('请给 document（文书类型）或 task（一句话任务）或 skill（casebench/material/research/drafting）');
   }
-  const lines = [];
+
+  // 先探测是否命中了明确文书 Spec，用来辅助定级
+  let loadedDraft = null;
+  let matchedDraft = null;
+  if (routes.some((r) => r.skill === 'drafting')) {
+    loadedDraft = loadDraftRegistry(args.skill_dir);
+    matchedDraft = tryMatchSpecFromTask(loadedDraft.reg, args.task);
+  }
+  const tier = inferTier(args, matchedDraft?.hit?.id || null);
+
+  // L1 极速档：直接走极简短路径，不倾倒四步/五步重清单
+  if (tier === 'light' && !matchedDraft?.hit) {
+    return lightConsultationBrief(args);
+  }
+
+  data.tier = tier;
+  const lines = [TIER_GUIDE[tier]];
   for (const r of routes) {
     if (r.skill === 'drafting') {
-      const loaded = loadDraftRegistry(args.skill_dir);
-      const m = tryMatchSpecFromTask(loaded.reg, args.task);
+      const loaded = loadedDraft || loadDraftRegistry(args.skill_dir);
+      const m = matchedDraft || tryMatchSpecFromTask(loaded.reg, args.task);
       if (m?.hit) {
-        const db = draftingBrief({ ...args, _hit: m.hit }, loaded);
+        const db = draftingBrief({ ...args, _hit: m.hit, _omitTierHeader: true }, loaded);
         lines.push(db.text);
         data.skills.push(db.data);
       } else if (m?.ambiguous) {

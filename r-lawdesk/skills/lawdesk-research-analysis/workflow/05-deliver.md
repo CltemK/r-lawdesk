@@ -1,26 +1,15 @@
-# 第五步 成果
+# 第五步 成果落盘与衔接（大瘦身：零 JSON、最多 2 份文档）
 
-## 成果包
-- 检索：`python3 scripts/ra_init.py --case <案件根> --kind research --title "……"` 建立 `03_研究与分析/RA-NNNN_标题/`（常法案件落事项 `02_律师工作/` 或 `04_专项意见/`），内含 `问题卡.md`、`检索账本.md`、`结果.md`（入选材料清单）、`原始响应/`（去除账号凭据后的数据库返回，便于复核）。
-- 分析：`--kind analysis` 建立 `03_研究与分析/AA-NNNN_标题/`（诉讼：AA 与 RA 同目录），内含 `要件对照表.md`、`结论卡.md`。
-- 完成后用 lawdesk-casebench 登记：`bench.py artifact register --kind research|analysis --path <主文件> --title … [--inputs RA-…,PR-…]`；把成果挂到争点：`issue link --issue ISS-… --ref RA-…`，并更新争点立场 `--position`。
-- 笔记：`note --type strategy`（形成策略或口径时）或 `qa`，只写结论摘要与成果路径。
+## 按档位落盘（彻底告别十文件碎片包）
 
-## 交付形态（按用户目标选择，不必每次出正式报告）
-| 形态 | 模板 |
-|---|---|
-| 分析底稿（供 lawdesk-drafting 或团队使用） | `legacy/legal-case-analysis/references/analysis-engine-boundary.md` 第四节“法律分析底稿”九部分 |
-| 简版咨询答复 | `templates/simple-consultation-answer.md` |
-| 内部分析报告 | `templates/legal-analysis-report.md` |
-| 客户说明版 | `templates/client-summary.md` |
-| 检索任务清单 | `templates/legal-research-query-list.md` |
-
-长期、多轮迭代的案件：按 `legacy/legal-case-analysis/references/iteration-context.md` 的分层与迭代原则，并以 lawdesk-casebench 的笔记与失效检测接续。
+| 档位 | 落盘文件 | 登记方式 |
+|---|---|---|
+| **L1 极速档** | **不建 RA/AA 目录**；直接回复，或由主会话按 T1-C 直接出微信/邮件（事项目录可选留 1 份 `咨询答复.md`） | 仅 `bench.py quick-note` 记 1 条 `qa` 笔记；**不写 `_case_state.json` 和 `WORKLOG.md`** |
+| **L2 常规档** | **单文件** `研判底稿.md`（或用 `ra_init.py --mode standard` 生成单一文件），一文包含：问题与前提、关键依据核验简表、分析与结论、风险与缺口 | 若后续直接出文书，可只登记最终文书 `FN`；纯研判交付则登记该文件 1 条 `AA`/`RA` + 1 条笔记 |
+| **L3 重案/交付档** | 精简目录（`ra_init.py --mode heavy`），**最多 2 份核心文档**：① `检索核验.md`（问题 + 检索简账 + 入选依据核验表）；② `法律分析.md`（要点结论 + 要件/合规分析 + 最坏风险 + 行动建议）。下载的裁判文书原文 PDF/DOCX 可放同目录 `案例原文/`，**严禁建 `原始响应/` 存数十个 JSON** | 登记主文件 1 条 `RA` / 1 条 `AA` + 争点关联 + 1 条简短笔记 |
 
 ## 回复用户
-- 结论先行：简要结论、主要依据（标注效力层级与核验状态）、主要风险、需确认事项。
-- 标准档以上在末尾附账本摘要（通道、查询组数、入选数、零命中、限制）；用户要求透明过程时给完整账本。
-- 正式报告附“审查三问”：对立定性检索了没有；每路查询词与执行中的改动是否可见；被引用材料是原文还是摘要。
 
-## 不在案件中
-在 `/home/claude/<事项>/` 按同样结构生成，把结论卡与账本作为交付物。
+- **结论先行**：直接给判断、关键依据（标层级与核验状态）、核心风险与下一步确认项。
+- 不贴长篇检索账本或几十条过程日志；L3 仅在文末用 2–3 行交代检索范围、零命中项与局限边界即可。
+- 需出具正式 Word 文书时，将核心结论与依据直接转入 `lawdesk-drafting`，不在文书中出现内部编号或作业自证腔。

@@ -31,7 +31,7 @@ import { replyContext, replyPreview, replySend, signaturePreview, styleCheck } f
 import { refreshUpdate, updateState, updateText } from './lib/update.mjs';
 import { PROVIDERS as QUOTA_PROVIDERS, importQuotaAccounts, quotaAccounts, quotaAll, quotaText, saveQuotaAccounts } from './lib/ai-quota.mjs';
 
-const SERVER_INFO = { name: 'r-lawdesk', version: '1.4.0' };
+const SERVER_INFO = { name: 'r-lawdesk', version: '1.4.1' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BOARD_URI = 'ui://r-lawdesk/board.html';
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -669,7 +669,8 @@ const TOOLS = [
         document: S('文书类型/触发词/Spec id（如 律师函、起诉状、contract-drafting）'),
         task: S('一句话任务（自动路由 casebench/material/research/drafting，含明确文书名时一步直达 Spec）'),
         skill: S('指定技能：casebench / material / research / drafting'),
-        stage: { type: 'string', enum: ['all', '0', '1', '2', '3', '4'], description: '文书步骤（0 定目标/1 狂想者/2 建筑师/3 木匠/4 法官，默认 all）' },
+        stage: { type: 'string', enum: ['all', '0', '1', '2', '3', '4'], description: '文书步骤（0 定目标/1 搜集/2 架构/3 起草/4 把关，默认 all）' },
+        tier: { type: 'string', enum: ['auto', 'light', 'standard', 'heavy'], description: '任务重量级（auto 自动判定 / light L1 极速 / standard L2 常规 / heavy L3 重案）' },
         skill_dir: S('可选：技能目录绝对路径'),
       },
     },

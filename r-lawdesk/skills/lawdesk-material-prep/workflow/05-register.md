@@ -1,12 +1,14 @@
-# 第五步 登记（lawdesk-casebench 案件）
+# 第五步 登记（只记基准成果，不刷流水账）
 
-1. 成果登记：`python3 <lawdesk-casebench>/scripts/bench.py artifact register --case <案件根> --kind prep --path "90_转换件/_抽取/事实卡.md" --title "事实卡"`；时间轴、主体表、金额表、核数记录同样登记。
-2. 关键事实入账：对后续论证必需的事实逐条 `fact add`：
-   - 原件记载且已回原件核对：`--kind material_record --source <原件相对路径> --locator <第x页/第x条> --verified`
-   - 当事人陈述：`--kind party_statement`
-   - 推断：`--kind model_inference`
-   不必把事实卡全部入账；入账的是会被争点、文书引用的事实。
-3. 疑点与缺口：`task add` 登记需要客户补充或核实的事项；影响争点的用 `issue link --gap` 挂到争点上。
-4. 笔记：追加一条 `document` 类型笔记：处理了哪些材料、主要发现、疑点数量、成果路径。
+- **S 档**：跳过登记。
+- **M 档**：
+  1. 只登记 1 个主成果：`bench.py artifact register --case <案件根> --kind prep --path "<材料摘要与核数.md>" --title "材料摘要与核数"`（**不再对每份转换件、清单、报告逐个登记 `PR-`**）。
+  2. 需客户补充的关键缺口用 `task add` 登记；有明确期限的用 `deadline add` 登记。
+  3. 追记 1 条 `document` 笔记（份数、核数核心结论、主要缺口、成果路径）。
+  4. **免逐条 `fact add`**（事实已沉淀在《材料摘要与核数.md》中带页码可查）。
+- **L 档**：
+  1. 登记核心汇总表/核数记录为 `PR-`（仍不对零散中间转换件逐个登记）。
+  2. 仅将决定重大争点走向的核心原件事实（通常 ≤10 条）按需 `fact add`；其余留在《事实卡.md》备查。
+  3. 缺口入 `task add`，追记 1 条 `document` 笔记。
 
-不在案件中时：跳过登记，把四张表和核数记录作为交付物。
+不在案件中时跳过登记，直接交付摘要与核数文件。

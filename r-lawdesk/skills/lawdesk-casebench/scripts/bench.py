@@ -424,11 +424,24 @@ def cmd_stale(a):
     out(stale_report(root, st))
 
 
+def _trunc(s: str, limit: int = 180) -> str:
+    s = str(s or "").strip()
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
+def _match_topic(topic: str, *texts) -> bool:
+    if not topic:
+        return True
+    toks = [t for t in re.split(r"[\s,，、/_-]+", topic.lower()) if t]
+    joined = " ".join(str(x or "") for x in texts).lower()
+    return any(tok in joined for tok in toks)
+
+
 def cmd_brief(a):
     root = resolve_root(a.case)
     m, st, _ = load(root)
     notes = (root / NOTES).read_text(encoding="utf-8") if (root / NOTES).exists() else ""
-    entries = re.split(r"\n(?=\[\d{4}-\d{2}-\d{2})", notes)
+    entries = [e.strip() for e in re.split(r"\n(?=\[\d{4}-\d{2}-\d{2})", notes) if e.strip()]
     t = dt.date.today()
     dls = []
     for d in st.get("deadlines", []):
@@ -439,19 +452,73 @@ def cmd_brief(a):
         except ValueError:
             left = None
         dls.append({**d, "days_left": left})
+    dls = sorted(dls, key=lambda d: d["date"])
+
+    topic = getattr(a, "topic", None) or ""
+    full = bool(getattr(a, "full", False))
+    compact = bool(getattr(a, "compact", False)) or (not full and m["matter"].get("type") == "counsel")
+
+    if compact:
+        urgent_dls = [d for d in dls if d["days_left"] is None or d["days_left"] <= 7 or not d.get("verified")]
+        issues = [
+            {"id": i["issue_id"], "title": i["title"], "position": _trunc(i["current_position"]["summary"], 140)}
+            for i in st["issues"]
+            if i["status"] == "active" and _match_topic(topic, i["title"], i["current_position"]["summary"])
+        ]
+        tasks = [
+            {"id": x["item_id"], "title": _trunc(x["title"], 120), "due": x.get("due")}
+            for x in st["pending_items"]
+            if x["status"] == "open" and _match_topic(topic, x["title"])
+        ]
+        matched_notes = [e for e in entries if _match_topic(topic, e)] if topic else entries
+        arts = [
+            {"id": x["artifact_id"], "title": x["title"], "path": x["path"]}
+            for x in st["artifacts"]
+            if _match_topic(topic, x["title"], x["path"])
+        ][-5:]
+        sr = stale_report(root, st)
+        out({
+            "mode": "compact",
+            "topic": topic or None,
+            "matter": {"name": m["matter"]["name"], "type": m["matter"].get("type"), "client": m["engagement"].get("client")},
+            "urgent_deadlines": urgent_dls,
+            "open_deadlines_total": len(dls),
+            "open_issues": issues[-5:],
+            "open_tasks": tasks[-8:],
+            "recent_artifacts": arts,
+            "last_notes": [_trunc(e, 260) for e in matched_notes[-3:]],
+            "stale_counts": {
+                "artifacts": len(sr["stale_artifacts"]),
+                "reviews": len(sr["stale_reviews"]),
+                "missing": len(sr["missing_files"]),
+            },
+        })
+        return
+
     out({
+        "mode": "full",
         "matter": m["matter"], "engagement": m["engagement"], "procedure": m["procedure"],
         "case_tier": m.get("governance", {}).get("case_tier"),
         "open_issues": [{"id": i["issue_id"], "title": i["title"], "position": i["current_position"]["summary"],
                          "gaps": i.get("evidence_gaps", [])} for i in st["issues"] if i["status"] == "active"],
         "open_tasks": [t_ for t_ in st["pending_items"] if t_["status"] == "open"],
-        "deadlines": sorted(dls, key=lambda d: d["date"]),
+        "deadlines": dls,
         "facts": {k: sum(1 for f in st["facts"] if f["kind"] == k) for k in FACT_KINDS},
         "unverified_facts": [f["fact_id"] for f in st["facts"] if not f.get("verified")],
         "artifacts": [{"id": x["artifact_id"], "title": x["title"], "path": x["path"]} for x in st["artifacts"][-10:]],
-        "last_notes": entries[-3:] if len(entries) > 1 else [],
+        "last_notes": entries[-3:] if len(entries) >= 1 else [],
         **stale_report(root, st),
     })
+
+
+def cmd_quick_note(a):
+    """L1 极速收工：仅追加 1 条精简 qa 笔记到 00-案件笔记.md，不改 _case_state.json。"""
+    a.type = "qa"
+    if not hasattr(a, "premise"):
+        a.premise = None
+    if not hasattr(a, "risk"):
+        a.risk = None
+    cmd_note(a)
 
 
 def cmd_validate(a):
@@ -680,6 +747,209 @@ def cmd_board(a):
     out({"status": "ok", "file": "00-待办与期限.md"})
 
 
+# ---------------------------------------------------------------- 中间件安全清理
+PROTECTED_DIR_NAMES = {
+    "01_客户文件", "01_委托材料", "02_客户提供", "06_对方提交", "07_法院文件",
+    "01 - 🤝 委托材料", "04 - 📤 客户提供", "05 - 📎 证据材料",
+    "07 - 📥 对方提交", "08 - 🏛️ 法院送达",
+    "发出文件", "定稿", "案例原文",
+}
+PROTECTED_FILES = {
+    MATTER, STATE, NOTES, "00-案件信息.md", "00-项目信息.md",
+    "00-工时记录.md", "00-待办与期限.md", "WORKLOG.md",
+}
+SAFE_TEMP_DIR_EXACT = {"_logs", "_tmp", "_pages", "_pdf_pages", "_render", "render_png", "原始响应", "__pycache__"}
+SAFE_TEMP_DIR_RE = re.compile(r"^(_preview.*|_qa_render.*|render_v\d+.*|render_png.*|_.*解包.*)$", re.I)
+IMAGE_ONLY_DUMP_DIR_RE = re.compile(r"(PNG|识读图|页图|页面图)$", re.I)
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+SAFE_TEMP_FILE_RE = re.compile(
+    r"^(bench_brief\.txt|validate\.txt|style_guard.*\.(txt|json)|worklog_entry.*\.md|"
+    r"dryrun_.*\.docx|~\$.*|"
+    r"(extract_|worklog_append|make_v\d+|verify_independent|tmp_).*\.py)$",
+    re.I,
+)
+ARCHIVE_DRAFT_DIR_NAMES = {
+    "10-素材与提纲", "20-过程稿", "30-自查与复核",
+    "微信答复工作底稿", "批注底稿", "批注工作底稿", "审查底稿",
+}
+
+
+def _is_image_only_dir(p: Path) -> bool:
+    files = [f for f in p.rglob("*") if f.is_file()]
+    return bool(files) and all(f.suffix.lower() in IMAGE_EXTS for f in files)
+
+
+def _dir_stats(p: Path) -> tuple[int, int]:
+    if p.is_file():
+        try:
+            return 1, p.stat().st_size
+        except OSError:
+            return 1, 0
+    cnt, total = 0, 0
+    for f in p.rglob("*"):
+        if f.is_file():
+            cnt += 1
+            try:
+                total += f.stat().st_size
+            except OSError:
+                pass
+    return cnt, total
+
+
+def _is_protected_path(rel_parts: tuple[str, ...], readonly_roots: set[str]) -> bool:
+    if not rel_parts:
+        return True
+    if rel_parts[0] in readonly_roots:
+        return True
+    if any(part in PROTECTED_DIR_NAMES for part in rel_parts):
+        return True
+    if len(rel_parts) == 1 and (rel_parts[0] in PROTECTED_FILES or rel_parts[0].startswith("WORKLOG-archive-")):
+        return True
+    return False
+
+
+def _has_final_deliverable(anchor: Path) -> bool:
+    """向上两层内是否存在非空的 发出文件/ 或 定稿/ 目录，用于 archive 档二次安全保护。"""
+    for cand_base in (anchor.parent, anchor.parent.parent):
+        for fname in ("发出文件", "定稿"):
+            d = cand_base / fname
+            if d.is_dir() and any(x.is_file() for x in d.rglob("*")):
+                return True
+    return False
+
+
+def cmd_clean(a):
+    """安全清理案件目录中的中间件垃圾。默认 --dry-run 只预览不删除，加 --apply 才执行。"""
+    import shutil
+    root = resolve_root(a.case)
+    m, _, _ = load(root)
+    readonly_roots = set(m.get("layout", {}).get("readonly_dirs", []))
+    scan_root = (root / a.scope).resolve() if a.scope else root
+    try:
+        scan_root.relative_to(root)
+    except ValueError:
+        die(f"--scope 必须位于案件目录内：{a.scope}")
+    if not scan_root.exists():
+        die(f"扫描目录不存在：{scan_root}")
+
+    cutoff = time.time() - max(0, int(a.days)) * 86400
+    targets: list[tuple[str, Path, int, int]] = []
+    claimed_dirs: list[Path] = []
+
+    def under_claimed(p: Path) -> bool:
+        return any(c == p or c in p.parents for c in claimed_dirs)
+
+    for cur_str, dirnames, filenames in os.walk(scan_root):
+        cur = Path(cur_str)
+        rel_cur = cur.relative_to(root).parts
+        if cur != root and _is_protected_path(rel_cur, readonly_roots):
+            dirnames[:] = []
+            continue
+        if under_claimed(cur):
+            dirnames[:] = []
+            continue
+
+        keep_dirs = []
+        for dname in sorted(dirnames):
+            dp = cur / dname
+            rel_d = dp.relative_to(root).parts
+            if _is_protected_path(rel_d, readonly_roots):
+                continue
+            cat = None
+            if dname in SAFE_TEMP_DIR_EXACT or SAFE_TEMP_DIR_RE.match(dname):
+                if dname in ("_pages", "_pdf_pages", "_render", "render_png") or SAFE_TEMP_DIR_RE.match(dname):
+                    cat = "render_preview_or_pages"
+                elif dname == "原始响应":
+                    cat = "raw_json_responses"
+                else:
+                    cat = "logs_and_tmp_dirs"
+            elif IMAGE_ONLY_DUMP_DIR_RE.search(dname) and _is_image_only_dir(dp):
+                cat = "render_preview_or_pages"
+            elif a.mode == "archive" and dname in ARCHIVE_DRAFT_DIR_NAMES:
+                latest_mtime = max((f.stat().st_mtime for f in dp.rglob("*") if f.is_file()), default=dp.stat().st_mtime)
+                if latest_mtime <= cutoff and _has_final_deliverable(dp):
+                    cat = "archived_process_drafts"
+            if cat:
+                fc, sz = _dir_stats(dp)
+                targets.append((cat, dp, fc, sz))
+                claimed_dirs.append(dp)
+            else:
+                keep_dirs.append(dname)
+        dirnames[:] = keep_dirs
+
+        for fname in sorted(filenames):
+            fp = cur / fname
+            rel_f = fp.relative_to(root).parts
+            if _is_protected_path(rel_f, readonly_roots):
+                continue
+            cat = None
+            if ".bak-" in fname:
+                cat = "timestamped_bak_files"
+            elif SAFE_TEMP_FILE_RE.match(fname):
+                cat = "temp_logs_and_scripts"
+            elif a.mode == "archive" and fname.endswith(".py"):
+                if fp.stat().st_mtime <= cutoff and _has_final_deliverable(fp):
+                    cat = "archived_helper_scripts"
+            if cat:
+                fc, sz = _dir_stats(fp)
+                targets.append((cat, fp, fc, sz))
+
+    summary = {}
+    total_files, total_bytes = 0, 0
+    for cat, p, fc, sz in targets:
+        s = summary.setdefault(cat, {"entries": 0, "files": 0, "mb": 0.0})
+        s["entries"] += 1
+        s["files"] += fc
+        s["mb"] = round(s["mb"] + sz / (1024 * 1024), 2)
+        total_files += fc
+        total_bytes += sz
+
+    deleted = 0
+    errors = []
+    def _rm_readonly(func, path, _exc):
+        try:
+            os.chmod(path, 0o666)
+            func(path)
+        except OSError:
+            pass
+
+    if a.apply:
+        for _, p, _, _ in targets:
+            try:
+                if p.is_dir():
+                    shutil.rmtree(p, onerror=_rm_readonly)
+                elif p.exists():
+                    try:
+                        p.unlink()
+                    except PermissionError:
+                        os.chmod(p, 0o666)
+                        p.unlink()
+                deleted += 1
+            except OSError as exc:
+                errors.append({"path": str(p.relative_to(root)), "error": str(exc)})
+
+    sample_limit = len(targets) if a.verbose else 35
+    out({
+        "status": "applied" if a.apply else "dry-run",
+        "mode": a.mode,
+        "days_threshold": a.days if a.mode == "archive" else None,
+        "case": str(root),
+        "total_entries": len(targets),
+        "total_files": total_files,
+        "total_mb": round(total_bytes / (1024 * 1024), 2),
+        "by_category": summary,
+        "deleted_entries": deleted if a.apply else 0,
+        "errors": errors,
+        "items": [
+            {"category": cat, "type": "dir" if p.is_dir() else "file", "files": fc,
+             "mb": round(sz / (1024 * 1024), 2), "path": str(p.relative_to(root))}
+            for cat, p, fc, sz in sorted(targets, key=lambda x: -x[3])[:sample_limit]
+        ],
+        "truncated": max(0, len(targets) - sample_limit),
+        "protected_note": "永不触碰只读原件目录、发出文件/定稿、状态文件、案件笔记、WORKLOG 及 90_转换件/*.md 文本件。",
+    })
+
+
 def main():
     p = argparse.ArgumentParser(description="lawdesk-casebench 案件工作台")
     p.add_argument("--actor", default=os.environ.get("BENCH_ACTOR", "claude"))
@@ -731,7 +1001,24 @@ def main():
     s = sub.add_parser("time"); s.add_argument("action", choices=["add"]); s.add_argument("--case", required=True)
     s.add_argument("--date"); s.add_argument("--span"); s.add_argument("--hours", required=True); s.add_argument("--who")
     s.add_argument("--work", required=True); s.add_argument("--rate"); s.add_argument("--output"); s.set_defaults(fn=cmd_time)
-    for name, fn in (("stale", cmd_stale), ("brief", cmd_brief), ("validate", cmd_validate), ("board", cmd_board)):
+    s = sub.add_parser("quick-note"); s.add_argument("--case", required=True)
+    s.add_argument("--question", required=True); s.add_argument("--conclusion", required=True)
+    s.add_argument("--premise"); s.add_argument("--risk"); s.add_argument("--next"); s.add_argument("--artifact")
+    s.set_defaults(fn=cmd_quick_note)
+
+    s = sub.add_parser("brief"); s.add_argument("--case", required=True)
+    s.add_argument("--compact", action="store_true"); s.add_argument("--full", action="store_true")
+    s.add_argument("--topic"); s.set_defaults(fn=cmd_brief)
+
+    s = sub.add_parser("clean"); s.add_argument("--case", required=True)
+    s.add_argument("--mode", choices=["safe", "archive"], default="safe")
+    s.add_argument("--days", type=int, default=30, help="archive 档旧过程稿天数门槛（默认 30）")
+    s.add_argument("--scope", help="可选：仅清理案件内指定子目录（相对路径）")
+    s.add_argument("--apply", action="store_true", help="真正执行删除（默认 dry-run 仅预览）")
+    s.add_argument("--verbose", action="store_true", help="列出全部候选条目（默认前 35 条）")
+    s.set_defaults(fn=cmd_clean)
+
+    for name, fn in (("stale", cmd_stale), ("validate", cmd_validate), ("board", cmd_board)):
         s = sub.add_parser(name); s.add_argument("--case", required=True); s.set_defaults(fn=fn)
 
     a = p.parse_args()

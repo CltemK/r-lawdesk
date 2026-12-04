@@ -624,6 +624,13 @@ assert.match(briefCompound.result.content[0].text, /案件管理[\s\S]*材料预
 const briefTask = await dispatch({ jsonrpc: '2.0', id: 95, method: 'tools/call', params: { name: 'workflow_brief', arguments: { task: '把扫描件整理成转换件并核对金额' } } });
 assert.ok(!briefTask.result.isError, 'workflow_brief 支持按任务路由');
 assert.match(briefTask.result.content[0].text, /材料预处理/, '任务路由到材料预处理');
+const briefLight = await dispatch({ jsonrpc: '2.0', id: 951, method: 'tools/call', params: { name: 'workflow_brief', arguments: { task: '常法客户日常咨询代付注意事项，帮我回一段微信回复' } } });
+assert.ok(!briefLight.result.isError && briefLight.result.structuredContent?.tier === 'light', '日常微信咨询自动命中 L1 极速档');
+assert.match(briefLight.result.content[0].text, /L1 极速档[\s\S]*quick-note/, 'L1 极速档返回短路径指引');
+assert.ok(Buffer.byteLength(briefLight.result.content[0].text, 'utf8') < 1600, 'L1 极速档简报短小精炼');
+const briefHeavy = await dispatch({ jsonrpc: '2.0', id: 952, method: 'tools/call', params: { name: 'workflow_brief', arguments: { task: '出具一份股权转让法律意见书' } } });
+assert.ok(!briefHeavy.result.isError && briefHeavy.result.structuredContent?.tier === 'heavy', '法律意见书自动命中 L3 重案档');
+assert.match(briefHeavy.result.content[0].text, /L3 重案/, 'L3 档位提示清晰');
 assert.ok(!list.result.tools.some((t) => t.name === 'intake_organize'), '旧一键整理已下线');
 const res = await dispatch({ jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: 'ui://r-lawdesk/board.html' } });
 assert.ok(res.result?.contents?.[0]?.text?.includes('<html'), '面板资源可读（先 npm run build）');

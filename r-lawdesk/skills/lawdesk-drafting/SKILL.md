@@ -13,44 +13,28 @@ description: 文书生成与去 AI 味文风唯一入口（第 0 步定档 → G
 
 新增文书只需新增 Spec（必要时加 Template），按 `specs/_meta-spec.md` 编写，不改 Workflow。
 
-## 一、开工
+## 一、三档执行路径（先定档，再动手）
 
-**先定路径（开工前必做）**：
-
-- **快速路径**：固定表单（授权委托书、法代证明书等 template_fill 类）、纯排版或格式调整、已定稿内容的改写、依据已齐备的直接成文——直接走下面 0–4 步。
-- **案件全流程路径**：涉及具体案件、未经处理的原始材料或实质法律判断——先查上游成果，缺什么先调用相应 Skill 补齐，再进入起草：原始材料未预处理且影响起草的，先 lawdesk-material-prep；需要新增法律检索或案件研判且无有效 RA/AA 成果的，先 lawdesk-research-analysis；在 lawdesk-casebench 托管案件中的，先运行其 `brief`。已有未失效成果直接复用，不重做；**不得由 Madman 阶段静默包办上游工作**。
-
-0. **定目标（文风的第一步，不可跳过）**：读 `style/00-目标识别.md`，按受众与载体定四档——`T1-A 诉讼文书（litigation）`、`T1-B 商业/常法文书（client）`、`T1-C 即时沟通（chat）`、`T2 公众号文章（public）`。目标决定文风包与检测器 profile，定错后面全错。合同、协议正文不适用本体系（见全局规则 7）。
-1. **识别文书类型**：查 `specs/_registry.json` 的 `triggers`，确定 `spec_id`。一次要多份（如立案材料包）时，按 registry 的 `packages` 拆成多个 spec，逐份走流程，共用一次 Madman。拿不准时问一句“这份是 X 还是 Y”，不猜。
-2. **读 Spec**：按当前步骤读取对应 `specs/<spec_id>.md` 的对应章节。Spec 与 Workflow 冲突时，以 Spec 为准；用户当次指示与 Spec 冲突时，以用户为准，并在任务单记录偏离。
-3. **定位案件**：若处于 lawdesk-casebench 托管的案件中（向上能找到 `matter.json`），先运行其 `brief`，任务目录建在 `05_法律文书/<文书名-NNN>/`（专项在 `04_文书与交付/`，常法在所属事项的 `02_律师工作/`，常法律师函在 `05_律师函/` 的对应事项内）；否则在 `/home/claude/<文书名>/` 建同样结构。
-4. **写任务单** `00-任务单.md`：spec_id、**文风目标（T1-A/T1-B/T1-C/T2）**、受众、目的（读者读完要做什么）、我方立场、用户特别指示、可用依据（FACT/RA/AA 编号或文件路径）、交付格式、截止时间。缺关键项时先问，最多一次问清。
-
-```
-<文书名-NNN>/
-  00-任务单.md
-  10-素材与提纲/   素材卡.md（Madman） · 论证蓝图.md（Architect）
-  20-过程稿/       {文书名}_v{n}.md 与对应 .docx（Carpenter + Renderer）
-  30-自查与复核/   审查记录_v{n}.md（Judge）
-```
-
-## 二、四步（细则见 workflow/ 各文件，每步开始前读对应文件和 Spec 的对应章节）
-
-| 步骤 | 读 | 产出 | 通过条件 |
+| 档位 | 适用载体 | 做法与目录 | 审查与机检 |
 |---|---|---|---|
-| **0 定目标** | `style/00-目标识别.md` | 任务单中的“文风目标 T1-A/T1-B/T1-C/T2” | 目标明确；两份内容两个载体时分稿 |
-| 1 狂想者 Madman | `workflow/01-madman.md` + Spec「搜集标准」 | `素材卡.md` | Spec 列明的必备事实、证据、依据均已找到或列为缺口 |
-| 2 建筑师 Architect | `workflow/02-architect.md` + Spec「架构标准」 | `论证蓝图.md` | 中心命题一句话；每个论点有事实与依据；Spec 要求的检查点已由用户确认 |
-| 3 木匠 Carpenter | `workflow/03-carpenter.md` + Spec「起草标准」＋ 对应文风包（`style/01-` 或 `style/02-`） | `{文书名}_v1.md` → Renderer → `.docx` | 按蓝图连续成稿，不边写边改 |
-| 4 法官 Judge | `workflow/04-judge.md` + Spec「审查标准」＋ `style/03-去AI味守则.md` | `审查记录_v1.md`，修订后 v2… | 审查清单全部通过或已标明需确认；`renderers/verify.py` 无 error；`style_guard.py` 纪律项无超限 |
+| **L1 极速通道** | 微信回复、日常邮件、短答复（≤600 字）、固定表单（授权委托书/法代证明书等） | **不建工作底稿目录、不写 `00-任务单.md`、不存 `v1/v2/v3`**；主会话一次直出（表单直接填模板） | 按 `style/01-对外沟通.md` 第五节心智自检（无 AI 作业腔、无大白话、无“它”指代法人、无内部编号）；**免跑 `style_guard` 日志落盘** |
+| **L2 常规通道** | 常规备忘录、律师函、简式意见书、一般起诉状/答辩状、常规合同（通常 ≤3000 字） | 合并搜集与架构（思路清晰直接成稿，复杂时留 1 页 `构思提纲.md`）；**主会话一次成稿**；不建四层嵌套子目录，只需工作稿 + `定稿/` | **1 轮实质核对**（主会话核事实/数据/法条 + 去 AI 味终读）+ **定稿前 1 次机检**（`style_guard.py` + `verify.py` + 渲染图抽检） |
+| **L3 重案通道** | >3000 字重大意见书、提交法院的类案检索报告、重大应诉/报审方案、长尽调/复杂诉讼文书 | 精简目录 `底稿/`（蓝图 + 工作稿）+ `定稿/`；仅多条重大路线分歧时停等确认蓝图；>3000 字可按需派 `draft-writer` | **最多 1 轮实质把关**（主会话核对 **或** 1 次隔离审查，**二选一不叠加**）+ **1 轮出厂机检**（`style_guard` + `verify.py` + 首页/表格页/末页渲染图） |
 
-**阶段不得合并或跳过。** 简单表单（授权委托书、法定代表人身份证明书）Spec 允许把 Madman 与 Architect 压缩为一张字段表，但仍须经过 Judge。
+**版本留存原则**：内部自改直接覆盖工作稿，不按每次改错字拆出 `v1/v2/v3`；只有**已对外发出**或**用户手工改过**的稿件锁定基线，再改另存新版本。
+
+**开工三步**：
+1. **定目标（T1/T2）**：读 `style/00-目标识别.md`，定四档：`T1-A 诉讼文书（litigation）`、`T1-B 商业/常法文书（client）`、`T1-C 即时沟通（chat）`、`T2 公众号（public）`。合同正文不走文风 DNA。
+2. **识别 Spec**：查 `specs/_registry.json`（grep 定位，不通读）并读对应 `specs/<spec_id>.md`。
+3. **定位落点**：L1 直接回复或落事项目录单文件；L2/L3 落 `05_法律文书/`（专项 `04_文书与交付/`，常法在事项 `02_律师工作/`，律师函在 `05_律师函/`），定稿入 `定稿/`。
+
+四步细则见 `workflow/01-madman.md` ~ `04-judge.md`（按档位合并裁剪）。
 
 ## 三、Renderer 与 Template
 
 按 Spec 的 `renderer` 字段选：`lawdesk_standard`（从零排版）/ `template_clone`（用户自备品牌母版）/ `template_fill`（固定表单）/ Markdown 直出。命令、模板清单与版式令牌见 `references/manifest.md`。
 
-交付前一律 `python3 renderers/verify.py out.docx --render 3`（lawdesk_standard 另加 `--spec lawdesk-standard`，113 项版式逐项审计须全部通过），只看结论与错误行（`2>&1 | tail -20`），完整输出落盘留路径并查看渲染图；**不得修改 `templates/` 中的母版文件**，只能复制后使用。
+交付前运行 1 次 `python3 renderers/verify.py out.docx --render 3`（`lawdesk_standard` 加 `--spec lawdesk-standard`，全部通过无 error）：渲染预览自动落系统 `%TEMP%/yc-verify/`（自动覆盖首页与末页，24 小时自动清理），终端直接看结论，**严禁在案件目录新建 `_logs/`、`render_v*` 或复制 PNG 预览图**；**不得修改 `templates/` 中的母版文件**。
 
 ## 四、全局规则（所有 Spec 共同适用）
 
