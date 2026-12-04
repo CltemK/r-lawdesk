@@ -12,25 +12,104 @@
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\install.ps1
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Desktop
+  powershell -ExecutionPolicy Bypass -File .\install.ps1 -Antigravity
+  powershell -ExecutionPolicy Bypass -File .\install.ps1 -AntigravityOnly
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -InstallDir "D:\Program Files\ZCode"
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -ZCodeAumid "<ZCode 的 AppUserModelID>"   # 自动识别失败时手动指定
 .NOTES
   任务栏归组：快捷方式指向 wscript.exe（静默启动器），默认身份与 ZCode 窗口不同，固定到任务栏后打开会出现两个图标。
   脚本把 ZCode 的 AppUserModelID 写进「ZCode 律所版」快捷方式（含已固定在任务栏的副本），窗口即归到固定图标下。
+  Antigravity 支持：检测到本机存在 ~\.gemini\config 或传入 -Antigravity / -AntigravityOnly 时，自动部署为
+  Antigravity 原生插件（MCP 侧栏/全页看板 + PreInvocation/Stop 运行态同步 + PreToolUse 底层代码只读护栏）。
 #>
 param(
   [string]$InstallDir,
   [switch]$Desktop,
+  [switch]$Antigravity,
+  [switch]$AntigravityOnly,
   [switch]$Uninstall,
   [string]$ZCodeAumid
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $launcherVbs = Join-Path $here 'lawdesk-pro\start.vbs'
+$pluginDirName = 'r-lawdesk'
 $pluginId = 'r-lawdesk@r-lawdesk-market'
 $marketplaceId = 'r-lawdesk-market'
 $shortcutName = 'ZCode 律所版.lnk'
+$agConfigRoot = Join-Path $env:USERPROFILE '.gemini\config'
+$agPluginDir = Join-Path $agConfigRoot "plugins\$pluginDirName"
+
+function Write-Utf8NoBom([string]$Path, [string]$Text) {
+  [System.IO.File]::WriteAllText($Path, $Text, [System.Text.UTF8Encoding]::new($false))
+}
+
+function Install-AntigravityPlugin {
+  $serverMjs = Join-Path $here "$pluginDirName\mcp\server.mjs"
+  $runningMjs = Join-Path $here "$pluginDirName\hooks\running.mjs"
+  $guardMjs = Join-Path $here "$pluginDirName\hooks\plugin-guard.mjs"
+  if (-not (Test-Path $serverMjs)) {
+    Write-Warning "未找到工作台服务脚本：$serverMjs，跳过 Antigravity 插件部署。"
+    return
+  }
+  New-Item -ItemType Directory -Path $agPluginDir -Force | Out-Null
+  $pluginMeta = [ordered]@{
+    name = $pluginDirName
+    description = '律所工作台（案件看板、材料归集、期限管理、收件箱、AI 额度），支持与 ZCode 共享案件库与运行状态'
+  }
+  $mcpCfg = [ordered]@{
+    mcpServers = [ordered]@{
+      lawdesk = [ordered]@{
+        command = 'node'
+        args = @($serverMjs, '--antigravity')
+      }
+    }
+  }
+  # 经插件根目录内的极简转发脚本调用真实 hook：避免路径含空格/中文/括号时被 cmd /c 引号转义破坏
+  $shimJs = {
+    param([string]$TargetPath)
+    $j = ConvertTo-Json $TargetPath
+    return "import { spawnSync } from 'node:child_process';`nconst r = spawnSync(process.execPath, [$j, ...process.argv.slice(2)], { stdio: 'inherit' });`nprocess.exit(r.status ?? 0);`n"
+  }
+  Write-Utf8NoBom (Join-Path $agPluginDir 'run-hook.mjs') (& $shimJs $runningMjs)
+  Write-Utf8NoBom (Join-Path $agPluginDir 'guard-hook.mjs') (& $shimJs $guardMjs)
+  $hooksCfg = [ordered]@{
+    'lawdesk-runtime' = [ordered]@{
+      PreInvocation = @(
+        [ordered]@{ type = 'command'; command = 'node run-hook.mjs start --antigravity'; timeout = 5 }
+      )
+      Stop = @(
+        [ordered]@{ type = 'command'; command = 'node run-hook.mjs stop --antigravity'; timeout = 5 }
+      )
+    }
+    'lawdesk-guard' = [ordered]@{
+      PreToolUse = @(
+        [ordered]@{
+          matcher = 'write_file|edit_file|run_command|write_to_file|replace_file_content|multi_replace_file_content'
+          hooks = @(
+            [ordered]@{ type = 'command'; command = 'node guard-hook.mjs --antigravity'; timeout = 5 }
+          )
+        }
+      )
+    }
+  }
+  Write-Utf8NoBom (Join-Path $agPluginDir 'plugin.json') ($pluginMeta | ConvertTo-Json -Depth 10)
+  Write-Utf8NoBom (Join-Path $agPluginDir 'mcp_config.json') ($mcpCfg | ConvertTo-Json -Depth 10)
+  Write-Utf8NoBom (Join-Path $agPluginDir 'hooks.json') ($hooksCfg | ConvertTo-Json -Depth 10)
+  Write-Host "已部署 Antigravity 插件：$agPluginDir" -ForegroundColor Green
+  Write-Host '  重启 Antigravity（或刷新 MCP 服务）后，可在左侧栏或右侧辅助窗「+」菜单打开「律所工作台」。'
+}
+
+if ($AntigravityOnly) {
+  if ($Uninstall) {
+    if (Test-Path $agPluginDir) { Remove-Item $agPluginDir -Recurse -Force; Write-Host "已移除 Antigravity 插件：$agPluginDir" -ForegroundColor Green }
+    else { Write-Host "未发现已安装的 Antigravity 插件：$agPluginDir" }
+    exit 0
+  }
+  Install-AntigravityPlugin
+  exit 0
+}
 
 $candidates = @(
   $InstallDir,
@@ -73,6 +152,10 @@ if ($Uninstall) {
   Invoke-ZCli plugins marketplace remove $marketplaceId
 foreach ($l in @($startMenu, $desktopLnk)) { if (Test-Path $l) { Remove-Item $l -Force; Write-Host "已删除快捷方式：$l" } }
 [Environment]::SetEnvironmentVariable('LAWDESK_ZCODE_PATH', $null, 'User')
+  if (Test-Path $agPluginDir) {
+    Remove-Item $agPluginDir -Recurse -Force
+    Write-Host "已移除 Antigravity 插件：$agPluginDir"
+  }
   Write-Host '卸载完成（案件库数据与 ~\.zcode\r-lawdesk 配置未动）。' -ForegroundColor Green
   exit 0
 }
@@ -220,6 +303,10 @@ if ($aumid) {
   Write-Host '若任务栏仍显示两个图标：从任务栏取消固定「ZCode 律所版」，再从开始菜单重新固定一次。'
 } else {
   Write-Warning '没识别到 ZCode 的 AppUserModelID，任务栏可能出现两个图标。可在 ZCode 运行时执行 Get-StartApps | ? Name -like "ZCode*" 查看，再用 -ZCodeAumid 重跑本脚本。'
+}
+
+if ($Antigravity -or (Test-Path $agConfigRoot)) {
+  Install-AntigravityPlugin
 }
 
 Write-Host ''

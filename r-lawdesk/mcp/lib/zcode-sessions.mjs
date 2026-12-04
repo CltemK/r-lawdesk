@@ -116,6 +116,250 @@ export function normRoot(root) { return norm(root); }
 /** ZCode 任务索引库路径（取最新的那个；无头会话要与桌面端用同一数据目录）。 */
 export const tasksDbFile = () => freshestTasksDb();
 
+// ---------------------------------------------------------------- 子智能体 / 后台任务活跃态探测
+// ZCode（zai-org/ZCode）只有主回合的 UserPromptSubmit / Stop 钩子，没有 SubagentStart / SubagentStop；
+// 且桌面端侧栏转圈图标只认主会话 phase === 'running'，不认 hasBackgroundWork。
+// 因此当主智能体派出后台子智能体并结束当前轮次后，工作台必须直接读取 ZCode 自身的运行时落盘：
+//   1. <cliStorageRoot>/agents/<parentSessionId>/<agentId>/metadata.json（runner.ts writeAgentMetadataFile）
+//   2. <cliStorageRoot>/db/db.sqlite：
+//      · session (task_type='subagent_child') 交叉核验终态与更新时间（防进程崩溃遗留僵尸 running）
+//      · workflow_run (status IN ('pending','running')) 捕获活跃动态工作流
+//      · model_usage 无对应 turn_usage 的未结算回合（捕获子代理回传唤醒主会话后的续跑轮次）
+
+const DEFAULT_SUBAGENT_STALE_MS = 20 * 60 * 1000;
+const DEFAULT_OPEN_TURN_STALE_MS = 15 * 60 * 1000;
+const TERMINAL_META_STATUS = new Set(['completed', 'failed', 'cancelled', 'killed', 'stopped', 'lost']);
+
+function subagentStaleMs() {
+  const n = Number(process.env.LAWDESK_SUBAGENT_STALE_MS);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_SUBAGENT_STALE_MS;
+}
+
+function cliStorageRoots() {
+  const out = [];
+  const push = (dir) => {
+    if (!dir) return;
+    const r = path.resolve(dir);
+    if (!out.includes(r)) out.push(r);
+  };
+  if (process.env.LAWDESK_ZCODE_CLI_DIR) {
+    push(process.env.LAWDESK_ZCODE_CLI_DIR);
+    return out;
+  }
+  const envCount = (process.env.LAWDESK_ZCODE_DATA_DIR ? 1 : 0) + ((process.env.ZCODE_DATA_BASE_DIR || '').trim() ? 1 : 0);
+  const cands = dataCandidates();
+  const dirs = envCount > 0 ? cands.slice(0, envCount) : cands;
+  for (const d of dirs) {
+    const cli = path.basename(d).toLowerCase() === 'cli' ? d : path.join(d, 'cli');
+    if (fs.existsSync(cli)) push(cli);
+  }
+  return out;
+}
+
+function safeMtimeMs(p) {
+  if (!p) return 0;
+  try { return fs.statSync(p).mtimeMs || 0; } catch { return 0; }
+}
+
+function toMs(v) {
+  if (typeof v === 'number' && Number.isFinite(v)) return v > 1e12 ? v : v * 1000;
+  if (typeof v === 'string' && v) {
+    const num = Number(v);
+    if (Number.isFinite(num) && num > 0) return num > 1e12 ? num : num * 1000;
+    const t = Date.parse(v);
+    if (Number.isFinite(t)) return t;
+  }
+  return 0;
+}
+
+let activeCache = { at: 0, out: null };
+
+/** 清除活跃态缓存（测试用）。 */
+export function clearZcodeActiveCache() { activeCache = { at: 0, out: null }; }
+
+/**
+ * 探测当前仍有智能体（含子智能体 / 动态工作流 / 未结算续跑回合）活跃的 ZCode 会话。
+ * 只读访问，异常安静降级为空 Map。
+ * @param {{ maxAgeMs?: number, unreadBySid?: Record<string, { at?: string }> }} [opts]
+ * @returns {Map<string, { session_id: string, cwd: string, at: string, subagents: number, kind: string }>}
+ */
+export function zcodeActiveAgents({ maxAgeMs = 2000, unreadBySid = null } = {}) {
+  const now = Date.now();
+  // 若带了 unreadBySid（用于开回合时序过滤），缓存基础快照再做轻量过滤
+  let snap = activeCache.out && now - activeCache.at < maxAgeMs ? activeCache.out : null;
+  if (!snap) {
+    snap = scanZcodeActiveSnapshot(now);
+    activeCache = { at: now, out: snap };
+  }
+  const out = new Map();
+  for (const [sid, rec] of snap.agents) {
+    out.set(sid, { ...rec });
+  }
+  for (const [sid, turn] of snap.openTurns) {
+    if (out.has(sid)) continue;
+    // 若 Stop 钩子在本回合 startedAt 之后已记录完结，则不把旧未结算请求误判为运行中
+    const unAt = unreadBySid?.[sid]?.at ? Date.parse(unreadBySid[sid].at) : 0;
+    if (unAt && unAt >= turn.startedMs) continue;
+    out.set(sid, { session_id: sid, cwd: turn.cwd, at: new Date(turn.startedMs).toISOString(), subagents: 0, kind: 'turn' });
+  }
+  return out;
+}
+
+function scanZcodeActiveSnapshot(now) {
+  const agents = new Map();
+  const openTurns = new Map();
+  const staleMs = subagentStaleMs();
+  const cutoff = now - staleMs;
+  const turnCutoff = now - Math.min(staleMs, DEFAULT_OPEN_TURN_STALE_MS);
+
+  const upsertAgent = (sid, cwd, atMs, incSub, kind) => {
+    if (!sid) return;
+    const prev = agents.get(sid);
+    const iso = new Date(atMs || now).toISOString();
+    if (!prev) {
+      agents.set(sid, { session_id: sid, cwd: String(cwd || ''), at: iso, subagents: incSub ? 1 : 0, kind });
+    } else {
+      if (!prev.cwd && cwd) prev.cwd = String(cwd);
+      if (incSub) prev.subagents += 1;
+      if (iso > prev.at) prev.at = iso;
+    }
+  };
+
+  for (const cliRoot of cliStorageRoots()) {
+    // 1. 若有 cli/db/db.sqlite，先批量读出近期子代理终态、活跃工作流与未结算回合（一次只读连接完成）
+    const childDbInfo = new Map(); // childSessionId -> { parent_id, directory, last_outcome, time_updated, lastActivityMs }
+    const dbFile = path.join(cliRoot, 'db', 'db.sqlite');
+    if (DatabaseSync && fs.existsSync(dbFile)) {
+      let db;
+      try {
+        db = new DatabaseSync(dbFile, { readOnly: true });
+        try { db.exec('PRAGMA busy_timeout = 1000'); } catch { /* */ }
+        // 近期子代理会话（放宽到 6 小时用于交叉核验终态，避免旧僵尸误报）
+        const childCutoff = now - Math.max(staleMs * 6, 6 * 3600 * 1000);
+        const childRows = db.prepare(
+          "SELECT id, parent_id, directory, last_outcome, time_updated FROM session WHERE task_type = 'subagent_child' AND time_deleted IS NULL ORDER BY time_updated DESC LIMIT 300",
+        ).all();
+        for (const r of childRows) {
+          const tu = toMs(r.time_updated);
+          if (tu && tu < childCutoff) break;
+          childDbInfo.set(String(r.id), {
+            parent_id: String(r.parent_id || ''),
+            directory: String(r.directory || ''),
+            last_outcome: r.last_outcome ? String(r.last_outcome) : null,
+            time_updated: tu,
+            lastActivityMs: tu,
+          });
+        }
+        // 近期子代理的 model_usage 活跃时间戳（兼容毫秒/秒/ISO 字符串）
+        try {
+          const muRows = db.prepare(
+            "SELECT session_id, started_at FROM model_usage ORDER BY rowid DESC LIMIT 200",
+          ).all();
+          for (const r of muRows) {
+            const ms = toMs(r.started_at);
+            if (!ms || ms < cutoff) continue;
+            const info = childDbInfo.get(String(r.session_id));
+            if (info) info.lastActivityMs = Math.max(info.lastActivityMs, ms);
+          }
+        } catch { /* 旧版无 model_usage 表 */ }
+        // 活跃动态工作流（workflow_run）
+        try {
+          const wfRows = db.prepare(
+            "SELECT parent_session_id, cwd, time_updated FROM workflow_run WHERE status IN ('pending', 'running') ORDER BY time_updated DESC LIMIT 50",
+          ).all();
+          for (const r of wfRows) {
+            const tu = toMs(r.time_updated);
+            if (r.parent_session_id && tu >= cutoff) upsertAgent(String(r.parent_session_id), r.cwd, tu, false, 'workflow');
+          }
+        } catch { /* 旧版无 workflow_run 表 */ }
+        // 未结算的主会话回合（捕获子代理回传自动唤醒主会话、未经过 UserPromptSubmit 的续跑轮次）
+        try {
+          const openRows = db.prepare(`
+            SELECT m.session_id, s.directory, m.started_at
+            FROM model_usage m
+            JOIN session s ON s.id = m.session_id
+            WHERE s.task_type = 'interactive' AND s.time_deleted IS NULL
+              AND NOT EXISTS (SELECT 1 FROM turn_usage t WHERE t.session_id = m.session_id AND t.turn_id = m.turn_id)
+            ORDER BY m.rowid DESC LIMIT 50
+          `).all();
+          for (const r of openRows) {
+            const startedMs = toMs(r.started_at);
+            if (startedMs < turnCutoff) continue;
+            const sid = String(r.session_id);
+            const prev = openTurns.get(sid);
+            if (!prev || startedMs > prev.startedMs) {
+              openTurns.set(sid, { cwd: String(r.directory || ''), startedMs });
+            }
+          }
+        } catch { /* 旧版无 model_usage / turn_usage 表 */ }
+      } catch { /* 只读失败安静降级 */ } finally {
+        try { db?.close(); } catch { /* */ }
+      }
+    }
+
+    // 2. 扫描 <cliRoot>/agents/<parentSessionId>/<agentId>/metadata.json
+    const terminalChildren = new Set();
+    const seenChildren = new Set();
+    const agentsDir = path.join(cliRoot, 'agents');
+    let parentDirs = [];
+    try { parentDirs = fs.readdirSync(agentsDir, { withFileTypes: true }).filter((e) => e.isDirectory()); } catch { parentDirs = []; }
+    for (const pd of parentDirs) {
+      const pPath = path.join(agentsDir, pd.name);
+      let agentDirs = [];
+      try { agentDirs = fs.readdirSync(pPath, { withFileTypes: true }).filter((e) => e.isDirectory()); } catch { continue; }
+      for (const ad of agentDirs) {
+        const aPath = path.join(pPath, ad.name);
+        const metaFile = path.join(aPath, 'metadata.json');
+        const metaMtime = safeMtimeMs(metaFile);
+        if (!metaMtime) continue;
+        // 超过防僵尸窗口的旧元数据先看输出文件是否还在刷，若全静默则无需解析 JSON
+        const outMtime = Math.max(safeMtimeMs(path.join(aPath, 'output.txt')), safeMtimeMs(path.join(aPath, 'task.output')));
+        let meta;
+        try {
+          if (Math.max(metaMtime, outMtime) < cutoff && !childDbInfo.size) continue;
+          meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+        } catch { continue; }
+        const childId = String(meta?.childSessionId || '');
+        const parentId = String(meta?.parentSessionId || pd.name || '');
+        const status = String(meta?.status || '').toLowerCase();
+        if (childId) seenChildren.add(childId);
+        // 终态记录绝对优先（即便 db.sqlite 的 last_outcome 仍是 null，如磁盘 I/O 错误）
+        if (status !== 'running' || TERMINAL_META_STATUS.has(status) || meta?.completedAt) {
+          if (childId) terminalChildren.add(childId);
+          continue;
+        }
+        const metaAt = Math.max(toMs(meta.updatedAt), toMs(meta.createdAt), metaMtime);
+        const dbChild = childId ? childDbInfo.get(childId) : null;
+        // 若 db.sqlite 在 metadata 之后记下了终态（completed/error/interrupted），不误报运行中
+        if (dbChild?.last_outcome && dbChild.time_updated > metaAt + 2000) {
+          if (childId) terminalChildren.add(childId);
+          continue;
+        }
+        const freshAt = Math.max(
+          metaAt,
+          outMtime,
+          safeMtimeMs(meta.outputFile),
+          safeMtimeMs(meta.taskOutputFile),
+          dbChild?.lastActivityMs || 0,
+        );
+        if (now - freshAt > staleMs) continue; // 僵尸残留（进程崩溃未落终态）
+        const cwd = meta.workspaceRoot || meta.cwd || dbChild?.directory || '';
+        upsertAgent(parentId, cwd, freshAt, true, 'subagent');
+      }
+    }
+
+    // 3. 兜底：db.sqlite 中刚启动、尚未写 metadata.json（或输出目录在其他位置）的近期活跃子代理
+    for (const [childId, info] of childDbInfo) {
+      if (seenChildren.has(childId) || terminalChildren.has(childId)) continue;
+      if (info.last_outcome !== null || !info.parent_id) continue;
+      if (now - info.lastActivityMs > staleMs) continue;
+      upsertAgent(info.parent_id, info.directory, info.lastActivityMs, true, 'subagent');
+    }
+  }
+
+  return { agents, openTurns };
+}
+
 /** ZCode「自动化」里标题含 keyword 的最新一条任务（只读；简报依赖自检用）。
  *  @returns {{ available: boolean, found?: {title, enabled, workspace_path, last_run?: {at, outcome}}, reason?: string }} */
 export function findAutomation(keyword) {

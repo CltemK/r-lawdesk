@@ -122,10 +122,10 @@ class TestHumanCorpus(unittest.TestCase):
         self.assertLessEqual(rate, 0.10,
                              "获奖代理词判为 mixed 及以上的比例应 ≤10%%，实测 %.0f%%" % (rate * 100))
 
-    def test_public_corpus_not_over_flagged(self):
-        corpus = sorted((ROOT / "公众号语料" / "raw").glob("*.md"))
+    def test_zhonglun_corpus_not_over_flagged(self):
+        corpus = sorted((ROOT / "中伦视界DNA" / "raw").glob("*.md"))
         if len(corpus) < 10:
-            self.skipTest("公众号语料不在位，跳过")
+            self.skipTest("中伦视界语料不在位，跳过")
         scores = []
         for p in corpus:
             text, _ = sg.extract_text(p)
@@ -135,7 +135,7 @@ class TestHumanCorpus(unittest.TestCase):
         over = [s for s in scores if s > 72]
         rate = len(over) / len(scores)
         self.assertLessEqual(rate, 0.10,
-                             "公众号语料判为 heavy 及以上的比例应 ≤10%%，实测 %.0f%%" % (rate * 100))
+                             "中伦视界原创判为 heavy 及以上的比例应 ≤10%%，实测 %.0f%%" % (rate * 100))
 
 
 class TestExemptions(unittest.TestCase):
@@ -184,7 +184,7 @@ class TestForbiddenList(unittest.TestCase):
             self.skipTest("禁用清单不在位，跳过")
         words = [t for t, _, _ in terms]
         self.assertIn("铁律", words)
-        self.assertIn("高度重视", words)
+        self.assertIn("积极采取措施", words)
         # 「Rewrite Rule」节不应被当作词表
         self.assertNotIn("Bad", words)
         self.assertNotIn("Rewrite Rule", words)
@@ -197,7 +197,7 @@ class TestForbiddenList(unittest.TestCase):
             self.assertNotIn("改写", t, "「（改写：…）」括注应被剥离：%s" % t)
 
     def test_forbidden_hit_reported(self):
-        r = analyse("本方高度重视该证据瑕疵，建议积极采取措施维护合法权益。")
+        r = analyse("本方建议积极采取措施，遵循发问铁律以妥善化解争议。")
         self.assertIn("forbidden", r["patterns"])
 
 
@@ -306,10 +306,28 @@ class TestV2UpgradesAndBugFixes(unittest.TestCase):
         self.assertNotIn("forbidden", r["patterns"], "咨询黑话由专属检测器计分，不应在 forbidden 重复计分")
 
     def test_neg_parallel_variants_caught(self):
-        text = "应当中止审理的是天津案，而不是本案。该文件属于需求预测，而非正式要约。不能只强调义务，而应核查履行。"
+        # 不是…而是 / 并非…而是 / 不能只…而应 / 仅是…并非 维持 _DECISIVE 零豁免
+        text = "本案并非一般违约，而是根本违约。不能只强调义务，而应核查履行。该文件仅是意向，并非正式要约。"
         r = analyse(text, "client")
         self.assertIn("neg_parallelism", r["patterns"])
         self.assertGreaterEqual(r["patterns"]["neg_parallelism"]["count"], 3)
+        self.assertIn("neg_parallelism", sg._DECISIVE)
+        # 常规单句定性区分「，而非」「，而不是」不应误杀
+        distinction = "涉案法律关系属于借款合同，而非股权投资；当事人应提起民事诉讼，而不是行政诉讼。"
+        r_ok = analyse(distinction, "client")
+        self.assertNotIn("neg_parallelism", r_ok["patterns"])
+
+    def test_standard_legal_terms_not_over_flagged(self):
+        # 核验已移除误杀项：标准法言法语、证据三性、常规术语与过渡语均 0 告警
+        text = (
+            "综上所述，依照相关法律法规，原告提交的关键证据存在真实性、合法性、关联性问题，"
+            "不能简单认定为已履行交付义务，亦不当然构成违约，否则当事人须依法承担不利后果。"
+            "需要指出的是，项目全生命周期中的风险敞口及兜底安排，现将核查意见总结如下："
+            "原告未能提供银行卡密码或释放担保的书面凭证，现行证据足以证明其主张缺乏事实基础。"
+        )
+        r = analyse(text, "client")
+        self.assertEqual(r["_score"]["score"], 0, "标准法言法语不应被误判为 AI 味：%s" % r["patterns"])
+        self.assertEqual(r["_dna"]["hard_failures"], [])
 
     def test_colon_label_and_robotic_cadence(self):
         text = (
@@ -370,6 +388,65 @@ class TestV2UpgradesAndBugFixes(unittest.TestCase):
         self.assertIn("minimalist_aphorism", r["patterns"])
         self.assertGreaterEqual(r["patterns"]["minimalist_aphorism"]["count"], 6)
         self.assertGreaterEqual(r["_score"]["score"], 25)
+
+    def test_colloquial_register_caught_across_t1_profiles_and_exempt_in_public(self):
+        colloq_text = (
+            "路径三走得通，但路径一这条路走不通。还不能这样下结论，章程本所没有看到，也要看过才能定。"
+            "路径三要先补两件事：这次转让要走国有资产交易的程序，对价要等评估以后再定，认定不了就进场挂牌。"
+            "它的债权人可以申请冻结，得另行起诉，结果没有把握，眼下风险不大，时间一长就难讲了，真到执行时协商无用。"
+        )
+        for prof in ("client", "litigation", "chat"):
+            r = analyse(colloq_text, prof)
+            self.assertIn("colloquial_register", r["patterns"], f"{prof} 档应检出口语失格")
+            self.assertGreaterEqual(r["patterns"]["colloquial_register"]["count"], 10)
+            hard_items = [c["item"] for c in r["_dna"]["hard_failures"]]
+            self.assertIn("口语失格（大白话/“它”代法人）", hard_items, f"{prof} 档口语失格应为硬纪律拦截")
+            self.assertNotIn("forbidden", r["patterns"], "口语失格词表应分流至专属检测器，不得双计")
+
+        # 引号内原话自动排除，不得误伤
+        quoted_only = "当事人来函称“这条路走不通，它的债权人难讲了”，本所认为该主张缺乏事实与法律依据。"
+        r_q = analyse(quoted_only, "client")
+        self.assertNotIn("colloquial_register", r_q["patterns"])
+        self.assertEqual(r_q["_dna"]["hard_failures"], [])
+
+        # 正常简洁书面微信回复应通过 chat 档
+        clean_chat = "张总，一审判决已审阅，本案建议提起上诉，上诉期限为签收判决之日起15日内，烦请先告知签收日期。"
+        r_chat = analyse(clean_chat, "chat")
+        self.assertNotIn("colloquial_register", r_chat["patterns"])
+        self.assertEqual(r_chat["_dna"]["hard_failures"], [])
+
+        # public 公众号档不对口语失格设硬拦截
+        r_pub = analyse("这条路走得通，但时间一长难讲了。", "public")
+        self.assertNotIn("colloquial_register", r_pub["patterns"])
+        self.assertEqual(r_pub["_dna"]["hard_failures"], [])
+
+    def test_colloquial_grammar_patterns_and_sentence_floor(self):
+        # 来自真实备忘录对照样本的通用口语语法模式
+        memo_slop = (
+            "乙公司能不能处理这9个人，取决于用人单位。改称违约金也不行。"
+            "集团制度没有这样的规定，等于让9人负担全部额度。无论哪种读法都要公示。"
+            "公司如果证明不了主体依据，第九条也解决不了适用问题。事故前是否已施行待查。"
+            "制度材料也要一并查明。考核期和计算方式也要写明。"
+        )
+        r = analyse(memo_slop, "client")
+        self.assertIn("colloquial_register", r["patterns"])
+        self.assertGreaterEqual(r["patterns"]["colloquial_register"]["count"], 8)
+        hard_items = [c["item"] for c in r["_dna"]["hard_failures"]]
+        self.assertIn("口语失格（大白话/“它”代法人）", hard_items)
+        # 碎短句电报体（均句长 <40字）应在参照项报偏离
+        ref_items = [c["item"] for c in r["_dna"]["ref_deviations"]]
+        self.assertIn("平均句长（字）", ref_items)
+
+        # 正常散文中的“在……层面”不应被冒号卡片体黑话规则误杀
+        normal_prose = (
+            "经审查，将全部扣减总额转由九名人员承担，在集团制度层面缺乏明确依据，"
+            "相当于由其余人员负担已受行政处罚人员的相应份额，被处理人员可以据此提出抗辩。"
+            "最终决定执行之前，建议先查明各人员的劳动合同用人单位及制度民主公示材料。"
+        )
+        r_ok = analyse(normal_prose, "client")
+        self.assertNotIn("colloquial_register", r_ok["patterns"])
+        self.assertNotIn("consult_jargon", r_ok["patterns"])
+        self.assertEqual(r_ok["_dna"]["hard_failures"], [])
 
 
 if __name__ == "__main__":

@@ -154,7 +154,7 @@ function checkCasebenchPresets(skill) {
         level: 'conflict',
         title: `目录预设不一致：${id}`,
         detail: `技能建档目录与工作台不同。技能多出：${extra.join('、') || '无'}；工作台多出：${missing.join('、') || '无'}。同一案件库里两边各建各的，目录会对不上。`,
-        fix: `二选一：改技能 assets/presets/${id}.json，或告诉我把工作台预设改成和技能一致。`,
+        fix: `建议修改技能目录下的 assets/presets/${id}.json 以对齐工作台预设（工作台插件程序受只读保护，请勿直接修改工作台代码）。`,
         hits: [{ file: path.join(dir, `${id}.json`), line: 1, text: theirs.join(' / ') }],
       });
     }

@@ -4,14 +4,23 @@
 // 技能、MCP、MinerU、简报依赖都来自 lawdesk_doctor（进设置页拉一次，各分区「重新检查」再拉）。
 
 import {
-  $, CAT_LABEL, CAT_ORDER, DOTS, ICON, askAI, call, esc, joinPath, on, onChange, openLink, prefs, setHtml, setPref, state, toast, toastErr, withBtn,
+  $, CAT_LABEL, CAT_ORDER, DOTS, ICON, askAISetup, call, esc, joinPath, on, onChange, openLink, prefs, setHtml, setPref, state, toast, toastErr, withBtn,
 } from './core.js';
 import { refresh, render, renderCrumb } from './nav.js';
 import { quotaSettingsGroups } from './quota.js';
 
+const SETUP_GUARD_LINES = [
+  '安全与边界要求（务必遵守）：',
+  '- 如当前会话处于省流/均衡档位、缺少配置或自检工具，请先调用 lawdesk_tools(action="enable", group="maintenance") 开启后再操作。',
+  '- 密码、邮箱授权码、飞书 App Secret、API Key、身份核验码等敏感凭据一律由我在终端或工作台「设置」页自行填写，绝不要让我发在对话里。',
+  '- 律所工作台插件与启动器本身属于只读受保护程序，严禁直接修改工作台底层代码；所有工作台配置修改只通过设置页或 lawdesk_settings 工具完成。',
+];
+
+const withSetupGuard = (lines) => [...lines, ...SETUP_GUARD_LINES].join('\n');
+
 const SECTIONS = [
   ['general', '常规', ICON.library, '案件库位置、默认承办律师与对话工具档位'],
-  ['appearance', '外观与动效', ICON.palette, '深浅色主题与界面动画'],
+  ['appearance', '外观与动效', ICON.palette, '界面风格（灵动 / 简约）、深浅色与动画'],
   ['deadlines', '期限与提醒', ICON.clock, '首页临近提醒的口径与法定期限规则'],
   ['items', '事项类型', ICON.list, '顾问 / 专项项目可选的事项类型'],
   ['ocr', '文档识别', ICON.scan, '扫描件、图片转文字（MinerU）'],
@@ -20,7 +29,7 @@ const SECTIONS = [
   ['mcp', '数据服务', ICON.plug, '法规检索、企业信息查询'],
   ['digest', '每日简报', ICON.mail, '首页「昨日简报」的数据来源'],
   ['quota', 'AI 额度', ICON.bolt, 'GLM / Kimi / DeepSeek / MiniMax 订阅余额，Key 只存本机'],
-  ['about', '关于', ICON.info, '版本与更新、数据位置与诊断'],
+  ['about', '关于', ICON.info, '版本与更新、程序完整性检查、数据位置与诊断'],
 ];
 
 // ---------------------------------------------------------------- 小积木
@@ -59,10 +68,12 @@ export function renderSetup(force = false) {
   if (tab === 'inbox' && !state.inboxCh && !state.inboxChBusy) loadChannels(false);
   const d = state.doctor;
   const ch = state.inboxCh;
+  const intg = d?.integrity || state.data?.doctor?.integrity;
   const badge = {
     ocr: d && !d.mineru?.ready ? '<i class="sn-dot warn" title="尚未就绪"></i>' : '',
     inbox: ch && (!ch.mail?.ok || (!ch.feishu?.ok && !ch.feishu?.off)) ? '<i class="sn-dot warn" title="尚未就绪"></i>' : '',
     skills: d?.counts?.conflict ? `<i class="sn-n">${d.counts.conflict}</i>` : '',
+    about: intg && intg.ok === false ? '<i class="sn-dot warn" title="程序文件有改动"></i>' : '',
   };
   const [, title, , desc] = SECTIONS.find(([k]) => k === tab);
   const body = ({
@@ -141,25 +152,43 @@ function inboxGroups(cfg) {
   const fs = ch?.feishu;
   const fsSrc = fs?.source === 'direct' ? '设置里的 App ID' : '凭证文件';
   const fsStatus = fs ? (fs.ok ? `${fs.verified ? '已连通' : '已配置，点「测试连接」验证'}（${fsSrc}，群 ${esc(fs.chat_id || '')}）` : fs.off ? `${esc(fs.error)}：「收取」只收邮箱` : esc(fs.error || '未配置')) : '检查中…';
-  const mailStatus = mail ? (mail.ok ? (mail.verified ? `himalaya ${esc(mail.version || '')} 已连通${mail.note ? `（${esc(mail.note)}）` : ''}` : '找到 himalaya，点「测试连接」验证') : esc(mail.error || '未就绪')) : '检查中…';
+  const mailStatus = mail ? (mail.ok ? (mail.verified ? `himalaya ${esc(mail.version || '')} 已连通${mail.note ? `（${esc(mail.note)}）` : ''}` : '已找到邮箱工具，点「测试连接」验证') : esc(mail.error || '未就绪')) : '检查中…';
   const secretSet = cfg.feishu?.app_secret_set;
   const sig = cfg.mail?.signature || {};
   setTimeout(loadSigPreview, 0);
   const chats = state.feishuChats;
+  const bothReady = !!(mail?.ok && (fs?.ok || fs?.off));
+  const mailAdvOpen = Boolean(cfg.mail?.bridge_start || (cfg.mail?.mailbox && cfg.mail.mailbox !== 'INBOX'));
+  const heroTitle = !ch ? stat('off', '正在检查收件渠道…') : bothReady ? stat('ok', fs?.off ? '邮箱已就绪' : '收件渠道已就绪') : stat('warn', '尚未配好');
+  const heroSub = !ch ? '自动检查工作邮箱与飞书 12368 短信群的连接状态。'
+    : bothReady ? '可在首页点「收取」自动拉取邮件与法院送达；连接报错或换邮箱时也可让 AI 协助排查。'
+      : '配置邮箱和飞书涉及外部软件与开放平台权限，不熟悉技术细节可直接点右侧按钮，让 AI 新开会话一步步带你配好（密码与 Secret 只由你自己在设置页或终端填写）。';
   return `
-    ${group('邮箱（himalaya）', `
-      ${row('邮箱渠道', mailStatus, chipOf(mail))}
-      ${row('收件账号', '留空＝用 himalaya 的默认账号（与每日简报同一个）',
-        `<input id="s-mail-account" class="set-input" value="${esc(cfg.mail?.account || '')}" placeholder="himalaya 默认账号" />`)}
-      ${row('收件文件夹', '一般保持 INBOX 不动',
-        `<input id="s-mail-mailbox" class="set-input" value="${esc(cfg.mail?.mailbox || 'INBOX')}" />`)}
-      ${row('首次收取回看', '第一次点「收取」最多往前找多少天（1–60）',
+    <div class="set-hero ${!ch || bothReady ? 'ok' : 'warn'}">
+      <span class="sh-ico">${ICON.mail}</span>
+      <div class="sh-text">${heroTitle}<p>${heroSub}</p></div>
+      <div class="sr-ctl">
+        <button class="btn xs ${bothReady ? 'outline' : 'primary'}" data-act="inbox-ask" title="新开配置会话，让 AI 一步步帮你配好邮箱与飞书渠道">让 AI 帮我配置</button>
+        <button class="btn xs ghost" data-act="feishu-test" title="真连一次邮箱和飞书验证是否可用">测试连接</button>
+      </div>
+    </div>
+    ${group('工作邮箱', `
+      ${row('连接状态', mailStatus, chipOf(mail))}
+      ${row('收件账号名', '一般留空即可（自动用已配置的默认工作邮箱）',
+        `<input id="s-mail-account" class="set-input" value="${esc(cfg.mail?.account || '')}" placeholder="留空＝默认账号" />`)}
+      ${row('首次收取回看天数', '第一次点「收取」最多往前找多少天的新邮件（1–60）',
         `<input id="s-mail-since" class="set-input" type="number" min="1" max="60" value="${cfg.mail?.since_days ?? 3}" />`)}
-      ${row('自动收取间隔', 'ZCode 开着时每隔多少分钟自动收一次；0＝关（5–1440）',
+      ${row('自动收取间隔（分钟）', 'ZCode 开着时每隔多少分钟自动查一次新邮件；填 0 表示关闭（5–1440）',
         `<input id="s-mail-auto" class="set-input" type="number" min="0" max="1440" value="${cfg.mail?.auto_minutes ?? 15}" />`)}
-      ${row('本地桥启动命令', 'himalaya 配置把收发指到本机前置服务（TLS 桥）才填：「测试连接」探不到端口时按它自动拉起一次。没配桥的留空',
-        `<input id="s-mail-bridge" class="set-input" value="${esc(cfg.mail?.bridge_start || '')}" placeholder="如：cscript //nologo C:\\bridge\\mail-tls-bridge.vbs" />`, 'stack')}
-      <div class="set-actions in-card"><button class="btn primary" data-act="save-mail">保存</button></div>`)}
+      <details class="set-more"${mailAdvOpen ? ' open' : ''}>
+        <summary>高级选项（一般不用填）</summary>
+        ${row('收件文件夹', '默认 INBOX，除非你的邮箱收件箱改过名',
+          `<input id="s-mail-mailbox" class="set-input" value="${esc(cfg.mail?.mailbox || 'INBOX')}" />`)}
+        ${row('本地邮件桥启动命令', '仅在企业邮箱配置了本机 TLS 代理桥时才填；普通邮箱请留空',
+          `<input id="s-mail-bridge" class="set-input" value="${esc(cfg.mail?.bridge_start || '')}" placeholder="一般留空" />`, 'stack')}
+      </details>
+      <div class="set-actions in-card"><button class="btn primary" data-act="save-mail">保存</button></div>`,
+      '安全边界：邮箱密码或授权码只在终端登录工具时亲自输入，不经过 AI 对话。')}
     ${group('回信署名', `
       ${row('姓名', `回信末尾的署名块，发信前在弹窗里可选不带${cfg.default_lawyer ? `；留空＝用默认承办律师「${esc(cfg.default_lawyer)}」` : ''}`,
         `<input id="s-sig-name" class="set-input" value="${esc(sig.name || '')}" placeholder="${esc(cfg.default_lawyer || '如：张某')}" />`)}
@@ -176,16 +205,16 @@ function inboxGroups(cfg) {
          <label class="btn xs outline" style="cursor:pointer">${sig.logo ? '换一张' : '上传图片'}<input type="file" id="s-sig-logo" data-act="sig-logo" accept="image/png,image/jpeg,image/gif" style="display:none" /></label>`)}
       <div id="s-sig-pv" style="margin:6px 0 0"></div>
       <div class="set-actions in-card"><button class="btn primary" data-act="save-sig">保存</button></div>`)}
-    ${group('飞书 12368 短信群', `
+    ${group('飞书 12368 法院短信群（可选）', `
       ${row('飞书渠道', fsStatus, `${chipOf(fs)} <button class="btn xs outline" data-act="feishu-test" title="真连一次：用下面的凭证换飞书凭证验证">测试连接</button>`)}
-      ${row('启用', '关掉后「收取」只收邮箱，不再读飞书群',
+      ${row('启用飞书收短信', '不用 12368 法院短信自动归集时可关掉，关闭后「收取」只收邮箱',
         `<label class="switch"><input type="checkbox" id="s-fs-enabled" ${cfg.feishu?.enabled !== false ? 'checked' : ''} /><span></span></label>`)}
-      ${row('App ID', '飞书开放平台 open.feishu.cn → 开发者后台 → 你的应用 → 「凭证与基础信息」页复制（cli_ 开头）',
+      ${row('App ID', '在飞书开放平台（open.feishu.cn）应用「凭证与基础信息」页复制（cli_ 开头）；不会建应用可点页顶「让 AI 帮我配置」',
         `<input id="s-fs-appid" class="set-input" value="${esc(cfg.feishu?.app_id || '')}" placeholder="cli_xxxxxxxx" />`, 'stack')}
-      ${row('App Secret', secretSet ? '已保存（重新粘贴会覆盖）' : '同一页「App Secret」点复制，粘贴到这里；只存在本机，不会显示出来',
+      ${row('App Secret（仅存本机）', secretSet ? '已安全保存（重新粘贴会覆盖）' : '同一页复制 App Secret 贴到这里；只存在本机，不要发给 AI 对话',
         `<input id="s-fs-secret" class="set-input" type="password" value="" placeholder="${secretSet ? '已保存，可留空' : '粘贴 Secret'}" />`, 'stack')}
-      ${row('收短信的群', '点「检测群」让工作台读出应用所在的群自动填；或把群设置里看到的 id 粘进来',
-        `<input id="s-fs-chat" class="set-input" value="${esc(cfg.feishu?.chat_id || '')}" placeholder="oc_ 开头" />
+      ${row('收短信的飞书群', '填好上面两项后点「检测群」自动列出可选群，不用手抄群编号',
+        `<input id="s-fs-chat" class="set-input" value="${esc(cfg.feishu?.chat_id || '')}" placeholder="oc_ 开头（可点右侧自动检测）" />
          <button class="btn xs outline" data-act="feishu-chats" title="读出这个应用所在的飞书群，自动填入" style="margin-left:8px">检测群</button>`, 'stack')}
       ${chats ? (chats.ok
         ? (chats.chats.length
@@ -193,14 +222,17 @@ function inboxGroups(cfg) {
           : '<div class="set-note">这个应用还没被拉进任何群：先到群设置 → 群机器人里把它添加进去，再点「检测群」。</div>')
         : `<div class="err-text">${esc(chats.error || '检测失败')}</div>`) : ''}
       <div class="set-actions in-card"><button class="btn primary" data-act="save-feishu">保存</button></div>`)}
-    ${group('整条链路是怎么走的', `
-      <div class="set-note" style="margin-bottom:10px">手机收到 12368 短信 → 手机上的转发 App 自动发进飞书群 → 工作台用下面的飞书应用读群 → 认出「来源：12368」的短信自动下载文书、按案号归到项目。第 2 步在工作台之外，一次配好即可；其余都在这一页完成。</div>
-      <div class="set-steps">
-        <div class="step"><i>1</i><div><b>装 himalaya 并配好工作邮箱</b><span>开源邮件命令行客户端（github.com/pimalaya/himalaya）。装好后运行 himalaya account configure，邮箱授权码自己输入。已经能收每日简报的话这步跳过。</span></div></div>
-        <div class="step"><i>2</i><div><b>建飞书应用（读取用）</b><span>飞书开放平台 → 开发者后台 → 创建企业自建应用；「权限管理」里开通「读取用户发给机器人的单聊消息」和「获取群组中所有消息」（im:message 相关）；「版本管理与发布」里创建版本并发布；到「12368短信收取」群的设置 → 群机器人 → 添加这个应用。然后把上面两个框填好。</span></div></div>
-        <div class="step"><i>3</i><div><b>把短信转发进群（webhook，与工作台无关）</b><span>群设置 → 群机器人 → 添加「自定义机器人」，复制它的 webhook 地址；手机上装短信转发类 App（如短信转发器、Macrodroid），转发规则匹配「12368」，发到这个 webhook，模板一行不差：「来源：12368」空行「短信正文：…」空行「接收时间：…」（少了开头那句，工作台不会认）。</span></div></div>
-        <div class="step"><i>4</i><div><b>保存并验证</b><span>点「检测群」自动填群 id（检测不到就手动粘贴）→ 「测试连接」绿灯 → 回首页点「收取」，法院短信会自动下载归到项目。</span></div></div>
-      </div>`, '', '<span class="sg-acts"><button class="btn xs outline" data-act="inbox-ask" title="让 AI 一步步帮你配好两个渠道">让 AI 帮我配置</button><button class="btn xs ghost" data-act="feishu-test">重新检查</button></span>')}
+    ${group('原理与手动步骤（参考）', `
+      <details class="set-more">
+        <summary>展开查看：邮箱与 12368 法院短信是怎么自动进工作台的（4 步）</summary>
+        <div class="set-note" style="margin:6px 0 8px">手机收到 12368 短信 → 手机转发 App 发进飞书群 → 工作台读群并识别「来源：12368」自动下载文书、按案号归进项目。配好一次后长期自动生效。</div>
+        <div class="set-steps">
+          <div class="step"><i>1</i><div><b>安装邮箱命令行工具 himalaya 并登录工作邮箱</b><span>装好后运行 himalaya account configure，邮箱密码或授权码自己输入。已经能用每日简报的话这步跳过。</span></div></div>
+          <div class="step"><i>2</i><div><b>在飞书开放平台建一个自建应用（读群消息用）</b><span>open.feishu.cn → 开发者后台 → 创建企业自建应用 → 开通读取群消息权限（im:message）→ 创建版本并发布 → 把它加进你的 12368 短信群，再把 App ID 和 App Secret 填进上面保存。</span></div></div>
+          <div class="step"><i>3</i><div><b>手机端把 12368 短信转发进飞书群（可选）</b><span>群里加一个「自定义机器人」拿到 webhook 地址，手机装短信转发 App 匹配「12368」，模板保持三段：「来源：12368」空行「短信正文：…」空行「接收时间：…」。</span></div></div>
+          <div class="step"><i>4</i><div><b>保存并测试</b><span>点「检测群」选群 → 保存 → 点「测试连接」亮绿灯 → 回首页点「收取」试一次。</span></div></div>
+        </div>
+      </details>`)}
   `;
 }
 
@@ -208,30 +240,30 @@ function inboxGroups(cfg) {
 function inboxAskPrompt() {
   const ch = state.inboxCh;
   const now = ch ? `工作台自检现状：邮箱渠道${ch.mail?.ok ? '已就绪' : `未就绪（${ch.mail?.error || '未配置'}）`}；飞书渠道${ch.feishu?.ok ? `已连通（${ch.feishu.source === 'direct' ? '设置里的 App ID' : '凭证文件'}，群 ${ch.feishu.chat_id}）` : `未就绪（${ch.feishu?.error || '未配置'}）`}。` : '先调用 inbox_channels 看两个渠道的现状。';
-  return [
+  return withSetupGuard([
     '请帮我把律所工作台的「收件」渠道配好（收取邮箱新邮件＋飞书 12368 短信群）。我是技术小白，每一步都要说清去哪个网页、点哪个按钮。',
     now,
-    '要求：',
+    '步骤要求：',
     '1. 只处理没就绪的渠道；每一步先说明要做什么、会改动哪里，等我确认后再继续。',
-    '2. 邮箱渠道：himalaya（github.com/pimalaya/himalaya）没装就按本机系统给安装方式；装好后引导我运行 himalaya account configure 配置工作邮箱——授权码由我自己在终端输入，不要让我发在对话里。',
+    '2. 邮箱渠道：himalaya（github.com/pimalaya/himalaya）没装就按本机系统给安装方式；装好后引导我运行 himalaya account configure 配置工作邮箱——授权码由我自己在终端输入。',
     '3. 飞书渠道（读取用应用，按顺序引导我在飞书开放平台操作）：',
     '   a. open.feishu.cn → 开发者后台 → 创建企业自建应用（名字如「律所工作台收件」）；',
     '   b. 「权限管理」开通读消息相关权限（获取群组中所有消息等 im:message 只读权限）；',
     '   c. 「版本管理与发布」创建版本并发布（企业自建应用发布后才能进群）；',
     '   d. 到「12368短信收取」群 → 设置 → 群机器人 → 添加这个应用；',
-    '   e. 让我在开放平台「凭证与基础信息」页复制 App ID 和 App Secret，填到工作台 设置 → 收件 → 飞书 的两个输入框里点「保存」——Secret 只存本机，绝不要让我把 Secret 发到对话里；',
+    '   e. 让我在开放平台「凭证与基础信息」页复制 App ID 和 App Secret，填到工作台 设置 → 收件 → 飞书 的两个输入框里点「保存」；',
     '   f. 群 id 优先用 inbox_channels（test=true, list_chats=true）检测帮我在检测结果里选；不行再让我从群设置复制。',
     '4. 手机短信转发进群那步（webhook 自定义机器人＋手机转发 App）与工作台无关：如我需要，给一段简明说明（建自定义机器人拿 webhook、转发 App 规则匹配「12368」、模板为「来源：12368／短信正文：…／接收时间：…」），但不替我操作手机。',
     '5. 配完调用 inbox_channels（test=true）复查，两个渠道都就绪后告诉我回首页点「收取」试一次。',
-  ].join('\n');
+  ]);
 }
 
 // ---------------------------------------------------------------- 常规
 
 const TOOL_PROFILE_META = [
-  ['minimal', '省流（8 工具，最省 Token）', '只常驻看板、查项目、期限、扫描与简报 8 个核心工具；建案/修改/归集/收件/设置对话时按需开启，较全量省约 87% 工具 Token'],
-  ['standard', '均衡（16 工具，默认推荐）', '常驻日常办案与建案/改项/归集工具；收件、法院送达、回信与管理维护按需开启，较全量省约 62% 工具 Token'],
-  ['full', '全量（40 工具，一步直达）', '对话直接暴露全部工作台工具，无需按组开启；每轮请求携带的工具说明最多'],
+  ['minimal', '省流（最省额度）', '日常办案只常驻最核心的 8 项工具；建案、改项、归集、收件与设置时 AI 会自动按需开启，最省额度（较全量约省 87%）'],
+  ['standard', '均衡（默认推荐）', '常驻日常办案与建案、改项、归集能力；收件、法院送达与系统维护按需开启，兼顾省额度与顺手（较全量约省 62%）'],
+  ['full', '全量（一步直达）', '对话中始终展开全部 40 项工作台能力，无需按需开启；每轮对话的固定额度消耗稍高'],
 ];
 
 function generalGroups(cfg, first) {
@@ -242,7 +274,7 @@ function generalGroups(cfg, first) {
   const profDesc = (TOOL_PROFILE_META.find(([k]) => k === prof) || TOOL_PROFILE_META[1])[2];
   return `
     ${group('案件库', `
-      ${row('案件库文件夹', envLocked ? '已在安装时指定，这里不能改' : '所有项目的总文件夹；不存在会自动创建',
+      ${row('案件库文件夹', envLocked ? '已在安装时指定，这里不能改' : '所有项目的总文件夹（在电脑文件夹顶部地址栏复制路径粘进来即可，不存在会自动创建）',
         `<input id="s-root" class="set-input wide" value="${esc(cfg.library_root || cfg.suggested_root || '')}" placeholder="如 D:\\律所案件库" ${envLocked ? 'disabled' : ''} />`, 'stack')}
       <details class="set-more"${custom ? ' open' : ''}>
         <summary>四类项目分别放到别处（可选）</summary>
@@ -250,12 +282,12 @@ function generalGroups(cfg, first) {
       </details>
     `)}
     ${group('新建项目', row('默认承办律师', '新建项目时自动填入，可在项目里改', `<input id="s-lawyer" class="set-input" value="${esc(cfg.default_lawyer || '')}" placeholder="如 张律师" />`))}
-    ${first ? '' : group('对话工具档位（省 Token）',
-      row('工具暴露档位', profEnv ? '当前由环境变量 LAWDESK_TOOL_PROFILE 指定，这里只读' : profDesc,
+    ${first ? '' : group('AI 对话省流档位',
+      row('工具加载档位', profEnv ? '当前由启动环境变量锁定，这里只读' : profDesc,
         `<select id="s-tool-profile" class="set-input" data-act="set-tool-profile" ${profEnv ? 'disabled' : ''}>
           ${TOOL_PROFILE_META.map(([k, label]) => `<option value="${k}"${k === prof ? ' selected' : ''}>${label}</option>`).join('')}
         </select>`),
-      '只影响 AI 对话每轮携带的工具说明，不影响专业办案质量，看板面板全部功能照常可用；配置保存在案件库 _lawdesk.json，切换后新对话或下一轮生效。')}
+      '只影响 AI 每轮对话携带的工具说明多少，不影响办案质量，面板里的按钮全部照常可用；配置随案件库保存，切换后新对话或下一轮生效。')}
     <div class="set-actions"><button class="btn primary" data-act="save-settings">${first ? '开始使用' : '保存'}</button></div>`;
 }
 
@@ -268,18 +300,24 @@ function appearanceGroups() {
     call('ui_prefs', {}).then((r) => { state.uiPrefs = r; }).catch(() => { state.uiPrefs = { stats_bar: true }; })
       .finally(() => { state.uiPrefsBusy = false; if (state.settings && state.setTab === 'appearance') renderSetup(true); });
   }
+  const curStyle = p.style === 'minimal' ? 'minimal' : 'atlas';
+  const styleCard = (k, title, sub) => `<button class="style-card${curStyle === k ? ' on' : ''}" data-act="set-style" data-v="${k}" aria-pressed="${curStyle === k}">
+      <span class="sc-art ${k}"><i></i><i></i><i></i></span>
+      <span class="sc-meta"><b>${title}</b><span>${sub}</span></span></button>`;
   const swatch = (k, label) => `<button class="theme-card${p.theme === k ? ' on' : ''}" data-act="set-theme" data-v="${k}" aria-pressed="${p.theme === k}">
       <span class="tc-art ${k}"><i></i><i></i><i></i></span><span class="tc-label">${label}</span></button>`;
   return `
-    ${group('主题', `<div class="theme-cards">${swatch('auto', '跟随 ZCode')}${swatch('light', '浅色')}${swatch('dark', '深色')}</div>`,
+    ${group('界面风格', `<div class="style-cards">${styleCard('atlas', '灵动（Atlas）', '暖灰白板、渐变点阵统计卡，层次鲜明')}${styleCard('minimal', '简约（Claude）', '暖米纸面与克制陶土强调，少撞色更耐看')}</div>`,
+      '只调整配色与视觉氛围，按钮位置与功能完全一致，随时可切回。')}
+    ${group('深浅色', `<div class="theme-cards">${swatch('auto', '跟随应用')}${swatch('light', '浅色')}${swatch('dark', '深色')}</div>`,
       '页头右上角的 ◐ 按钮也能随时切换。')}
     ${group('动效', `
       ${row('界面动画', '页面切换、卡片入场、按钮按压与悬停反馈', pills([['full', '标准'], ['reduce', '减弱'], ['system', '跟随系统']], p.motion, 'set-motion'))}
     `)}
     ${group('会话界面', `
-      ${row('会话统计条', '输入框下方一排小胶囊：生成速度（tok/s）、本会话 Token 用量与缓存命中、上下文占用、当前模型对应的订阅余量；点胶囊看明细。需用「ZCode 律所版」打开',
+      ${row('会话统计条', '在对话输入框下方显示 AI 输出速度、当前对话容量和套餐余量，点小胶囊可看明细；需用「ZCode 律所版」打开',
         state.uiPrefs ? `<label class="switch"><input type="checkbox" data-act="ui-statsbar" ${state.uiPrefs.stats_bar ? 'checked' : ''} /><span></span></label>` : DOTS)}
-    `, '数据只读取本机 ZCode 会话库，不联网；订阅余量来自 设置 → AI 额度 配的账号。')}`;
+    `, '只读取本机 ZCode 会话记录，不上传；套餐余量来自 设置 → AI 额度 配的账号。')}`;
 }
 
 // ---------------------------------------------------------------- 期限与提醒
@@ -352,8 +390,11 @@ function ocrGroups(cfg) {
       ${item(!!m.local, '本机识别（可选）', '在这台电脑上识别，不上传材料')}
       ${row('云端额度', '免费可识别 20 页、10MB 以内的文件，更大的文件需要到 MinerU 官网申请', m.token ? stat('ok', '已配置') : stat('off', '未配置'))}
     `)}
-    ${m.ready ? '' : group('安装', `
-      <div class="set-note">点下面的按钮，AI 会一步步帮你装好。</div>
+    ${m.ready ? (!m.token || !m.local ? group('进阶能力（可选）', `
+      ${row('配置大文件额度或本机离线识别', '需要识别超过 20 页/10MB 的扫描卷，或希望涉密材料全程在本机识别不上传，可让 AI 一步步帮你配好',
+        '<button class="btn xs outline" data-act="ocr-ask-upgrade">让 AI 帮我配置</button>')}
+    `) : '') : group('安装', `
+      <div class="set-note">点下面的按钮，AI 会新开配置会话，一步步帮你装好。</div>
       <div class="set-actions in-card">
         <button class="btn primary" data-act="ocr-ask-install">让 AI 帮我装</button>
         <a class="btn ghost" href="https://github.com/opendatalab/MinerU-Ecosystem" target="_blank" rel="noopener">MinerU 官方说明</a>
@@ -412,7 +453,10 @@ function skillGroups() {
     <div class="set-hero ${c.conflict ? 'warn' : 'ok'}">
       <span class="sh-ico">${ICON.scale}</span>
       <div class="sh-text">${c.conflict ? stat('err', `${c.conflict} 处冲突`) : stat('ok', '没有冲突')}<p>已检查 ${all.length} 个技能。停用或启用后，新开的会话生效。</p></div>
-      <button class="btn xs outline" data-act="doctor">重新检查</button>
+      <div class="sr-ctl">
+        ${c.conflict ? '<button class="btn xs primary" data-act="skill-ask-fix" title="让 AI 帮我排查并修复用户技能冲突（不改工作台代码）">让 AI 帮我修复</button>' : ''}
+        <button class="btn xs outline" data-act="doctor">重新检查</button>
+      </div>
     </div>
     <div class="set-filter">${pills([['law', '法律与文档'], ['all', '全部']], filter, 'skill-filter')}<span class="muted">${filter === 'law' ? `只显示与办案、文档处理相关的 ${list.length} 个` : `共 ${all.length} 个`}</span></div>
     ${groups || '<div class="set-empty">没有找到技能</div>'}
@@ -444,11 +488,11 @@ function mcpGroups() {
     return row(title, desc, hit ? stat('ok', `已配置 · ${esc(hit.name)}`) : `<button class="btn xs outline" data-act="mcp-ask" data-prompt="${esc(prompt)}">让 AI 帮我配置</button>`);
   }).join('');
   return `
-    ${group('推荐的法律数据服务', reco, '检索结果仍需回原文核对。')}
+    ${group('推荐的法律数据服务', reco, '不熟悉配置可直接点右侧「让 AI 帮我配置」，AI 会新开配置会话一步步带你接好。检索结果仍需回原文核对。')}
     <div class="set-filter">${pills([['law', '法律相关'], ['all', '全部']], filter, 'mcp-filter')}<span class="muted">本机已配置 ${inv.servers.length} 个</span>
       <button class="btn xs ghost" data-act="doctor" style="margin-left:auto">重新读取</button></div>
     ${list.length ? group('已配置', list.map(srvRow).join('')) : '<div class="set-empty">还没有配置数据服务</div>'}
-    <div class="set-note">要添加或删除，请在 ZCode 设置里操作，或点上面「让 AI 帮我配置」。</div>`;
+    <div class="set-note">添加或移除数据服务可在 ZCode 设置里操作，或点上方「让 AI 帮我配置」。</div>`;
 }
 
 // ---------------------------------------------------------------- 每日简报
@@ -458,36 +502,72 @@ const DEP_KIND = { ok: ['ok', '就绪'], warn: ['warn', '缺失'], manual: ['off
 function digestGroups(cfg) {
   const d = state.doctor;
   const deps = d?.digest_deps;
+  const items = deps?.items || [];
+  const missing = items.filter((i) => i.status === 'warn').length;
+  const ready = !!deps && missing === 0 && !deps.last_error;
+  const heroTitle = !d ? stat('off', '正在检查简报环境…') : ready ? stat('ok', '每日简报已就绪') : stat('warn', `还缺 ${missing || 1} 项配置`);
+  const heroSub = !d ? '正在核对简报文件夹、邮箱、微信工具与定时任务。'
+    : ready ? '首页会自动展示「昨日简报」，每天汇总昨天的工作邮件与微信记录。'
+      : '部署每日简报涉及邮件客户端、本地微信读取工具与定时任务，建议直接点右侧「让 AI 帮我部署」，按步骤一步步装好。';
   return `
-    ${group('启用', `${row('简报文件夹', '简报文件存放的位置；填好后首页会显示「昨日简报」',
+    <div class="set-hero ${!d || ready ? 'ok' : 'warn'}">
+      <span class="sh-ico">${ICON.mail}</span>
+      <div class="sh-text">${heroTitle}<p>${heroSub}</p></div>
+      <div class="sr-ctl">
+        <button class="btn xs ${ready ? 'outline' : 'primary'}" data-act="digest-ask-deploy" title="新开配置会话，让 AI 一步步帮你装好缺的部分">让 AI 帮我部署</button>
+        <button class="btn xs ghost" data-act="doctor">重新检查</button>
+      </div>
+    </div>
+    ${group('简报目录', `${row('简报文件夹', '每天生成的简报文件放在这里；填好后首页会显示「昨日简报」（不知道填什么可点上方「让 AI 帮我部署」）',
       `<input id="s-digest-dir" class="set-input wide" value="${esc(typeof cfg.digest_dir === 'string' ? cfg.digest_dir : '')}" placeholder="文件夹的完整路径" />`, 'stack')}
-      ${row('微信工具位置（可选）', '留空会自动查找',
-      `<input id="s-wechat-dir" class="set-input wide" value="${esc(cfg.wechat_tool_dir || '')}" placeholder="留空即可" />`, 'stack')}
+      <details class="set-more"${cfg.wechat_tool_dir ? ' open' : ''}>
+        <summary>高级选项（微信工具位置，一般留空即可）</summary>
+        ${row('微信工具位置（可选）', '留空会自动查找，只有装在非默认位置时才填',
+          `<input id="s-wechat-dir" class="set-input wide" value="${esc(cfg.wechat_tool_dir || '')}" placeholder="留空即可" />`, 'stack')}
+      </details>
       <div class="set-actions in-card"><button class="btn primary" data-act="save-digest">保存</button></div>`)}
-    ${group('就绪情况', !d ? loading('简报设置') : !deps ? '<div class="set-empty">暂时读不到，点「重新检查」</div>' : deps.items.map((i) => {
+    ${group('就绪情况', !d ? loading('简报设置') : !deps ? '<div class="set-empty">暂时读不到，点「重新检查」</div>' : items.map((i) => {
       const [k, label] = DEP_KIND[i.status] || DEP_KIND.manual;
       return row(esc(i.title), `${esc(i.detail)}${i.fix ? `<br><em>建议：${esc(i.fix)}</em>` : ''}`, stat(k, label));
-    }).join('') + (deps.last_error ? row('上次生成失败', esc(deps.last_error), stat('err', '失败')) : ''),
-    '', '<span class="sg-acts"><button class="btn xs outline" data-act="digest-ask-deploy" title="让 AI 一步步帮你装好缺的部分">让 AI 帮我部署</button><button class="btn xs ghost" data-act="doctor">重新检查</button></span>')}`;
+    }).join('') + (deps.last_error ? row('上次生成失败', esc(deps.last_error), stat('err', '失败')) : ''))}`;
 }
 
 /** 「让 AI 帮我部署」：带上当前就绪情况，让 AI 只补缺的那几样。 */
 function digestDeployPrompt() {
   const items = state.doctor?.digest_deps?.items || [];
   const lines = items.map((i) => `- ${i.title}：${(DEP_KIND[i.status] || DEP_KIND.manual)[1]}${[i.detail, i.tech].filter(Boolean).length ? `（${[i.detail, i.tech].filter(Boolean).join('；')}）` : ''}`).join('\n');
-  return [
-    '请帮我把律所工作台的「每日简报」（每天汇总昨天的工作邮件与微信记录）部署好。',
+  return withSetupGuard([
+    '请帮我把律所工作台的「每日简报」（每天汇总昨天的工作邮件与微信记录）部署好。我是技术小白，每一步请用大白话说明。',
     lines ? `工作台检测到的现状：\n${lines}` : '先调用 lawdesk_doctor 看简报依赖现状。',
-    '要求：',
+    '步骤要求：',
     '1. 只处理没就绪的项；每一步先说明要做什么、会改动哪里，等我确认后再执行。',
-    '2. 邮件：用开源命令行客户端 himalaya（github.com/pimalaya/himalaya）。没装就按本机系统给出安装方式；装好后引导我运行 himalaya account configure 配置工作邮箱——邮箱密码或授权码由我自己在终端里输入，不要让我发在对话里。配好后告诉我配置的是哪个邮箱。',
+    '2. 邮件：用开源命令行客户端 himalaya（github.com/pimalaya/himalaya）。没装就按本机系统给出安装方式；装好后引导我运行 himalaya account configure 配置工作邮箱——邮箱密码或授权码由我自己在终端里输入。配好后告诉我配置的是哪个邮箱。',
     '3. 微信：到 GitHub 搜索可读取本人电脑版微信聊天记录的开源工具（如 wechat-decrypt 一类），按维护活跃度、Star 数、许可证、是否支持我当前的微信版本比较 2～3 个，推荐一个并说明理由与合规边界（仅限本人账号、仅本机处理）。我同意后再克隆和安装依赖，配置 config.json 里的 db_dir，告诉我读取的是哪个微信账号目录；需要管理员权限的步骤让我自己执行。',
     '4. 自动化任务：如果 ZCode「自动化」里还没有标题带「简报」的任务，帮我写好任务 prompt（读哪些邮箱和微信、时间范围为前一天、输出到简报文件夹），告诉我在自动化里怎么新建。',
     '5. 全部完成后调用 lawdesk_doctor 复查，用一张表告诉我每项是否就绪；简报文件夹或微信工具目录需要登记的，用 lawdesk_settings 的 digest_dir / wechat_tool_dir 登记。',
-  ].join('\n');
+  ]);
 }
 
 // ---------------------------------------------------------------- 关于
+
+function integrityGroup() {
+  const intg = state.doctor?.integrity || state.data?.doctor?.integrity;
+  if (!intg) return group('程序完整性', loading('程序文件完整性'));
+  const chip = intg.status === 'ok' ? stat('ok', '完整')
+    : intg.status === 'dev' ? stat('off', '开发模式')
+      : intg.status === 'no_manifest' ? stat('off', '未附带清单')
+        : stat('err', '文件被改动');
+  const changed = [
+    ...(Array.isArray(intg.modified) ? intg.modified.map((f) => `已改动：${f}`) : []),
+    ...(Array.isArray(intg.missing) ? intg.missing.map((f) => `缺失：${f}`) : []),
+  ];
+  const detail = intg.ok
+    ? `${esc(intg.message || '核心程序文件完整')}。工作台程序目录受只读护栏保护，防止办案或配置时误改底层代码。`
+    : `${esc(intg.message || '检测到程序文件异常')}。请重新运行工作台安装程序覆盖修复（案件库资料不受影响），并勿让 AI 直接修改工作台程序文件。`;
+  return group('程序完整性', `
+    ${row('核心程序校验', detail, `${chip} <button class="btn xs ghost" data-act="doctor">重新核验</button>`)}
+    ${changed.length ? `<div class="alert risk-high"><div class="alert-title">异常文件清单（${changed.length}）</div><div class="path">${changed.map((x) => esc(x)).join('<br>')}</div></div>` : ''}`);
+}
 
 function aboutGroups(cfg) {
   const a = state.data?.about || {};
@@ -495,9 +575,10 @@ function aboutGroups(cfg) {
   return `
     ${group('版本', `${row('律所工作台', `版本 ${esc(a.version || '—')}`, '')}`)}
     ${updateGroup(cfg)}
+    ${integrityGroup()}
     ${group('数据位置', `${pathRow('案件库', cfg.library_root)}${pathRow('工作台数据', a.home)}`,
       '项目资料都在案件库里；工作台数据删除不影响案卷。')}
-    ${group('诊断', `${row('交给 AI 自检', '让 AI 检查一遍工作台的各项设置', '<button class="btn xs outline" data-act="about-ask">开始自检</button>')}`)}`;
+    ${group('诊断', `${row('交给 AI 全盘自检', '新开配置会话，让 AI 检查一遍工作台的各项设置与依赖，并按小白能懂的方式说明缺什么、怎么补', '<button class="btn xs outline" data-act="about-ask">开始自检</button>')}`)}`;
 }
 
 // 新版本检查（2026-11-26）：状态来自 board_data.update（服务端缓存），「检查更新」走 update_check 立即查一次
@@ -551,6 +632,11 @@ on({
   'open-doctor': () => { state.settings = true; state.setTab = 'skills'; render(); },
   'open-digest-setup': () => { state.settings = true; state.setTab = 'digest'; render(); },
   'open-ocr-setup': () => { state.settings = true; state.setTab = 'ocr'; render(); },
+  'set-style': (el) => {
+    setPref('style', el.dataset.v);
+    renderSetup(true);
+    toast(el.dataset.v === 'minimal' ? '已切换为简约（Claude）风格' : '已切换为灵动（Atlas）风格', 1800);
+  },
   'set-theme': (el) => { setPref('theme', el.dataset.v); renderSetup(true); },
   'set-motion': (el) => { setPref('motion', el.dataset.v); renderSetup(true); toast(el.dataset.v === 'reduce' ? '已减弱动效' : el.dataset.v === 'system' ? '动效跟随系统设置' : '已开启标准动效', 1600); },
   'set-soon': (el) => { setPref('soonDays', Number(el.dataset.v)); renderSetup(true); toast(`首页按 ${el.dataset.v} 天内算临近`, 1600); },
@@ -572,8 +658,29 @@ on({
       toast(el.checked ? '已允许云端识别' : '已关闭：云端识别前会先征求同意', 2400);
     } catch (e) { el.checked = !el.checked; toastErr(e); }
   },
-  'ocr-ask-install': () => askAI('请帮我安装 MinerU 文档识别：① 把 MinerU 官方技能（github.com/opendatalab/MinerU-Ecosystem 里的 mineru 技能）安装到 ZCode 用户技能文件夹 ~/.zcode/skills/mineru；② 运行 npm install -g mineru-open-api 并用 mineru-open-api version 验证；③ 如果本机有 Python 3.10+，问我是否还要装本机识别 pip install -U "mineru[all]"。每一步先说明要做什么，装完调用 lawdesk_doctor 确认「文档识别」已就绪。'),
-  'mcp-ask': (el) => askAI(el.dataset.prompt),
+  'ocr-ask-install': () => askAISetup(withSetupGuard([
+    '请帮我安装 MinerU 文档识别（我是技术小白，每一步先说明要做什么再执行）：',
+    '1. 把 MinerU 官方技能（github.com/opendatalab/MinerU-Ecosystem 里的 mineru 技能）安装到 ZCode 用户技能文件夹 ~/.zcode/skills/mineru；',
+    '2. 运行 npm install -g mineru-open-api 并用 mineru-open-api version 验证；',
+    '3. 如果本机有 Python 3.10+，问我是否还要装本机离线识别 pip install -U "mineru[all]"。',
+    '4. 装完调用 lawdesk_doctor 确认「文档识别」已就绪。',
+  ])),
+  'ocr-ask-upgrade': () => askAISetup(withSetupGuard([
+    '我已安装基础版 MinerU 文档识别，现在想按需升级其中一项或两项，请先问我想配哪一项，再一步步带我操作：',
+    '1. 配置 MinerU 云端 Token（突破免费版 20 页 / 10MB 限制）：告诉我到 MinerU 官网哪里申请 Token、如何填进本机环境变量或配置文件（Token 由我自行在终端或配置文件输入，不要让我发在对话里）；',
+    '2. 安装本机离线识别（pip install -U "mineru[all]"，涉密材料不上传云端）：先检查本机 Python 与磁盘空间，我同意后再安装。',
+    '完成后调用 lawdesk_doctor 复查并告诉我结果。',
+  ])),
+  'skill-ask-fix': () => {
+    const conflicts = (state.doctor?.issues || []).filter((i) => i.level === 'conflict');
+    const summary = conflicts.map((i, idx) => `${idx + 1}. ${i.skill || '技能'}：${i.title}（建议：${i.fix}）`).join('\n');
+    return askAISetup(withSetupGuard([
+      '律所工作台检测到以下技能与工作台约定冲突，请帮我逐项排查并修复（每修改一个用户技能文件前先告诉我改哪里、为什么改，等我确认后再改）：',
+      summary || '请先调用 lawdesk_doctor 查看冲突列表。',
+      '注意：只能调整我自己的用户级/工作区技能文件，严禁修改工作台插件目录里的任何文件；改完再调用 lawdesk_doctor 确认冲突清零。',
+    ]));
+  },
+  'mcp-ask': (el) => askAISetup(withSetupGuard([el.dataset.prompt])),
   'update-open': (el) => openLink(el.dataset.url),
   'update-check': async (el) => {
     el.disabled = true;
@@ -593,7 +700,9 @@ on({
       renderSetup(true);
     } catch (e) { el.checked = !el.checked; toastErr(e); }
   },
-  'about-ask': () => askAI('请调用 lawdesk_doctor 做一次工作台自检，用简明的中文告诉我：技能冲突、文档识别（MinerU）、每日简报依赖各是什么状态，哪些需要我处理、怎么处理。'),
+  'about-ask': () => askAISetup(withSetupGuard([
+    '请调用 lawdesk_doctor 做一次工作台全盘自检，用技术小白能看懂的简明中文告诉我：程序完整性、技能冲突、文档识别（MinerU）、每日简报依赖各是什么状态，哪些需要我处理、怎么处理。',
+  ])),
   'save-settings': async () => {
     const root = $('s-root');
     const args = { default_lawyer: $('s-lawyer').value.trim() };
@@ -613,7 +722,7 @@ on({
       render();
     } catch (e) { toastErr(e); }
   },
-  'digest-ask-deploy': () => askAI(digestDeployPrompt()),
+  'digest-ask-deploy': () => askAISetup(digestDeployPrompt()),
   'save-digest': async () => {
     try {
       await call('lawdesk_settings', { digest_dir: ($('s-digest-dir')?.value || '').trim(), wechat_tool_dir: ($('s-wechat-dir')?.value || '').trim() });
@@ -689,7 +798,7 @@ on({
     $('s-fs-chat').value = el.dataset.v;
     toast('已填入，记得点「保存」', 2500);
   },
-  'inbox-ask': () => askAI(inboxAskPrompt()),
+  'inbox-ask': () => askAISetup(inboxAskPrompt()),
 });
 
 /** 署名预览：按已保存的设置渲染（改了先点保存）。 */

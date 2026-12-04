@@ -390,19 +390,27 @@ export async function openLink(url) {
   await copy(url, '已复制链接，粘贴到浏览器打开');
 }
 
+function hostSupportsMessage() {
+  const caps = app?.getHostCapabilities?.();
+  if (!caps || !Object.keys(caps).length) return true;
+  return Boolean(caps.message);
+}
+
 /** 把一段话交给对话里的 AI：优先 sendMessage，其次附加上下文，最后复制到剪贴板。 */
 export async function askAI(text) {
-  try {
-    const r = await Promise.race([
-      app.sendMessage({ role: 'user', content: [{ type: 'text', text }] }),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000)),
-    ]);
-    if (!r?.isError) {
-      toast('已交给对话');
-      return;
-    }
-  } catch { /* 降级 */ }
-  const caps = app.getHostCapabilities?.() || {};
+  if (hostSupportsMessage()) {
+    try {
+      const r = await Promise.race([
+        app.sendMessage({ role: 'user', content: [{ type: 'text', text }] }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000)),
+      ]);
+      if (!r?.isError) {
+        toast('已交给对话');
+        return;
+      }
+    } catch { /* 降级 */ }
+  }
+  const caps = app?.getHostCapabilities?.() || {};
   if (caps.updateModelContext) {
     try {
       await app.updateModelContext({ content: [{ type: 'text', text }] });
@@ -411,6 +419,37 @@ export async function askAI(text) {
     } catch { /* 降级 */ }
   }
   await copy(text, '已复制指令，粘贴到对话框发送');
+}
+
+/** 设置页一键让 AI 帮忙配置/排障（或发起独立项目会话）：
+ *  - ZCode 律所版抽屉：新开草稿会话并填入引导；
+ *  - Antigravity 侧栏/内联面板：带 target:'new' 发起独立新对话；
+ *  - 其他无消息通道宿主（如 Antigravity 独立全页侧栏）：复制到剪贴板并提示。 */
+export async function askAISetup(text) {
+  if (IN_DRAWER) {
+    toInject({ type: 'lawdesk:compose-new', text });
+    toast('正在新开配置会话并填入引导…', 2400);
+    return;
+  }
+  if (hostSupportsMessage()) {
+    try {
+      const r = await Promise.race([
+        app.sendMessage({
+          role: 'user',
+          content: [{ type: 'text', text }],
+          _meta: { 'com.google.antigravity/message': { target: 'new' } },
+        }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000)),
+      ]);
+      if (!r?.isError) {
+        toast('已新开对话并发送引导', 2400);
+        return;
+      }
+    } catch { /* 降级 */ }
+    return askAI(text);
+  }
+  await copy(text, '已复制指令，粘贴到对话发送（在右侧辅助窗「+」打开工作台可直接一键新开对话）');
+  toast('已复制指令，粘贴到对话发送（在右侧辅助窗「+」打开工作台可直接一键新开对话）', 4200);
 }
 
 export async function copy(text, okMsg = '已复制') {
@@ -433,22 +472,60 @@ export async function copy(text, okMsg = '已复制') {
 // 主题：auto＝跟随 ZCode（宿主上下文 theme）；light / dark＝手动指定，覆盖宿主。
 // 动效：full＝始终播放（默认——Windows「显示动画」关掉、远程桌面等环境下系统会报 reduced-motion，
 //   以前面板因此整片失去动效，用户感受「一点动效都没有」）；reduce＝减弱；system＝跟随系统。
-// 偏好存本机 localStorage（只影响这台电脑的面板外观）。
+// 偏好优先同步到服务端 <HOME>/ui.json（Antigravity 等隔离 origin iframe 重载不丢失，且与 ZCode 共用），
+// localStorage 仅作首屏防闪烁本地镜像。
 const PREF_KEY = 'lawdesk.prefs.v1';
+const PREF_DEFAULTS = { theme: 'auto', style: 'atlas', motion: 'full', soonDays: 7, tlStyle: 'strip', quotaCard: true };
+const SERVER_PREF_KEY = { theme: 'theme', style: 'style', motion: 'motion', soonDays: 'soon_days', tlStyle: 'tl_style', quotaCard: 'quota_card' };
+let memPrefs = null;
+function readLocalPrefs() {
+  try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; } catch { return {}; }
+}
 export function prefs() {
-  try { return { theme: 'auto', motion: 'full', soonDays: 7, ...JSON.parse(localStorage.getItem(PREF_KEY) || '{}') }; } catch { return { theme: 'auto', motion: 'full', soonDays: 7 }; }
+  if (!memPrefs) memPrefs = { ...PREF_DEFAULTS, ...readLocalPrefs() };
+  return memPrefs;
+}
+/** 启动时从服务端 ui_prefs 水合偏好；首次升级若服务端未保存过但本地已有自定义偏好，则自动回迁到服务端。 */
+export function hydratePrefs(sv) {
+  if (!sv || typeof sv !== 'object') return false;
+  const cur = prefs();
+  if (!sv.panel_saved) {
+    const patch = {};
+    for (const [lk, sk] of Object.entries(SERVER_PREF_KEY)) {
+      if (cur[lk] !== PREF_DEFAULTS[lk]) patch[sk] = cur[lk];
+    }
+    if (Object.keys(patch).length && app) call('ui_prefs', patch).catch(() => {});
+    return false;
+  }
+  const next = { ...cur };
+  if (['atlas', 'minimal'].includes(sv.style)) next.style = sv.style;
+  if (['auto', 'light', 'dark'].includes(sv.theme)) next.theme = sv.theme;
+  if (['full', 'reduce', 'system'].includes(sv.motion)) next.motion = sv.motion;
+  if (Number.isFinite(Number(sv.soon_days))) next.soonDays = Number(sv.soon_days);
+  if (['strip', 'axis', 'cluster'].includes(sv.tl_style)) next.tlStyle = sv.tl_style;
+  if (typeof sv.quota_card === 'boolean') next.quotaCard = sv.quota_card;
+  const changed = Object.keys(SERVER_PREF_KEY).some((k) => next[k] !== cur[k]);
+  memPrefs = next;
+  try { localStorage.setItem(PREF_KEY, JSON.stringify(next)); } catch { /* */ }
+  applyTheme();
+  return changed;
 }
 export function setPref(k, v) {
   const p = { ...prefs(), [k]: v };
+  memPrefs = p;
   try { localStorage.setItem(PREF_KEY, JSON.stringify(p)); } catch { /* */ }
+  const sk = SERVER_PREF_KEY[k];
+  if (sk && app) call('ui_prefs', { [sk]: v }).catch(() => {});
   const root = document.documentElement;
-  if (k === 'theme' && !reducedMotion()) {
-    // 深浅色切换时短暂给全部颜色加过渡（不常驻：常驻会拖慢轮询重绘）
+  if ((k === 'theme' || k === 'style') && !reducedMotion()) {
+    // 深浅色/界面风格切换时短暂给全部颜色加过渡（不常驻：常驻会拖慢轮询重绘）
     root.classList.add('theme-anim');
     clearTimeout(setPref.t);
     setPref.t = setTimeout(() => root.classList.remove('theme-anim'), 450);
-    const b = document.getElementById('btn-theme');
-    if (b) { b.classList.remove('spin'); void b.offsetWidth; b.classList.add('spin'); }
+    if (k === 'theme') {
+      const b = document.getElementById('btn-theme');
+      if (b) { b.classList.remove('spin'); void b.offsetWidth; b.classList.add('spin'); }
+    }
   }
   applyTheme();
   return p;
@@ -475,11 +552,12 @@ export function applyTheme() {
   const root = document.documentElement;
   root.dataset.motion = reducedMotion() ? 'reduce' : 'full';
   root.dataset.themePref = prefs().theme;
+  root.dataset.style = prefs().style === 'minimal' ? 'minimal' : 'atlas';
   const b = document.getElementById('btn-theme');
   if (b) {
     const t = prefs().theme;
     b.innerHTML = t === 'dark' ? ICON.moon : t === 'light' ? ICON.sun : ICON.auto;
-    b.title = `外观：${t === 'dark' ? '深色' : t === 'light' ? '浅色' : '跟随 ZCode'}（点击切换）`;
+    b.title = `外观：${t === 'dark' ? '深色' : t === 'light' ? '浅色' : '跟随应用'}（点击切换）`;
   }
 }
 
@@ -507,26 +585,65 @@ export function helperToken() {
   try { return window.parent.__LAWDESK_TOKEN__ || ''; } catch { return ''; }
 }
 
-/** 在资源管理器里定位文件/文件夹（经 helper /api/reveal，只有抽屉里拿得到 token）。 */
+function pathToFileUri(absPath) {
+  const s = String(absPath || '').replace(/\\/g, '/');
+  const norm = /^[a-z]:\//i.test(s) ? `/${s}` : s;
+  return `file://${encodeURI(norm).replace(/#/g, '%23').replace(/\?/g, '%3F')}`;
+}
+const HOST_FILEVIEW_EXT = /\.(?:md|markdown|txt|json|jsonl|csv|log|js|mjs|ts|py|html|htm|css|xml|yaml|yml|pdf|png|jpe?g|gif|webp|svg)$/i;
+
+/** 在资源管理器里定位文件/文件夹（抽屉走 helper /api/reveal，Antigravity 等原生面板走服务端 ui_reveal）。 */
 export async function reveal(absPath, { what = '文件', okMsg = '已在资源管理器中定位' } = {}) {
   const t = helperToken();
-  if (!t) return toast(`请在左侧「律所工作台」里打开${what}`);
-  try {
-    const r = await fetch(`/api/reveal?t=${encodeURIComponent(t)}&p=${encodeURIComponent(absPath || '')}`, { headers: { 'x-lawdesk-token': t } });
-    const j = await r.json().catch(() => ({}));
-    toast(j.error || okMsg, j.error ? 4500 : 2200);
-  } catch { toast('打开失败，请稍后再试', 4000); }
+  if (t) {
+    try {
+      const r = await fetch(`/api/reveal?t=${encodeURIComponent(t)}&p=${encodeURIComponent(absPath || '')}`, { headers: { 'x-lawdesk-token': t } });
+      const j = await r.json().catch(() => ({}));
+      toast(j.error || okMsg, j.error ? 4500 : 2200);
+    } catch { toast('打开失败，请稍后再试', 4000); }
+    return;
+  }
+  if (app && absPath) {
+    try {
+      await call('ui_reveal', { path: absPath, open: false });
+      toast(okMsg, 2200);
+      return;
+    } catch (e) {
+      toast(e?.message || `无法打开${what}`, 4500);
+      return;
+    }
+  }
+  toast(`请在左侧「律所工作台」里打开${what}`);
 }
 
-/** 用默认程序打开文件（Word、PDF 阅读器等；经 helper /api/reveal?open=1，仅 Windows）。 */
+/** 用默认程序或宿主预览窗打开文件：抽屉走 helper；Antigravity 优先在右侧文件窗打开文本/PDF/图片，其余走服务端系统默认程序。 */
 export async function openFile(absPath) {
   const t = helperToken();
-  if (!t) return toast('请在左侧「律所工作台」里打开文件');
-  try {
-    const r = await fetch(`/api/reveal?open=1&t=${encodeURIComponent(t)}&p=${encodeURIComponent(absPath || '')}`, { headers: { 'x-lawdesk-token': t } });
-    const j = await r.json().catch(() => ({}));
-    toast(j.error || '正在用默认程序打开…', j.error ? 4500 : 2200);
-  } catch { toast('打开失败，请稍后再试', 4000); }
+  if (t) {
+    try {
+      const r = await fetch(`/api/reveal?open=1&t=${encodeURIComponent(t)}&p=${encodeURIComponent(absPath || '')}`, { headers: { 'x-lawdesk-token': t } });
+      const j = await r.json().catch(() => ({}));
+      toast(j.error || '正在用默认程序打开…', j.error ? 4500 : 2200);
+    } catch { toast('打开失败，请稍后再试', 4000); }
+    return;
+  }
+  if (app && absPath) {
+    if (HOST_FILEVIEW_EXT.test(absPath) && typeof app.request === 'function') {
+      try {
+        await app.request({ method: 'com.google.antigravity/toggle-aux-pane', params: { tabType: 'fileView', uri: pathToFileUri(absPath) } });
+        return;
+      } catch { /* 宿主不支持 fileView 时降级到系统默认程序 */ }
+    }
+    try {
+      await call('ui_reveal', { path: absPath, open: true });
+      toast('正在用默认程序打开…', 2200);
+      return;
+    } catch (e) {
+      toast(e?.message || '打开文件失败', 4500);
+      return;
+    }
+  }
+  toast('请在左侧「律所工作台」里打开文件');
 }
 
 export const WEEK = ['日', '一', '二', '三', '四', '五', '六'];

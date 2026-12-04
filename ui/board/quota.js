@@ -3,7 +3,7 @@
 // 由 ai-quota-panel 雏形移植：面板经 MCP 工具取数，服务端直接请求各家接口，没有浏览器跨域问题。
 
 import {
-  $, DOTS, ICON, call, esc, on, prefs, renderSafe, setPref, state, toast, toastErr, withBtn,
+  $, DOTS, ICON, askAISetup, call, esc, on, prefs, renderSafe, setPref, state, toast, toastErr, withBtn,
 } from './core.js';
 import { renderHome } from './home.js';
 import { render } from './nav.js';
@@ -172,15 +172,18 @@ export function quotaSettingsGroups({ group, row }) {
       <div class="set-actions in-card">
         ${draft ? '<button class="btn ghost" data-act="qa-cancel">放弃修改</button>' : ''}
         <button class="btn primary" data-act="qa-save">保存并查询</button>
-      </div>`, 'Key 只存在本机 ~/.zcode/r-lawdesk/ai-quota.json，不进案件库、不经过对话；保存后面板只显示尾号。同一服务商可以加多个账号。')}
-    ${group('从雏形导入', `
-      ${row('ai-quota-panel 的 config.json', '之前用独立额度面板配过账号的，填它的路径一键导入（同一个 Key 不重复导入）',
-        `<input id="s-quota-import" class="set-input" placeholder="D:\\r-lawdesk\\ai-quota-panel\\config.json" />
-         <button class="btn xs outline" data-act="qa-import" style="margin-left:8px">导入</button>`, 'stack')}`)}
+        <button class="btn ghost" data-act="qa-ask-help" title="不知道去哪找各家 API Key？让 AI 一步步指路">不知道去哪找 Key？让 AI 指路</button>
+      </div>
+      <details class="set-more">
+        <summary>从旧版独立额度工具导入（可选）</summary>
+        ${row('旧版 config.json 路径', '如果以前单独用过额度面板并存有 config.json，填路径即可一键导入（相同 Key 不重复）',
+          `<input id="s-quota-import" class="set-input" placeholder="如：原 config.json 的完整路径" />
+           <button class="btn xs outline" data-act="qa-import" style="margin-left:8px">导入</button>`, 'stack')}
+      </details>`, '安全边界：各家 API Key 只保存在本机工作台配置里，不进案件库、不经过 AI 对话；保存后面板只显示尾号。同一服务商可添加多个账号。')}
     ${group('各家口径', `<div class="set-note">
-      <b>GLM / Kimi / MiniMax</b>（Coding Plan）：显示 5 小时滚动窗口与本周窗口<b>还剩</b>多少百分比与重置时间；GLM 另列联网搜索等工具的月度调用次数。<br>
-      <b>DeepSeek</b>：按量计费，显示账户余额。<br>
-      会话界面输入框下方的统计条会按当前模型自动挑对应账号，显示最紧的那一格（需用「ZCode 律所版」打开）。</div>`)}`;
+      <b>GLM / Kimi / MiniMax</b>（套餐类）：显示 5 小时窗口与本周窗口<b>还剩</b>多少百分比与重置时间；GLM 另列联网搜索等工具的月度余量。<br>
+      <b>DeepSeek</b>（按量计费）：显示账户余额。<br>
+      对话输入框下方的统计条会自动匹配当前模型对应的账号并显示最紧的一格（需用「ZCode 律所版」打开）。</div>`)}`;
 }
 
 /** 草稿：第一次改动时从已保存清单复制一份。 */
@@ -255,6 +258,12 @@ on({
       toast(bad.length ? `${bad.length} 个账号查询失败：${bad.map((a) => `${a.label}（${a.error}）`).join('；')}` : `全部 ${q?.accounts?.length || 0} 个账号查询正常`, bad.length ? 6000 : 2600);
     } catch (e) { toastErr(e); }
   }),
+  'qa-ask-help': () => askAISetup([
+    '我想在律所工作台的「设置 → AI 额度」里添加 AI 订阅或 API 账号，请按技术小白能看懂的方式，分步骤告诉我怎么获取各家的 API Key（GLM 智谱 / Kimi / DeepSeek / MiniMax）：去哪个网址、登录后点哪里复制。',
+    '边界要求：',
+    '1. 只做指引，绝不要让我把 API Key 发在对话里；我复制后会自己粘回工作台 设置 → AI 额度。',
+    '2. 严禁修改工作台插件或启动器的底层代码。',
+  ].join('\n')),
   'qa-import': (el) => withBtn(el, async () => {
     const p = ($('s-quota-import')?.value || '').trim();
     try {
