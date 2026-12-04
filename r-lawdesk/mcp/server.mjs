@@ -8,6 +8,7 @@
 //   plugin.json 的 ui.surfaces 把同一页面注册为侧栏面板「律所工作台」。
 // - 协议：stdio 上的 MCP（JSON-RPC 2.0，按行分隔），手写实现，只依赖 Node 标准库。
 
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,8 +17,9 @@ import { CATEGORIES, STATUSES, STAGING_DIR, presetOf } from './lib/presets.mjs';
 import * as store from './lib/store.mjs';
 import * as stg from './lib/staging.mjs';
 import { mcpInventory, runDoctor, skillInventory, toggleSkill } from './lib/doctor.mjs';
+import { verifyIntegrity } from './lib/integrity.mjs';
 import { zcodeSessions, normRoot } from './lib/zcode-sessions.mjs';
-import { digestDeps, digestInfo } from './lib/digest.mjs';
+import { digestDeps, digestDir, digestInfo } from './lib/digest.mjs';
 import { courtFetch, courtLog } from './lib/court.mjs';
 import { courtPlace, courtPrefill, courtUnplace } from './lib/court-intake.mjs';
 import { inboxAccept, inboxBoard, inboxChannels, inboxDismiss, inboxList, inboxRead, inboxTriage, mailAutoTick, mailFetch, readMeta, readProgress } from './lib/inbox.mjs';
@@ -29,7 +31,7 @@ import { replyContext, replyPreview, replySend, signaturePreview, styleCheck } f
 import { refreshUpdate, updateState, updateText } from './lib/update.mjs';
 import { PROVIDERS as QUOTA_PROVIDERS, importQuotaAccounts, quotaAccounts, quotaAll, quotaText, saveQuotaAccounts } from './lib/ai-quota.mjs';
 
-const SERVER_INFO = { name: 'r-lawdesk', version: '1.3.4' };
+const SERVER_INFO = { name: 'r-lawdesk', version: '1.4.0' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BOARD_URI = 'ui://r-lawdesk/board.html';
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -53,7 +55,15 @@ const TOOLS = [
         status: S('状态过滤（可省）', { enum: STATUS_ENUM }),
       },
     },
-    _meta: { ui: { resourceUri: BOARD_URI, visibility: ['model', 'app'] } },
+    _meta: {
+      ui: { resourceUri: BOARD_URI, visibility: ['model', 'app'] },
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: '律所工作台' },
+          { type: 'global', title: '律所工作台' },
+        ],
+      },
+    },
   },
   {
     name: 'lawdesk_settings',
@@ -143,8 +153,32 @@ const TOOLS = [
   },
   {
     name: 'ui_prefs',
-    description: '界面增强开关（面板设置页用）：stats_bar＝会话输入框下方的统计条（token 速度、用量、上下文、订阅余量；需「ZCode 律所版」）。不带参数＝读取。',
-    inputSchema: { type: 'object', properties: { stats_bar: { type: 'boolean' } } },
+    description: '界面偏好开关（面板设置页用，存 <HOME>/ui.json，在 ZCode 与 Antigravity 之间持久同步）：stats_bar＝会话统计条（ZCode 律所版）、style＝界面风格（atlas/minimal）、theme＝深浅色（auto/light/dark）、motion＝动效（full/reduce/system）、soon_days＝临近口径天数、tl_style＝期限时间轴样式（strip/axis/cluster）、quota_card＝首页是否显示 AI 额度卡。不带参数＝读取。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        stats_bar: { type: 'boolean' },
+        style: { type: 'string', enum: ['atlas', 'minimal'] },
+        theme: { type: 'string', enum: ['auto', 'light', 'dark'] },
+        motion: { type: 'string', enum: ['full', 'reduce', 'system'] },
+        soon_days: { type: 'number' },
+        tl_style: { type: 'string', enum: ['strip', 'axis', 'cluster'] },
+        quota_card: { type: 'boolean' },
+      },
+    },
+    _meta: APP_ONLY,
+  },
+  {
+    name: 'ui_reveal',
+    description: '在系统文件管理器中打开或定位案件库/简报产物目录内的文件或文件夹（面板用，仅限案件库与简报目录内）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: S('目标文件或文件夹绝对路径（须在案件库或简报产物目录内）'),
+        open: { type: 'boolean', description: 'true＝用系统默认程序打开文件；false（默认）＝在文件管理器中打开/定位' },
+      },
+      required: ['path'],
+    },
     _meta: APP_ONLY,
   },
   {
@@ -742,8 +776,17 @@ function hiddenByProfile(group) {
   if (ov.off.has(group)) return true;
   return defaultHidden(group, currentProfile());
 }
-function visibleTools() {
-  return TOOLS.filter((t) => !hiddenByProfile(groupOf(t.name)));
+const ANTIGRAVITY_ARG = process.argv.slice(2).includes('--antigravity') || process.env.LAWDESK_HOST === 'antigravity';
+let hostIsAntigravity = false;
+function visibleTools({ appVisible = ANTIGRAVITY_ARG || hostIsAntigravity } = {}) {
+  if (!appVisible) return TOOLS.filter((t) => !hiddenByProfile(groupOf(t.name)));
+  // Antigravity 等原生 MCP App 宿主会按 tools/list 校验 app.callServerTool：
+  // 被 tool_profile 收起的工具不能直接移除（否则面板里新建项目、保存设置、归集、查额度全部报错），
+  // 改标 _meta.ui.visibility = ['app'] 后，宿主会将其从模型上下文隐藏（0 token），同时放行面板直调。
+  return TOOLS.map((t) => {
+    if (!hiddenByProfile(groupOf(t.name))) return t;
+    return { ...t, _meta: { ...(t._meta || {}), ui: { ...(t._meta?.ui || {}), visibility: ['app'] } } };
+  });
 }
 function groupTools(group) {
   return TOOLS.filter((t) => groupOf(t.name) === group).map((t) => t.name);
@@ -808,7 +851,13 @@ function withPending(p) {
 function doctorSummary() {
   try {
     const d = runDoctor();
-    return { counts: d.counts, checked_at: d.checked_at, mineru: d.mineru ? { level: d.mineru.level, ready: d.mineru.ready } : null };
+    const integrity = verifyIntegrity(PLUGIN_ROOT);
+    return {
+      counts: d.counts,
+      checked_at: d.checked_at,
+      mineru: d.mineru ? { level: d.mineru.level, ready: d.mineru.ready } : null,
+      integrity: { status: integrity.status, ok: integrity.ok, checked: integrity.checked, modified: integrity.modified.length, missing: integrity.missing.length },
+    };
   } catch {
     return null;
   }
@@ -819,9 +868,17 @@ function doctorSummary() {
 function sessionsFor(p, sess, links, runningMap, { full = false } = {}) {
   const list = (full ? sess.byRootFull : sess.byRoot).get(normRoot(p.root)) || [];
   if (!list.length) return null;
-  const rids = new Set((runningMap.get(store.pathKey(p.root)) || []).map((x) => x.session_id));
+  const rById = new Map((runningMap.get(store.pathKey(p.root)) || []).map((x) => [x.session_id, x]));
   // 勾稽：session-links.json 里挂到事项的会话带 item_rel（面板按事项分组）
-  return list.map((s) => ({ ...s, running: rids.has(s.task_id), ...(links[s.task_id]?.item_rel ? { item_rel: links[s.task_id].item_rel } : {}) }));
+  return list.map((s) => {
+    const r = rById.get(s.task_id);
+    return {
+      ...s,
+      running: !!r,
+      ...(r?.subagents ? { running_subagents: r.subagents } : {}),
+      ...(links[s.task_id]?.item_rel ? { item_rel: links[s.task_id].item_rel } : {}),
+    };
+  });
 }
 
 function boardData(args = {}) {
@@ -949,9 +1006,16 @@ async function handleCall(name, args = {}) {
     }
     case 'lawdesk_doctor': {
       const libRoot = store.getConfig().library_root || '';
-      const d = { ...runDoctor({ force: true }), digest_deps: digestDeps(), skill_list: skillInventory(libRoot), mcp: mcpInventory(libRoot) };
+      const integrity = verifyIntegrity(PLUGIN_ROOT);
+      const d = { ...runDoctor({ force: true }), integrity, digest_deps: digestDeps(), skill_list: skillInventory(libRoot), mcp: mcpInventory(libRoot) };
       const dtag = { ok: '就绪', warn: '缺失', manual: '需自行确认' };
-      const depLines = ['', '每日简报依赖：', ...d.digest_deps.items.map((i) => `  【${dtag[i.status]}】${i.title}：${i.detail}${i.tech ? `；${i.tech}` : ''}${i.fix ? `（${i.fix}）` : ''}`)];
+      const depLines = ['', `程序完整性：${integrity.message}`];
+      if (!integrity.ok) {
+        for (const f of integrity.modified) depLines.push(`  - 已改动：${f}`);
+        for (const f of integrity.missing) depLines.push(`  - 缺失：${f}`);
+        depLines.push('  建议：重新运行工作台安装程序覆盖修复（案件库资料不受影响）。');
+      }
+      depLines.push('', '每日简报依赖：', ...d.digest_deps.items.map((i) => `  【${dtag[i.status]}】${i.title}：${i.detail}${i.tech ? `；${i.tech}` : ''}${i.fix ? `（${i.fix}）` : ''}`));
       if (d.digest_deps.last_error) depLines.push(`  上次触发失败：${d.digest_deps.last_error}（日志 ${d.digest_deps.log_file}）`);
       const mu = d.mineru || {};
       depLines.push('', '文档识别（MinerU）：', `  技能：${mu.skill ? `已装（${mu.skill.scope}）` : '未装'}；云端客户端 mineru-open-api：${mu.cli || '未装'}；本机解析 mineru：${mu.local || '未装'}；云端 token：${mu.token ? '已配置' : '未配置'}`);
@@ -978,16 +1042,70 @@ async function handleCall(name, args = {}) {
       return ok(`${accounts.length} 个账号`, { accounts, providers: QUOTA_PROVIDERS });
     }
     case 'ui_prefs': {
-      // 与界面增强辅助服务共用 <HOME>/ui.json（helper 每次请求现读，改了立即生效）
+      // 与界面增强辅助服务共用 <HOME>/ui.json（helper 每次请求现读，改了立即生效；同时持久化面板外观偏好，
+      // 供 Antigravity 等隔离 origin iframe 宿主重载时恢复，并与 ZCode 共享同一套偏好）
       const file = path.join(store.HOME, 'ui.json');
       const cur = store.readJson(file, {}) || {};
-      if (typeof args.stats_bar === 'boolean') {
-        cur.statsBar = args.stats_bar;
+      const panel = (cur.panel && typeof cur.panel === 'object') ? { ...cur.panel } : {};
+      let dirty = false;
+      if (typeof args.stats_bar === 'boolean') { cur.statsBar = args.stats_bar; dirty = true; }
+      if (['atlas', 'minimal'].includes(args.style)) { panel.style = args.style; dirty = true; }
+      if (['auto', 'light', 'dark'].includes(args.theme)) { panel.theme = args.theme; dirty = true; }
+      if (['full', 'reduce', 'system'].includes(args.motion)) { panel.motion = args.motion; dirty = true; }
+      if (Number.isFinite(Number(args.soon_days)) && Number(args.soon_days) >= 1 && Number(args.soon_days) <= 60) {
+        panel.soonDays = Math.round(Number(args.soon_days));
+        dirty = true;
+      }
+      if (['strip', 'axis', 'cluster'].includes(args.tl_style)) { panel.tlStyle = args.tl_style; dirty = true; }
+      if (typeof args.quota_card === 'boolean') { panel.quotaCard = args.quota_card; dirty = true; }
+      if (dirty) {
+        cur.panel = panel;
         fs.mkdirSync(store.HOME, { recursive: true });
         store.writeJsonAtomic(file, cur);
       }
-      const r = { stats_bar: cur.statsBar !== false };
-      return ok(`会话统计条：${r.stats_bar ? '开' : '关'}`, r);
+      const r = {
+        stats_bar: cur.statsBar !== false,
+        style: panel.style === 'minimal' ? 'minimal' : 'atlas',
+        theme: ['auto', 'light', 'dark'].includes(panel.theme) ? panel.theme : 'auto',
+        motion: ['full', 'reduce', 'system'].includes(panel.motion) ? panel.motion : 'full',
+        soon_days: Number.isFinite(panel.soonDays) ? panel.soonDays : 7,
+        tl_style: ['strip', 'axis', 'cluster'].includes(panel.tlStyle) ? panel.tlStyle : 'strip',
+        quota_card: panel.quotaCard !== false,
+        panel_saved: Boolean(cur.panel && Object.keys(cur.panel).length),
+      };
+      return ok(`界面偏好：风格 ${r.style}、主题 ${r.theme}、会话统计条 ${r.stats_bar ? '开' : '关'}`, r);
+    }
+    case 'ui_reveal': {
+      const target = String(args.path || '').trim();
+      if (!target || !path.isAbsolute(target)) throw new store.UserError('路径无效');
+      const resolved = path.resolve(target);
+      const cfg = store.getConfig();
+      const allowedRoots = [cfg.library_root, ...Object.values(cfg.category_dirs || {}), digestDir()]
+        .filter(Boolean).map((r) => path.resolve(r));
+      const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+      const resCmp = cmp(resolved);
+      const okRoot = allowedRoots.some((r) => {
+        const rc = cmp(r);
+        return resCmp === rc || resCmp.startsWith(rc + path.sep);
+      });
+      if (!okRoot) throw new store.UserError('只开放案件库与简报产物目录内的路径');
+      if (!fs.existsSync(resolved)) throw new store.UserError(`路径不存在：${resolved}`);
+      const isDir = fs.statSync(resolved).isDirectory();
+      const openDefault = args.open === true && !isDir;
+      let bin, spawnArgs;
+      if (process.platform === 'win32') {
+        bin = 'explorer.exe';
+        spawnArgs = isDir || openDefault ? [resolved] : [`/select,${resolved}`];
+      } else if (process.platform === 'darwin') {
+        bin = 'open';
+        spawnArgs = isDir || openDefault ? [resolved] : ['-R', resolved];
+      } else {
+        bin = 'xdg-open';
+        spawnArgs = [isDir || openDefault ? resolved : path.dirname(resolved)];
+      }
+      const child = spawn(bin, spawnArgs, { detached: true, stdio: 'ignore', windowsHide: true });
+      child.unref();
+      return ok(openDefault ? '正在用默认程序打开…' : (isDir ? '已在文件管理器中打开' : '已在文件管理器中定位'), { ok: true, path: resolved, open: openDefault });
     }
     case 'update_check': {
       const u = await refreshUpdate(SERVER_INFO.version);
@@ -1372,6 +1490,7 @@ function notifyToolsChanged() {
 async function dispatch(msg) {
   const { id, method } = msg;
   if (method === 'initialize') {
+    if (/antigravity/i.test(String(msg.params?.clientInfo?.name || ''))) hostIsAntigravity = true;
     return rpcResult(id, { protocolVersion: msg.params?.protocolVersion || PROTOCOL_VERSION, capabilities: { tools: { listChanged: true }, resources: {} }, serverInfo: SERVER_INFO });
   }
   if (method === 'tools/list') return rpcResult(id, { tools: visibleTools() });
@@ -1382,7 +1501,14 @@ async function dispatch(msg) {
     if (uri === BOARD_URI) {
       const file = path.join(PLUGIN_ROOT, 'dist', 'board.html');
       try {
-        return rpcResult(id, { contents: [{ uri, mimeType: 'text/html;profile=mcp-app', text: fs.readFileSync(file, 'utf8') }] });
+        return rpcResult(id, {
+          contents: [{
+            uri,
+            mimeType: 'text/html;profile=mcp-app',
+            text: fs.readFileSync(file, 'utf8'),
+            _meta: { ui: { prefersBorder: false } },
+          }],
+        });
       } catch (e) {
         return rpcError(id, -32002, `面板页面读取失败（${fs.existsSync(file) ? 'IO 错误' : 'dist/board.html 缺失，请在开发工程跑 npm run build'}）：${e?.message || e}`);
       }

@@ -1704,6 +1704,115 @@
   @keyframes theme-spin { from { transform: rotate(-120deg) scale(.6); opacity: 0; } }
   :root[data-motion="reduce"] .rp { display: none; }
   :root[data-motion="reduce"] .set-body.set-enter > *, :root[data-motion="reduce"] .seg > button.on { animation: none; }
+
+  /* ── 界面风格预览卡（设置 → 外观与动效：灵动 Atlas / 简约 Claude） ── */
+  .style-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 14px 0; }
+  .style-card { display: flex; flex-direction: column; gap: 6px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+  .sc-art { position: relative; display: grid; grid-template-columns: 1.3fr .85fr .85fr; gap: 6px; height: 84px; padding: 10px; border-radius: 14px; overflow: hidden;
+    box-shadow: inset 0 0 0 1px var(--border); transition: box-shadow var(--cds-dur-base) var(--ease-swift), transform var(--cds-dur-sheet) cubic-bezier(.34, 1.56, .64, 1); }
+  .sc-art.atlas { background: #eeeeec; }
+  .sc-art.atlas i { border-radius: 8px; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+  .sc-art.atlas i:nth-child(2) { background: linear-gradient(140deg, #93e07a, #2fa44c); }
+  .sc-art.atlas i:nth-child(3) { background: linear-gradient(140deg, #f7aa74, #d4603a); }
+  .sc-art.minimal { background: #f5f4ef; }
+  .sc-art.minimal i { border-radius: 7px; background: #ffffff; box-shadow: inset 0 0 0 1px #e5e2da; }
+  .sc-art.minimal i:nth-child(2) { background: #faf9f5; }
+  .sc-art.minimal i:nth-child(3) { background: #f2f0e9; position: relative; }
+  .sc-art.minimal i:nth-child(3)::after { content: ''; position: absolute; left: 8px; bottom: 8px; width: 18px; height: 5px; border-radius: 99px; background: #c6613f; }
+  :root[data-theme="dark"] .sc-art.atlas { background: #17171a; }
+  :root[data-theme="dark"] .sc-art.atlas i:nth-child(1) { background: #232328; }
+  :root[data-theme="dark"] .sc-art.minimal { background: #1d1c19; }
+  :root[data-theme="dark"] .sc-art.minimal i { background: #262521; box-shadow: inset 0 0 0 1px rgb(237 234 227 / .09); }
+  :root[data-theme="dark"] .sc-art.minimal i:nth-child(3) { background: #2c2a26; }
+  .style-card:hover .sc-art { transform: translateY(-2px); }
+  .style-card.on .sc-art { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--clay); }
+  .sc-meta { display: flex; flex-direction: column; gap: 1px; padding: 0 2px; }
+  .sc-meta b { font-size: var(--fs-sm); font-weight: 500; color: var(--foreground); }
+  .style-card.on .sc-meta b { font-weight: 600; }
+  .sc-meta span { font-size: 11px; color: var(--muted-foreground); line-height: 1.45; }
+
+  /* ═══════════ 简约版 UI（Claude 风格低撞色皮肤，零组件改动） ═══════════
+     暖米白纸面 + 炭墨字 + 唯一克制陶土强调色；去掉高饱和渐变统计卡、3D 彩虹图标球与霓虹青柠点缀。 */
+  :root[data-style="minimal"] {
+    --surface-0: #f4f3ee; --background: #f4f3ee; --canvas-hi: #f7f6f2;
+    --surface-1: #faf9f5; --surface-2: #ffffff; --surface-3: #f2f0e9; --card: #ffffff;
+    --foreground: #1f1e1c; --muted-foreground: #6f6c65; --faint: #a8a49b;
+    --secondary: #efede6; --muted: #f2f0e9; --accent: rgb(31 30 28 / .04); --ghost-hover: rgb(31 30 28 / .045);
+    --border: #e7e4dc; --input: #dcd8ce; --hair: rgb(31 30 28 / .07);
+    --primary: #262522; --primary-deep: #1f1e1c; --primary-foreground: #faf9f5; --primary-glow: transparent; --ring: #c6613f;
+    --clay: #c6613f; --clay-soft: rgb(198 97 63 / .10); --link: #b05232;
+    --card-shadow: 0 0 0 1px var(--border), 0 1px 2px rgb(31 30 28 / .03);
+    --card-shadow-hi: 0 0 0 1px var(--input), 0 6px 16px -10px rgb(31 30 28 / .14);
+    --panel-shadow: var(--card-shadow);
+    --sheet-shadow: 0 0 0 1px var(--border), 0 10px 30px -22px rgb(31 30 28 / .14);
+    --cat-litigation: #b85d3b; --cat-counsel: #4e7c63; --cat-special: #53708c; --cat-other: #8a7860;
+    --st-working-bg: #f9ede7; --st-working-fg: #b85635;
+    --st-review-bg: #f6efe2; --st-review-fg: #9a6518;
+    --st-done-bg: #ebf3ee; --st-done-fg: #3b7454;
+    --st-idle-bg: #efede6; --st-idle-fg: #75726a;
+    --st-now-bg: #c6613f; --st-now-fg: #faf9f5;
+    --risk-high: #faeae7; --risk-high-fg: #a63d2b; --risk-high-mark: #c24b37;
+    --t-orange-fg: #9c5b17; --t-orange-mark: #cc7b2b; --t-yellow-fg: #876c1d; --t-yellow-mark: #bfa036;
+    --r-card: 16px; --r-inner: 11px;
+  }
+  :root[data-style="minimal"][data-theme="dark"], :root[data-style="minimal"].dark {
+    --surface-0: #161513; --background: #161513; --canvas-hi: #1b1a17;
+    --surface-1: #1d1c19; --surface-2: #24231f; --surface-3: #2a2824; --card: #24231f;
+    --foreground: #edeae3; --muted-foreground: #9b968c; --faint: #625f58;
+    --secondary: #2c2a26; --muted: #262521; --accent: rgb(237 234 227 / .05); --ghost-hover: rgb(237 234 227 / .05);
+    --border: rgb(237 234 227 / .08); --input: rgb(237 234 227 / .14); --hair: rgb(237 234 227 / .07);
+    --primary: #edeae3; --primary-deep: #edeae3; --primary-foreground: #1a1916; --ring: #d97757;
+    --clay: #d97757; --clay-soft: rgb(217 119 87 / .15); --link: #e29172;
+    --card-shadow: 0 0 0 1px var(--border), 0 1px 2px rgb(0 0 0 / .28);
+    --card-shadow-hi: 0 0 0 1px var(--input), 0 8px 20px -12px rgb(0 0 0 / .55);
+    --sheet-shadow: 0 0 0 1px var(--border), 0 14px 36px -24px rgb(0 0 0 / .65);
+    --cat-litigation: #de8566; --cat-counsel: #76ad8d; --cat-special: #81a0bd; --cat-other: #b3a186;
+    --st-working-bg: rgb(217 119 87 / .16); --st-working-fg: #e59376;
+    --st-review-bg: rgb(212 154 62 / .15); --st-review-fg: #e2b46b;
+    --st-done-bg: rgb(104 166 128 / .15); --st-done-fg: #8bc4a0;
+    --st-idle-bg: rgb(237 234 227 / .07); --st-idle-fg: #9b968c;
+    --st-now-bg: #d97757; --st-now-fg: #1a1916;
+    --risk-high: #381a17; --risk-high-fg: #e8968a; --risk-high-mark: #d86e60;
+    --t-orange-fg: #e2a458; --t-orange-mark: #d98d3c; --t-yellow-fg: #cfb564; --t-yellow-mark: #c4a64d;
+  }
+  :root[data-style="minimal"], :root[data-style="minimal"] body { background: var(--background); }
+  :root[data-style="minimal"] .atlas-sheet { border-radius: 20px; }
+  :root[data-style="minimal"] .rail-logo { background: var(--clay); color: #fff; box-shadow: none; }
+  :root[data-style="minimal"] .av { background: var(--clay-soft); color: var(--clay); box-shadow: none; }
+  :root[data-style="minimal"] .item { border-radius: 16px; }
+  :root[data-style="minimal"] .btn.primary { box-shadow: none; }
+  :root[data-style="minimal"] .btn.primary:hover { box-shadow: 0 4px 12px -8px rgb(0 0 0 / .35); }
+  /* 首页两张点阵统计卡：去亮绿/亮橙大撞色，改素雅暖纸单色卡 */
+  :root[data-style="minimal"] .atlas-stat { border-radius: 16px; color: var(--foreground); background: var(--card); box-shadow: var(--card-shadow); }
+  :root[data-style="minimal"] .atlas-stat::before { display: none; }
+  :root[data-style="minimal"] .atlas-stat.green { background: var(--card); }
+  :root[data-style="minimal"] .atlas-stat.clay { background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--border); }
+  :root[data-style="minimal"] .atlas-stat:hover { box-shadow: var(--card-shadow-hi); }
+  :root[data-style="minimal"] .atlas-stat .as-label { background: var(--secondary); color: var(--muted-foreground); box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  :root[data-style="minimal"] .atlas-stat .as-go { background: var(--secondary); color: var(--muted-foreground); box-shadow: none; }
+  :root[data-style="minimal"] .atlas-stat:hover .as-go { background: var(--foreground); color: var(--card); }
+  :root[data-style="minimal"] .atlas-stat .mx-num svg.mx { filter: none; }
+  :root[data-style="minimal"] .atlas-stat.green .mx rect.on { fill: var(--foreground); }
+  :root[data-style="minimal"] .atlas-stat.clay .mx rect.on { fill: var(--clay); }
+  :root[data-style="minimal"] .atlas-stat .mx rect.o { fill: color-mix(in srgb, var(--foreground) 9%, transparent); }
+  :root[data-style="minimal"] .atlas-stat .as-pill { background: var(--secondary); color: var(--foreground); box-shadow: none; font-weight: 500; }
+  :root[data-style="minimal"] .atlas-stat.clay .as-pill { background: var(--clay-soft); color: var(--clay); }
+  :root[data-style="minimal"] .atlas-stat .as-note { color: var(--muted-foreground); }
+  :root[data-style="minimal"] .atlas-stat .as-ruler i { background: color-mix(in srgb, var(--foreground) 14%, transparent); }
+  :root[data-style="minimal"] .atlas-stat .as-ruler i.maj { background: color-mix(in srgb, var(--foreground) 26%, transparent); }
+  :root[data-style="minimal"] .atlas-stat .as-ruler i.hi { background: var(--clay); box-shadow: none; }
+  /* 分类小图标：去掉高饱和 3D 渐变圆球，改为克制的哑光淡底线描 */
+  :root[data-style="minimal"] .m-ico { background: color-mix(in srgb, var(--tc, var(--muted-foreground)) 11%, var(--surface-3)); color: var(--tc, var(--foreground));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tc, var(--foreground)) 14%, transparent); }
+  :root[data-style="minimal"] .m-ico svg { color: currentColor !important; }
+  /* 去掉卡片跟随镜面高光与呼吸光晕，保持纸面克制感 */
+  :root[data-style="minimal"] .card::after, :root[data-style="minimal"] .item::after { display: none; }
+  :root[data-style="minimal"] .tl-now-pill { animation: none; box-shadow: none; }
+  :root[data-style="minimal"] .qt-mark.p-glm { background: #5a72b8; }
+  :root[data-style="minimal"] .qt-mark.p-kimi { background: #3e3d3a; }
+  :root[data-style="minimal"] .qt-mark.p-deepseek { background: #587aa6; }
+  :root[data-style="minimal"] .qt-mark.p-minimax { background: #b85d52; }
+  :root[data-style="minimal"] .modal-card { border-radius: 20px; box-shadow: 0 0 0 1px var(--border), 0 24px 60px -24px rgb(0 0 0 / .28); }
 </style>
 </head>
 <body>

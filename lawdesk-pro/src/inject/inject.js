@@ -24,7 +24,7 @@
 //   Esc 分层＝先退全屏、再收抽屉；左缘把手收回（贴右缘），右缘小把手再展开。
 (function lawdeskInject() {
   // 版本化注入：热更新时先卸掉旧实例（清节点/属性/监听），避免双实例与样式残留
-  const VERSION = '1.1.1'; // 注入层独立版本线（≤0.5.31）随正式版并轨；只做相等比较，热更新靠「与已注入值不同」
+  const VERSION = '1.4.0'; // 注入层独立版本线随正式版并轨；只做相等比较，热更新靠「与已注入值不同」
   // 官方开草稿通道（helper → 扩展 → workbench.startDraft）：默认关。实测问题：
   // startDraft 回 ok，但草稿建在 <ZCode 数据>/.zcode/workspace/draft-… 暂存区，发首条消息后落到当时活动的工作区、
   // 不在目标项目根——意图按工作区根配对，会话挂不上事项、也不进项目。历史上挂对的会话全部走分区原生按钮。
@@ -865,6 +865,22 @@
     toast('已填入输入框，确认后回车发送');
   }
 
+  /** 设置页「让 AI 帮我配置」专用：优先点原生「新建任务」开独立草稿，避免污染律师正在办案的对话。 */
+  async function composeInNewDraft(text) {
+    toggleDrawer(false);
+    const newBtn = document.querySelector('[data-testid="task-new-button"]');
+    if (newBtn) {
+      newBtn.click();
+      await sleep(220);
+      await waitFor(() => !!findComposer(), 1800);
+      if (fillComposer(text, false)) {
+        toast('已新开配置会话并填入指令，确认后回车发送', 3200);
+        return;
+      }
+    }
+    compose(text);
+  }
+
   // window 级监听按代注册、随 __lawdeskCleanup 摘除（v0.5.8）。
   // 0.5.7 及之前用全局 __lawdeskKeys 只注册一次 + 过代守卫：热更新后旧代监听被守卫拦掉、新代又因标记已置位不注册，
   // 结果面板里「＋ 新会话 / 切会话 / 收起 / 交给 AI」与 Alt+L、Esc 全部失灵，直到重启 ZCode。
@@ -873,6 +889,7 @@
       if (ev.origin !== BOOT.helper) return;
       const msg = ev.data;
     if (msg?.type === 'lawdesk:compose' && msg.text) { compose(String(msg.text)); return; }
+    if (msg?.type === 'lawdesk:compose-new' && msg.text) { composeInNewDraft(String(msg.text)); return; }
     // 面板（抽屉）请求：在某个案件下开新会话 / 切到某条会话 / 收起抽屉 / 全屏专注切换
     if (msg?.type === 'lawdesk:close-drawer') { toggleDrawer(false); return; }
     if (msg?.type === 'lawdesk:geom') { setDrawerFull(!!msg.full); return; }

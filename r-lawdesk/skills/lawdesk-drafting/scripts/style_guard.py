@@ -11,7 +11,7 @@
   chat       —— T1-C 微信/邮件即时沟通
                 不限制「我/你/您」与分号，专检电报式起手、冒号标签体、机械序数、
                 作业自证腔与咨询黑话。
-  public     —— T2 公众号文章（内置公众号实务文基准）
+  public     —— T2 公众号文章（基准：中伦视界 DNA）
 
 用法：
   python style_guard.py <文件> [--profile client|litigation|chat|public]
@@ -287,8 +287,8 @@ def match_spans(text: str, patterns: tuple[str, ...], literals: tuple[str, ...] 
 
 PROFILES: dict[str, dict] = {
     "client": {
-        "label": "T1-B 商业/常法文书（内置顾问文书基准）",
-        "source": "style/01-对外沟通.md（商业/常法档内置基准）",
+        "label": "T1-B 商业/常法文书（法律顾问文书DNA）",
+        "source": "法律顾问文书DNA/Writing-DNA.md；style/01-对外沟通.md",
         "mean_sentence": 52.0,        # 14 篇真人顾问语料纯散文 49.1 字、核心意见/备忘录 55.9 字
         "short_max": 15,
         "long_min": 50,
@@ -297,11 +297,12 @@ PROFILES: dict[str, dict] = {
         "em_dash_per_1k": 0.5,        # 纪律项：正文不用破折号（容忍单篇极偶发 1 处）
         "bold_per_1k": 0.5,           # 纪律项：正式文书不用行内加粗
         "banned_pronouns": ["我", "你", "您"],
-        "allow_phrases": ["值得注意的是", "综上"],
+        "forbid_colloquial": True,
+        "allow_phrases": ["值得注意的是", "需要指出的是", "需要强调的是", "综上所述", "综上", "换言之"],
     },
     "litigation": {
-        "label": "T1-A 诉讼文书（内置裁判说理与代理词基准）",
-        "source": "style/01-对外沟通.md（诉讼档内置基准）",
+        "label": "T1-A 诉讼文书（双百裁判文书 × 31 篇获奖代理词DNA）",
+        "source": "裁判文书DNA/Writing-DNA.md；裁判文书DNA/律师文书移植指南.md",
         "mean_sentence": 59.0,        # 31 篇获奖代理词 58.6 字、42 篇裁判说理 63.0 字
         "short_max": 15,
         "long_min": 50,
@@ -310,7 +311,8 @@ PROFILES: dict[str, dict] = {
         "em_dash_per_1k": 0.5,
         "bold_per_1k": 0.5,
         "banned_pronouns": ["我", "你", "您"],
-        "allow_phrases": ["值得注意的是", "综上"],
+        "forbid_colloquial": True,
+        "allow_phrases": ["值得注意的是", "需要指出的是", "需要强调的是", "综上所述", "综上", "换言之"],
     },
     "chat": {
         "label": "T1-C 微信/邮件即时沟通",
@@ -323,11 +325,12 @@ PROFILES: dict[str, dict] = {
         "em_dash_per_1k": 0.5,
         "bold_per_1k": 0.5,
         "banned_pronouns": [],
-        "allow_phrases": ["综上"],
+        "forbid_colloquial": True,
+        "allow_phrases": ["综上", "综上所述"],
     },
     "public": {
-        "label": "T2 公众号文章（内置公众号实务文基准）",
-        "source": "style/02-公众号文章.md（公众号内置基准）",
+        "label": "T2 公众号文章（中伦视界DNA · 去噪重训版）",
+        "source": "中伦视界DNA/Writing-DNA.md；style/02-公众号文章.md",
         "mean_sentence": 56.0,        # 35 篇纯散文实测 56.3 字
         "short_max": 15,
         "long_min": 50,
@@ -337,7 +340,8 @@ PROFILES: dict[str, dict] = {
         "em_dash_per_1k": 0.5,
         "bold_per_1k": 8.5,           # 35 篇真人语料多篇落在 6.3–8.5/千字
         "banned_pronouns": ["我", "你", "您"],
-        "allow_phrases": ["值得注意的是", "需要指出的是", "具体而言", "本文"],
+        "forbid_colloquial": False,
+        "allow_phrases": ["值得注意的是", "需要指出的是", "具体而言", "本文", "综上所述", "综上"],
     },
 }
 
@@ -373,9 +377,10 @@ def dna_check(text: str, metrics: dict, profile_key: str) -> dict:
 
     if prof["mean_sentence"] is not None:
         actual = metrics["mean_sentence"]
-        lo, hi = prof["mean_sentence"] * 0.55, prof["mean_sentence"] * 1.45
+        lo_factor = 0.78 if profile_key in ("client", "litigation") else 0.70
+        lo, hi = prof["mean_sentence"] * lo_factor, prof["mean_sentence"] * 1.45
         add("平均句长（字）", actual, prof["mean_sentence"], lo <= actual <= hi,
-            "统计参照。过碎呈电报感、过长则晦涩，按体裁平衡长短句", "ref")
+            "统计参照。过碎（<%d字）呈电报感，建议合并承载同一事项的碎短句；过长则晦涩" % round(lo), "ref")
 
     if prof["long_ratio"] is not None:
         actual = metrics["long_ratio"]
@@ -420,6 +425,12 @@ def dna_check(text: str, metrics: dict, profile_key: str) -> dict:
             "对外正文严禁出现「本次检索未发现/未核验到/核验口径/本轮核验」等内部作业口令，"
             "按《内转外话术转换表》改写为自然法律表述", "hard")
 
+    if prof.get("forbid_colloquial") and metrics.get("colloquial_count", 0):
+        n = metrics["colloquial_count"]
+        add("口语失格（大白话/“它”代法人）", n, 0, False,
+            "去 AI 味不等于口语化：严禁用「它」指代法人/协议（改用「其」或主体简称），"
+            "并将口语正反问（能不能/有没有）、V+不了（证明不了/解决不了）及大白话断言（走不通/也不行/难讲/待查）改写为规范书面法言法语", "hard")
+
     hard_fail = [c for c in checks if c["kind"] == "hard" and not c["pass"]]
     ref_fail = [c for c in checks if c["kind"] == "ref" and not c["pass"]]
     return {
@@ -442,11 +453,11 @@ def dna_check(text: str, metrics: dict, profile_key: str) -> dict:
 
 HOLLOW_VERBS = (
     "赋能", "助力", "打造", "织就", "谱写", "勾勒", "筑牢",
-    "夯实", "护航", "焕新", "破局", "锚定", "深耕", "激活", "释放", "重塑",
-    "解锁", "引爆", "颠覆", "托举", "擦亮", "跑出", "开出", "写下", "交出",
+    "夯实", "护航", "焕新", "破局", "锚定", "深耕", "激活", "重塑",
+    "解锁", "引爆", "颠覆", "托举", "擦亮", "跑出", "开出",
 )
 HOLLOW_NOUNS = (
-    "底色", "篇章", "答卷", "密码", "引擎", "抓手", "闭环", "生态圈", "组合拳",
+    "底色", "篇章", "答卷", "引擎", "抓手", "闭环", "生态圈", "组合拳",
     "先手棋", "压舱石", "定盘星", "护城河", "天花板", "方法论",
     "底层逻辑", "顶层设计", "颗粒度", "向心力", "新动能", "强磁场", "风向标",
 )
@@ -454,9 +465,9 @@ _AI_VOCAB = tuple(HOLLOW_VERBS) + tuple(HOLLOW_NOUNS)
 
 # 2025–2026 中文法律文本高发「咨询/金融伪专业黑话」
 _CONSULT_JARGON_LIT = (
-    "合规链条", "工作链条", "全链条", "全生命周期", "传导路径", "违约金传导",
-    "风险敞口", "违约金敞口", "净头寸", "分配池", "最后窗口", "时间窗口",
-    "合规承载", "沉淀为", "制度支撑", "权属格局", "职责边界清晰", "管理框架完整",
+    "合规链条", "传导路径", "违约金传导",
+    "违约金敞口", "净头寸", "分配池", "最后窗口", "时间窗口",
+    "合规承载", "沉淀为", "权属格局",
     "口径账", "三层叠加", "支付端", "回收端", "实际通道", "可施行性",
 )
 _CONSULT_JARGON_PAT = (
@@ -519,7 +530,7 @@ _VAGUE_ATTR = (
     "普遍认为", "众所周知", "分析人士指出", "多方观点认为",
 )
 
-# 补齐绕过旧正则的高频变体（而非 / 而不是 / 不能只…而应 / 仅是…并非）
+# 否定平行结构（维持 _DECISIVE 零豁免；移除「，而非／，而不是」避免误杀常规法律定性区分）
 _NEG_PARALLEL = (
     r"不是[^，。；]{1,30}?，?而是",
     r"并非[^，。；]{1,30}?，?而是",
@@ -530,8 +541,6 @@ _NEG_PARALLEL = (
     r"不在于[^，。；]{1,30}?，?而在于",
     r"不能[只仅][^，。；]{1,28}?[，,]?而应",
     r"仅是[^，。；]{1,24}?[，,]?并非",
-    r"[^，。；\n]{2,16}[，,]而非[^，。；\n]{2,16}",
-    r"[^，。；\n]{2,16}[，,]而不是[^，。；\n]{2,16}",
 )
 
 _TRANSITION = (
@@ -548,8 +557,6 @@ _SIGNPOST = (
     r"下面[，,]?\s*(?:将|我们来)",
     r"我们(?:将|会)从以下[^。]{0,20}(?:方面|维度|角度)",
     r"首先[^。]{0,40}?其次[^。]{0,60}?(?:最后|再次)",
-    r"第一[^。]{0,40}?第二[^。]{0,60}?第三",
-    r"从[^。]{0,12}(?:维度|层面|角度)(?:来看|出发)",
     r"(?:需要|应当|要)把握以下[^。]{0,10}(?:方面|维度|要点|几点)",
     r"以下几个(?:方面|维度|要点|层面)",
     r"既要[^。]{0,30}又要[^。]{0,30}(?:还要|也要)",
@@ -565,7 +572,7 @@ _ROBOTIC_CADENCE_PAT = (
     r"应对上建议[：:]",
 )
 
-# 第二代 AI 味：极简克制·播客金句腔（“反 AI 味的 AI 味”，常见于强模型 / 培训 PPT / 去公文腔过矫）
+# 第二代 AI 味：极简克制·播客金句腔（“反 AI 味的 AI 味”，常见于 Claude / 培训 PPT / 去公文腔过矫）
 _MINIMALIST_APHORISM_PAT = (
     r"[^，。；\n]{2,14}的正是[：:，,]?",
     r"(?:能|可以)?从[^，。；\n]{2,18}看清楚的[，,]?就是这些",
@@ -587,6 +594,38 @@ _PSEUDO_COLLOQUIAL_HEAD_PAT = (
     r"回到[^，。；\n]{2,10}本身",
     r"为什么只能[^，。；\n]{2,10}",
     r"怎么开[、，,]怎么签[、，,]怎么留",
+)
+
+# 去 AI 味矫枉过正：大白话、通用口语语法与用「它」指代法人/协议（T1 全档硬拦截，引号内原文自动排除）
+_COLLOQUIAL_PAT = (
+    r"(?<!其)它(?:的|们|持有|目前|名下|自己|本身|那一方|在|是|也|已|曾|可以|应当|需要|没有|不|将|会|能|就|把|被|向|对|与|和)",
+    # 通用口语语法：正反问、V+不了、口语否定断言、口语等价、碎尾审计/清单断句
+    r"(?:能不能|有没有|是不是|算不算|行不行|合不合法|要不要|值不值|对不对|成不成立)",
+    r"(?:证明|解决|认定|办理|办|处理|执行|扣|追|退|避|逃|免|推|抵|消|过|走|谈|签|改|管|保|兜)不了",
+    r"(?:也|都|并|还)?不行(?=[，。；\n])",
+    r"等于(?:让|把|变相)",
+    r"(?:施行|核实|确认|查明|提供|履行|生效|发生)待查(?=[，。；\n])",
+    r"也要(?:一并)?(?:查明|写明|说明|核实|明确|看过)(?=[，。；\n])",
+    # 具体高频大白话断言与核查表达
+    r"(?:这条路|这路|路径[一二三四五\d]?|方案|办法)[^，。；\n]{0,4}(?:走得通|走不通|行得通|行不通)",
+    r"(?:还|现在|目前)?不能(?:这样|这么|就这么)下结论",
+    r"(?:章程|合同|协议|文件|材料|凭证|证据|批复|原件)[^，。；\n]{0,8}(?:本所|我们)?(?:没有|没)看到",
+    r"(?:本所|我们)(?:没有|没)看到",
+    r"(?:看过|查过|问过|核过)才能定",
+    r"(?:先补|要补|补上)[一两三四五\d]件事",
+    r"要走[^，。；\n]{2,14}的程序",
+    r"要等[^，。；\n]{1,12}(?:以后|之后)?再定",
+    r"(?:认定|审批|通过|过)不了就",
+    r"得另行(?:起诉|提起|诉讼|申请|办理|补)",
+    r"(?:没有|并无|并没有)把握",
+    r"(?:难讲|说不准|说不好)了?(?=[，。；\n])",
+    r"眼下(?:风险|情况|来看|看)",
+    r"真到[^，。；\n]{1,8}(?:时|的时候)",
+    r"协商(?:无用|挡不住|解决不了)",
+    r"(?:站不住|立不住)(?:脚)?(?=[，。；\n])",
+    r"按理说|照理说|多半(?:在|是|会)",
+    r"把钱和[^，。；\n]{1,8}分开了|先付钱的是|没有期限的那一天",
+    r"行不行得通",
 )
 
 _FORMULAIC_TAIL = (
@@ -617,7 +656,7 @@ _HEDGE = (
 _ASSISTANT = (
     "希望对您有帮助", "希望能帮到你", "希望对你有帮助", "如需.*请随时",
     "如果您有任何", "如有任何疑问", "欢迎随时", "以下是一些", "以下是几点",
-    "总结如下", "我们可以看出", "以上就是", "让我们开始",
+    "我们可以看出", "以上就是", "让我们开始",
 )
 _SYCOPHANTIC = (
     "这是一个很好的问题", "这是个好问题", "您提出了一个重要的", "非常好的问题",
@@ -710,6 +749,20 @@ def detect_minimalist_aphorism(text: str) -> dict:
     }
 
 
+def detect_colloquial_register(text: str, extra_lits: tuple[str, ...] = ()) -> dict:
+    """检测去 AI 味矫枉过正导致的过度口语化与用「它」指代法人/协议（排除引号内原文）。"""
+    clean = _QUOTED_SPAN.sub("", text)
+    hits = match_spans(clean, _COLLOQUIAL_PAT, extra_lits)
+    if not hits:
+        return {}
+    counts = Counter(hits)
+    return {
+        "label": "口语失格（大白话断言／用「它」指代法人或协议）",
+        "count": len(hits),
+        "samples": ["、".join(f"{w}×{n}" if n > 1 else w for w, n in counts.most_common(6))],
+    }
+
+
 def detect_colon_label_abuse(prose: str, paras: list[str]) -> dict:
     """检测「短语 + 冒号」卡片式领起句滥用。
 
@@ -744,7 +797,7 @@ def detect_colon_label_abuse(prose: str, paras: list[str]) -> dict:
 
 def detect_template_echo(text: str) -> dict:
     """检测同一官话/模板评语在单篇文书中反复套用（如「相衔接」出现 8 次）。"""
-    watch = ("相衔接", "相匹配", "边界清晰", "权责明确", "框架完整", "不当然")
+    watch = ("相衔接", "相匹配", "边界清晰", "权责明确", "框架完整")
     over = {w: text.count(w) for w in watch if text.count(w) >= 4}
     if not over:
         return {}
@@ -853,17 +906,18 @@ def detect_neg_parallel(text: str) -> dict:
     found = match_spans(text, _NEG_PARALLEL)
     if not found:
         return {}
-    return {"label": "否定平行结构（不是…而是…／…而非…／不能只…而应…）", "count": len(found),
+    return {"label": "否定平行结构（不是…而是…／并非…而是…／不能只…而应…）", "count": len(found),
             "samples": [s[:46] for s in found[:_MAX_SAMPLES]]}
 
 
 def detect_rule_of_three(text: str) -> dict:
     pat = re.compile(r"(?:[\u4e00-\u9fff]{4,8}[、，,]){2}[\u4e00-\u9fff]{4,8}(?=[，。；、])")
     official = re.compile(r"责令|不得|应当|可以|给予|予以|处[以罚]|依照|本条|前款")
+    org_suffix = re.compile(r"局|委|院|所|厅|部|办|公司|中心|集团|银行|协会|机关|政府|部门|裁定|判决")
     out = []
     for m in pat.finditer(text):
         s = m.group(0)
-        if re.search(r"的|或者|以及|及|与|其中|和", s):
+        if re.search(r"的|或者|以及|及|与|其中|和", s) or org_suffix.search(s):
             continue
         ctx = text[max(0, m.start() - 25):m.end() + 10]
         if "《" in ctx or "》" in ctx or official.search(ctx):
@@ -991,6 +1045,13 @@ def detect_degenerate_repetition(text: str, raw: str = "") -> dict:
             if len(core) >= 8:
                 cleaned = cleaned.replace(core, "")
 
+    # 剥除常见长专名（公司/项目/政府机构/法院名称），防止长文书反复出现案涉主体误报退化循环
+    cleaned = re.sub(
+        r"[\u4e00-\u9fff]{4,24}(?:有限责任公司|股份有限公司|集团有限公司|公司|集团|委员会|管理局|人民法院|仲裁委员会|商务区|项目部|项目)",
+        "",
+        cleaned,
+    )
+
     han = _HAN.findall(cleaned)
     if len(han) < 600:
         return {}
@@ -1000,11 +1061,11 @@ def detect_degenerate_repetition(text: str, raw: str = "") -> dict:
         g = "".join(han[i:i + n])
         grams[g] = grams.get(g, 0) + 1
     total = max(len(han) - n + 1, 1)
-    repeated = sum((c - 1) * n for g, c in grams.items() if c >= 3)
+    repeated = sum((c - 1) * n for g, c in grams.items() if c >= 6)
     rate = repeated / total
-    if rate <= 0.08:
+    if rate <= 0.18:
         return {}
-    top = sorted(((g, c) for g, c in grams.items() if c >= 3),
+    top = sorted(((g, c) for g, c in grams.items() if c >= 6),
                  key=lambda x: -x[1])[:2]
     return {"label": "退化重复（模型循环）", "count": repeated,
             "samples": ["%s ×%d" % (g, c) for g, c in top]}
@@ -1230,6 +1291,7 @@ _STRONG = {
     "vague_attribution", "model_dialect", "ai_vocab",
     "consult_jargon", "colon_label_abuse", "robotic_cadence",
     "cross_section_repetition", "template_echo", "minimalist_aphorism",
+    "colloquial_register",
 }
 _SOFT = {"formulaic_headings"}
 
@@ -1408,19 +1470,22 @@ def clean_text(text: str) -> str:
 
 def _split_forbidden_buckets(
     terms: list[tuple[str, str, str]]
-) -> tuple[tuple[str, ...], tuple[str, ...], list[tuple[str, str, str]]]:
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], list[tuple[str, str, str]]]:
     """按章节把 forbidden-expressions.md 分流到专属检测器，消除同一词双计。"""
     leak_lits: list[str] = []
     jargon_lits: list[str] = []
+    colloq_lits: list[str] = []
     general: list[tuple[str, str, str]] = []
     for term, mode, section in terms:
         if "作业自证" in section and mode != "regex":
             leak_lits.append(term)
         elif "伪专业黑话" in section and mode != "regex":
             jargon_lits.append(term)
+        elif "过度口语化" in section and mode != "regex":
+            colloq_lits.append(term)
         else:
             general.append((term, mode, section))
-    return tuple(leak_lits), tuple(jargon_lits), general
+    return tuple(leak_lits), tuple(jargon_lits), tuple(colloq_lits), general
 
 
 def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
@@ -1432,7 +1497,7 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
     chars = char_count(prose)
     headings = len(re.findall(r"(?m)^\s{0,3}#{1,6}\s+\S", raw))
 
-    leak_extra, jargon_extra, general_forbidden = _split_forbidden_buckets(forbidden)
+    leak_extra, jargon_extra, colloq_extra, general_forbidden = _split_forbidden_buckets(forbidden)
 
     sents_len = [char_count(s) for s in sents]
     burst = detect_burstiness(sents)
@@ -1441,6 +1506,11 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
     semi = detect_semicolon(prose, chars)
     bold = detect_bold(raw, chars, headings, meta)
     leak = detect_ai_process_leak(prose, leak_extra)
+    colloq = (
+        detect_colloquial_register(prose, colloq_extra)
+        if PROFILES[profile_key].get("forbid_colloquial")
+        else {}
+    )
 
     metrics = {
         "chars": chars,
@@ -1460,6 +1530,7 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
         "straight_quotes": len(re.findall(r'[\u4e00-\u9fff]["\']|["\'][\u4e00-\u9fff]', prose)),
         "citation_dashes": emd["citation_dashes"],
         "ai_process_leak_count": leak.get("count", 0),
+        "colloquial_count": colloq.get("count", 0),
     }
 
     result: dict = {}
@@ -1471,6 +1542,7 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
             result[key] = val
 
     put("ai_process_leak", leak, "AI 作业自证腔")
+    put("colloquial_register", colloq, "口语失格（大白话断言／用「它」指代法人或协议）")
     put("consult_jargon", detect_consult_jargon(prose, jargon_extra), "咨询/金融伪专业黑话")
     put("colon_label_abuse", detect_colon_label_abuse(prose, paras), "冒号领起微标签体")
     put("robotic_cadence", detect_robotic_cadence(prose), "机械电报起手／播报节拍")

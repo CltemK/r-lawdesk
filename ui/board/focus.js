@@ -1,7 +1,7 @@
 // 专注工作台：项目沉浸页（两栏）+ 常法事项页 + 会话入口（开会话 / 新会话 / 事项选择器）。
 
 import {
-  $, ICON, IN_DRAWER, RUN_LABEL, call, catKey, consumeNext, esc, findProject, hasItems, joinPath, nextMemory, on, renderSafe, reveal, setHtml, state, timeAgo,
+  $, ICON, IN_DRAWER, RUN_LABEL, askAISetup, call, catKey, consumeNext, esc, findProject, hasItems, joinPath, nextMemory, on, renderSafe, reveal, setHtml, state, timeAgo,
   toInject, toast, withBtn,
 } from './core.js';
 import { daysLabel, dlDone, dlTone } from './deadlines.js';
@@ -210,12 +210,12 @@ export function renderProjectPage() {
   const outCard = `<div id="pk-out" class="pk-anchor">${outputsCard(outputs, p, ws?.kind !== 'ok' && ws?.kind !== 'error')}</div>`;
   const itemsCardHtml = `<div class="card" id="pk-items">
     <div class="card-title">事项
-      ${IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}" title="新会话会归到所选事项">＋ 新会话</button>` : ''}</div>
+      <button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}" title="新会话会归到所选事项">＋ 新会话</button></div>
     <div class="card-scroll">${itemRows}</div>
   </div>`;
   const sessCardHtml = `<div class="card" id="pk-sess">
     <div class="card-title">会话
-      ${!itemCard && IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}">＋ 新会话</button>` : ''}</div>
+      ${!itemCard ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}">＋ 新会话</button>` : ''}</div>
     ${sessBody}
   </div>`;
   // 版面：通栏信息卡 → 两栏等高（左 事项/会话，右 期限）→ 第二排（左 会话，右 成果；诉讼类成果通栏）
@@ -294,7 +294,7 @@ export function renderItemPage() {
       <button class="btn xs ghost" data-act="item-reveal" data-id="${esc(p.id)}" data-rel="${esc(state.itemRel)}" data-root="${esc(p.root)}">打开文件夹</button>
       <button class="btn xs ghost" data-act="item-rename" data-id="${esc(p.id)}" data-rel="${esc(state.itemRel)}">改名</button>
       <button class="btn xs ghost" data-act="item-del" data-id="${esc(p.id)}" data-rel="${esc(state.itemRel)}">删除…</button>
-      ${IN_DRAWER ? `<button class="btn xs outline" data-act="sess-new-item" data-id="${esc(p.id)}" data-root="${esc(p.root)}" data-rel="${esc(state.itemRel)}">＋ 新会话</button>` : ''}
+      <button class="btn xs outline" data-act="sess-new-item" data-id="${esc(p.id)}" data-root="${esc(p.root)}" data-rel="${esc(state.itemRel)}">＋ 新会话</button>
     </div>
   </div>
   <div class="proj-row">
@@ -327,12 +327,6 @@ function openItemPicker(pid) {
     </div>`, { width: 460 });
 }
 
-// 会话入口只在抽屉里可用：开会话 / 新会话要借注入层操作 ZCode 原生侧栏
-function canNewSession() {
-  if (!IN_DRAWER) toast('请在左侧「律所工作台」里点「＋ 新会话」');
-  return IN_DRAWER;
-}
-
 /** 会话移动弹窗（0.4.49）：把一条会话挂到本项目别的事项，或不挂事项。
  *  只能在同一项目的事项之间移动——会话的工作目录在新建时就固定了，ZCode 没有「把会话移到别的项目」。 */
 function openMoveModal(p, items, s) {
@@ -353,10 +347,17 @@ function openMoveModal(p, items, s) {
       <button class="btn ghost" data-act="modal-close">取消</button>
     </div>`, { width: 500 });
 }
-/** 让注入层在案件根下开新会话；itemRel 非空＝新会话挂到该事项（勾稽见 inject.js newSession）。 */
+
+/** 发起新会话：ZCode 律所版抽屉走注入层开工作区会话；Antigravity 等其他宿主发起带项目目录的独立新对话。 */
 function newSession(root, itemRel = '') {
-  toInject({ type: 'lawdesk:new-session', root, ...(itemRel ? { item_rel: itemRel } : {}) });
-  toast('正在开新会话…', 1800);
+  if (IN_DRAWER) {
+    toInject({ type: 'lawdesk:new-session', root, ...(itemRel ? { item_rel: itemRel } : {}) });
+    toast('正在开新会话…', 1800);
+    return;
+  }
+  const targetDir = itemRel ? joinPath(root, itemRel) : root;
+  const text = `请接手处理本项目，工作目录：${targetDir}\n请先按工作台交接约定查看目录现状（如有 matter.json、_case_state.json 或 WORKLOG.md 请先读取），告诉我当前进度与待办后待命。`;
+  askAISetup(text);
 }
 
 on({
@@ -375,7 +376,6 @@ on({
     toast('正在切换会话…', 1800);
   },
   'sess-new': (el) => {
-    if (!canNewSession()) return;
     const p = findProject(el.dataset.id);
     // 事项卷项目（0.4.22 用户定案：会话通常挂在事项下；0.4.45 起专项同构）：先引导选事项，选完再发起
     if (hasItems(p?.category)) {
@@ -385,10 +385,9 @@ on({
     newSession(el.dataset.root);
   },
   // 事项页的「＋新会话」：直接挂当前事项，不再询问
-  'sess-new-item': (el) => { if (canNewSession()) newSession(el.dataset.root, el.dataset.rel); },
+  'sess-new-item': (el) => newSession(el.dataset.root, el.dataset.rel),
   // 事项卷项目级选择弹窗确认：#np-item 的值＝事项 rel（空＝不挂事项）
   'np-go': (el) => {
-    if (!canNewSession()) return;
     const rel = ($('np-item')?.value ?? '').trim();
     closeModal();
     newSession(el.dataset.root, rel);

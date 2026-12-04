@@ -27,7 +27,7 @@
 import { App, PostMessageTransport } from '@modelcontextprotocol/ext-apps';
 
 import {
-  $, CAT_LABEL, IN_DRAWER, POLL_MS, applyTheme, changeHandlers, getApp, handlers, initMotion, isTyping, prefs, setApp, setPref, showErr, state,
+  $, CAT_LABEL, IN_DRAWER, POLL_MS, applyTheme, call, changeHandlers, getApp, handlers, hydratePrefs, initMotion, isTyping, prefs, setApp, setPref, showErr, state,
   toInject, toast,
 } from './board/core.js';
 import { closeModal, modalOpen } from './board/modal.js';
@@ -97,7 +97,7 @@ $('btn-theme').addEventListener('click', () => {
   const order = ['auto', 'light', 'dark'];
   const next = order[(order.indexOf(prefs().theme) + 1) % order.length];
   setPref('theme', next);
-  toast(next === 'auto' ? '外观：跟随 ZCode' : next === 'light' ? '外观：浅色' : '外观：深色', 1400);
+  toast(next === 'auto' ? '外观：跟随应用' : next === 'light' ? '外观：浅色' : '外观：深色', 1400);
   if (state.settings) render();
 });
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyTheme());
@@ -153,6 +153,10 @@ async function main() {
   };
   await app.connect(new PostMessageTransport(window.parent, window.parent));
   applyTheme();
+  call('ui_prefs', {}).then((p) => {
+    state.uiPrefs = p;
+    if (hydratePrefs(p)) render();
+  }).catch(() => {});
   initMotion(); // Atlas 镜面高光跟随（card/item/tile 上的 --mx/--my）
   await refresh();
   render(); // 用户在加载完成前已进分类页的话，尊重之（不拽回首页）

@@ -2209,5 +2209,277 @@ const inbox0Dir = () => path.join(process.env.LAWDESK_HOME, 'inbox');
   }
 }
 
+// ---- v1.3.5 子智能体活跃态：主智能体触发 Stop 后只要子智能体仍活跃，仍标为「运行中」而非「待查看」
+{
+  const { clearZcodeActiveCache } = await importAbs(path.join(ROOT, 'mcp', 'lib', 'zcode-sessions.mjs'));
+  const cliDir = path.join(tmp, 'zc-subagent-cli');
+  const subProj = cou.project;
+  const sidA = 'sess_parent_sub_a';
+  const sidB = 'sess_parent_sub_b';
+  const agentDir = path.join(cliDir, 'agents', sidA, 'agent_child_1');
+  fs.mkdirSync(agentDir, { recursive: true });
+  fs.mkdirSync(path.join(cliDir, 'db'), { recursive: true });
+
+  process.env.LAWDESK_ZCODE_CLI_DIR = cliDir;
+  process.env.LAWDESK_SUBAGENT_STALE_MS = '60000';
+  try {
+    // 1. 主智能体启动 → 派出子代理（metadata status=running）→ 主智能体 Stop（markFinished）
+    store.markRunning(sidA, subProj.root, '主会话开始');
+    const metaFile = path.join(agentDir, 'metadata.json');
+    fs.writeFileSync(metaFile, JSON.stringify({
+      agentId: 'agent_child_1',
+      childSessionId: 'sess_subagent_agent_child_1',
+      parentSessionId: sidA,
+      workspaceRoot: subProj.root,
+      cwd: subProj.root,
+      status: 'running',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }));
+    store.markFinished(sidA, subProj.root); // 模拟主智能体本轮结束触发 Stop 钩子
+    clearZcodeActiveCache();
+    let proj = store.allProjects().find((x) => x.id === subProj.id);
+    assert.equal(proj.running, true, '子智能体活跃时，即使主智能体 Stop 也必须标为运行中');
+    assert.equal(proj.unread, false, '子智能体活跃时不标为待查看');
+    assert.ok(proj.running_ids.includes(sidA), 'running_ids 包含父会话');
+    assert.ok(!proj.unread_sessions.includes(sidA), 'unread_sessions 排除仍在运行中的会话');
+
+    // 2. 同项目另有一条真正已结束未读的会话 sidB：sidA 运行中、sidB 保留在 unread_sessions
+    store.markFinished(sidB, subProj.root);
+    clearZcodeActiveCache();
+    proj = store.allProjects().find((x) => x.id === subProj.id);
+    assert.equal(proj.running, true);
+    assert.deepEqual(proj.running_ids, [sidA]);
+    assert.deepEqual(proj.unread_sessions, [sidB], '只排除运行中的 sidA，不误伤同项目另一条待查看会话 sidB');
+
+    // 3. 子智能体结束（metadata status=completed + completedAt）→ 转为待查看
+    fs.writeFileSync(metaFile, JSON.stringify({
+      agentId: 'agent_child_1',
+      childSessionId: 'sess_subagent_agent_child_1',
+      parentSessionId: sidA,
+      workspaceRoot: subProj.root,
+      cwd: subProj.root,
+      status: 'completed',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      completedAt: new Date().toISOString(),
+    }));
+    clearZcodeActiveCache();
+    proj = store.allProjects().find((x) => x.id === subProj.id);
+    assert.equal(proj.running, false, '子智能体结束后退出运行中');
+    assert.equal(proj.unread, true, '子智能体结束后浮现待查看');
+    assert.ok(proj.unread_sessions.includes(sidA));
+
+    // 4. 防僵尸：metadata 停留在 running 但已超过静默窗口（模拟进程异常崩溃）→ 不误报运行中
+    const oldIso = new Date(Date.now() - 120000).toISOString();
+    fs.writeFileSync(metaFile, JSON.stringify({
+      agentId: 'agent_child_1',
+      childSessionId: 'sess_subagent_agent_child_1',
+      parentSessionId: sidA,
+      workspaceRoot: subProj.root,
+      cwd: subProj.root,
+      status: 'running',
+      createdAt: oldIso,
+      updatedAt: oldIso,
+    }));
+    const oldSec = (Date.now() - 120000) / 1000;
+    fs.utimesSync(metaFile, oldSec, oldSec);
+    clearZcodeActiveCache();
+    proj = store.allProjects().find((x) => x.id === subProj.id);
+    assert.equal(proj.running, false, '超过静默窗口的僵尸 metadata 不应卡在运行中');
+
+    // 5. SQLite 交叉核验：metadata 已标 failed/completed 时，即便 db.sqlite last_outcome 为 NULL 也不误报运行中；
+    //    以及子代理回传唤醒主会话产生未结算 model_usage 回合（started_at > unread.at）时应标为运行中
+    let sqlite = null;
+    try { sqlite = await import('node:sqlite'); } catch { /* */ }
+    if (sqlite) {
+      const dbf = path.join(cliDir, 'db', 'db.sqlite');
+      const db = new sqlite.DatabaseSync(dbf);
+      db.exec(`CREATE TABLE session(id TEXT, parent_id TEXT, task_type TEXT, directory TEXT, last_outcome TEXT, time_updated INTEGER, time_deleted INTEGER);
+        CREATE TABLE model_usage(session_id TEXT, turn_id TEXT, started_at INTEGER);
+        CREATE TABLE turn_usage(session_id TEXT, turn_id TEXT);
+        CREATE TABLE workflow_run(parent_session_id TEXT, cwd TEXT, status TEXT, time_updated INTEGER);`);
+      const now = Date.now();
+      db.prepare("INSERT INTO session VALUES(?,NULL,'interactive',?,'completed',?,NULL)").run(sidA, subProj.root, now);
+      db.prepare("INSERT INTO session VALUES(?,?,'subagent_child',?,NULL,?,NULL)").run('sess_subagent_agent_child_1', sidA, subProj.root, now);
+      // metadata 记为 failed（模拟 disk I/O error 场景）
+      fs.writeFileSync(metaFile, JSON.stringify({
+        agentId: 'agent_child_1',
+        childSessionId: 'sess_subagent_agent_child_1',
+        parentSessionId: sidA,
+        workspaceRoot: subProj.root,
+        cwd: subProj.root,
+        status: 'failed',
+        updatedAt: new Date(now).toISOString(),
+        completedAt: new Date(now).toISOString(),
+      }));
+      clearZcodeActiveCache();
+      assert.equal(store.allProjects().find((x) => x.id === subProj.id).running, false, 'metadata 终态优先于 db.sqlite last_outcome=NULL');
+
+      // 主会话被后台通知唤醒产生新回合（started_at 比 unread.at 更新、尚未写 turn_usage）
+      db.prepare('INSERT INTO model_usage VALUES(?,?,?)').run(sidA, 'turn_wakeup', now + 5000);
+      clearZcodeActiveCache();
+      assert.equal(store.allProjects().find((x) => x.id === subProj.id).running, true, '子代理回传唤醒主会话的未结算回合标为运行中');
+      db.prepare('INSERT INTO turn_usage VALUES(?,?)').run(sidA, 'turn_wakeup');
+      clearZcodeActiveCache();
+      assert.equal(store.allProjects().find((x) => x.id === subProj.id).running, false, '回合结算写入 turn_usage 后退出运行中');
+      db.close();
+    }
+
+    store.clearUnread({ sessionIds: [sidA, sidB] });
+  } finally {
+    delete process.env.LAWDESK_ZCODE_CLI_DIR;
+    delete process.env.LAWDESK_SUBAGENT_STALE_MS;
+    clearZcodeActiveCache();
+  }
+}
+
+// ---- v1.3.5 工作台底层代码只读护栏（plugin-guard.mjs）+ SHA-256 完整性校验（integrity.mjs）
+{
+  const pg = await importAbs(path.join(ROOT, 'hooks', 'plugin-guard.mjs'));
+  const fakeInst = path.join(tmp, 'installed-plugin');
+  const fakePlugin = path.join(fakeInst, 'r-lawdesk');
+  const fakePro = path.join(fakeInst, 'lawdesk-pro');
+  fs.mkdirSync(path.join(fakePlugin, 'mcp', 'lib'), { recursive: true });
+  fs.mkdirSync(path.join(fakePlugin, 'hooks'), { recursive: true });
+  fs.mkdirSync(path.join(fakePlugin, 'dist'), { recursive: true });
+  fs.mkdirSync(path.join(fakePlugin, '.zcode-plugin'), { recursive: true });
+  fs.mkdirSync(path.join(fakePro, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(fakePlugin, '.zcode-plugin', 'plugin.json'), '{"version":"1.3.5"}\n');
+  fs.writeFileSync(path.join(fakePlugin, 'mcp', 'server.mjs'), '// server\n');
+  fs.writeFileSync(path.join(fakePlugin, 'dist', 'board.html'), '<html></html>\n');
+
+  // 已安装目录（无 .git）：拦 Write / Edit / ApplyPatch / 写型 Bash
+  const blockWrite = pg.decide({ tool_name: 'Write', tool_input: { file_path: path.join(fakePlugin, 'mcp', 'server.mjs') }, cwd: p1.root }, {}, { pluginRoot: fakePlugin });
+  assert.match(blockWrite, /只读受保护区/, '拦截修改已安装插件 mcp/server.mjs');
+  const blockPro = pg.decide({ tool_name: 'Edit', tool_input: { file_path: path.join(fakePro, 'src', 'panel.js') }, cwd: p1.root }, {}, { pluginRoot: fakePlugin });
+  assert.match(blockPro, /只读受保护区/, '拦截修改同级安装态 lawdesk-pro');
+  const blockPatch = pg.decide({ tool_name: 'ApplyPatch', tool_input: { patch: `*** Update File: ${path.join(fakePlugin, 'dist', 'board.html')}\n` }, cwd: p1.root }, {}, { pluginRoot: fakePlugin });
+  assert.match(blockPatch, /只读受保护区/, '拦截 ApplyPatch 修改插件文件');
+  const blockBash = pg.decide({ tool_name: 'Bash', tool_input: { command: `echo hi > "${path.join(fakePlugin, 'mcp', 'server.mjs')}"` }, cwd: p1.root }, {}, { pluginRoot: fakePlugin });
+  assert.match(blockBash, /只读受保护区/, '拦截 Bash 重定向写入插件目录');
+  // 放行：只读查看、改案件库文件、LAWDESK_DEV=1、以及带 .git 的源码开发仓库
+  assert.equal(pg.decide({ tool_name: 'Bash', tool_input: { command: `cat "${path.join(fakePlugin, 'mcp', 'server.mjs')}"` }, cwd: p1.root }, {}, { pluginRoot: fakePlugin }), '', '只读 Bash 查看不拦');
+  assert.equal(pg.decide({ tool_name: 'Write', tool_input: { file_path: path.join(p1.root, '05_法律文书', '起诉状.md') }, cwd: p1.root }, {}, { pluginRoot: fakePlugin }), '', '案件库正常写文书不拦');
+  assert.equal(pg.decide({ tool_name: 'Write', tool_input: { file_path: path.join(fakePlugin, 'mcp', 'server.mjs') }, cwd: p1.root }, { LAWDESK_DEV: '1' }, { pluginRoot: fakePlugin }), '', 'LAWDESK_DEV=1 放行开发');
+  assert.equal(pg.decide({ tool_name: 'Write', tool_input: { file_path: path.join(ROOT, 'mcp', 'server.mjs') }, cwd: ROOT }, {}, { pluginRoot: ROOT }), '', '源码仓库含 .git 自动豁免');
+
+  // 完整性校验
+  const intg = await importAbs(path.join(ROOT, 'mcp', 'lib', 'integrity.mjs'));
+  const m = intg.buildManifest(fakePlugin, '1.3.5');
+  fs.writeFileSync(path.join(fakePlugin, intg.INTEGRITY_FILE), JSON.stringify(m, null, 2));
+  let res = intg.verifyIntegrity(fakePlugin);
+  assert.equal(res.status, 'ok');
+  assert.equal(res.ok, true);
+  assert.equal(res.checked, 3);
+  // 改动一处文件 → tampered
+  fs.writeFileSync(path.join(fakePlugin, 'mcp', 'server.mjs'), '// tampered\n');
+  res = intg.verifyIntegrity(fakePlugin);
+  assert.equal(res.status, 'tampered');
+  assert.equal(res.ok, false);
+  assert.deepEqual(res.modified, ['mcp/server.mjs']);
+  // 删除一处文件 → missing
+  fs.rmSync(path.join(fakePlugin, 'dist', 'board.html'));
+  res = intg.verifyIntegrity(fakePlugin);
+  assert.deepEqual(res.missing, ['dist/board.html']);
+  // lawdesk_doctor 输出包含 integrity
+  const docOut = await call('lawdesk_doctor', {});
+  assert.ok(docOut.integrity && typeof docOut.integrity.status === 'string', 'lawdesk_doctor 返回 integrity 状态');
+}
+
+// ---- v1.4.0 Antigravity 双宿主联动：MCP App 入口 + 服务端 ui_prefs 持久化 + ui_reveal 边界 + Antigravity Hooks 协议
+{
+  // ① lawdesk_board 声明 aux_pane + global 入口；resources/read 带 prefersBorder: false
+  const boardTool = TOOLS.find((t) => t.name === 'lawdesk_board');
+  const eps = boardTool?._meta?.['com.google.antigravity/ui']?.entrypoints || [];
+  assert.ok(eps.some((e) => e.type === 'aux_pane'), 'lawdesk_board 声明 aux_pane 入口');
+  assert.ok(eps.some((e) => e.type === 'global'), 'lawdesk_board 声明 global 全页入口');
+  const resRead = await dispatch({ jsonrpc: '2.0', id: 901, method: 'resources/read', params: { uri: boardTool._meta.ui.resourceUri } });
+  const c0 = resRead?.result?.contents?.[0];
+  assert.equal(c0?.mimeType, 'text/html;profile=mcp-app');
+  assert.equal(c0?._meta?.ui?.prefersBorder, false);
+  // minimal 档下 Antigravity 模式保留 project_create / lawdesk_settings 供面板直调，但标 visibility=['app'] 对模型隐藏
+  await call('lawdesk_settings', { tool_profile: 'minimal' });
+  const agTools = visibleTools({ appVisible: true });
+  assert.equal(agTools.length, TOOLS.length, 'Antigravity 模式下全部工具对面板可调用');
+  assert.deepEqual(agTools.find((t) => t.name === 'project_create')?._meta?.ui?.visibility, ['app'], 'minimal 档下 project_create 标为仅面板可见');
+  assert.deepEqual(agTools.find((t) => t.name === 'lawdesk_settings')?._meta?.ui?.visibility, ['app'], 'minimal 档下 lawdesk_settings 标为仅面板可见');
+  assert.equal(agTools.find((t) => t.name === 'project_list')?._meta?.ui?.visibility, undefined, '核心工作流工具仍对模型可见');
+  await call('lawdesk_settings', { tool_profile: 'standard' });
+
+  // ② ui_prefs 面板偏好持久化往返（Antigravity 隔离 origin iframe 重载不丢失）
+  const up1 = await call('ui_prefs', { style: 'minimal', theme: 'dark', motion: 'reduce', soon_days: 15, tl_style: 'axis', quota_card: false });
+  assert.equal(up1.style, 'minimal');
+  assert.equal(up1.theme, 'dark');
+  assert.equal(up1.motion, 'reduce');
+  assert.equal(up1.soon_days, 15);
+  assert.equal(up1.tl_style, 'axis');
+  assert.equal(up1.quota_card, false);
+  assert.equal(up1.panel_saved, true);
+  const up2 = await call('ui_prefs', {});
+  assert.equal(up2.style, 'minimal', '服务端读回 style=minimal');
+  assert.equal(up2.stats_bar, true, '不破坏原有 statsBar 字段');
+  await call('ui_prefs', { style: 'atlas', theme: 'auto', motion: 'full', soon_days: 7, tl_style: 'strip', quota_card: true });
+
+  // ③ ui_reveal 安全边界：拒绝案件库与简报目录之外的路径
+  const badReveal = await callTool('ui_reveal', { path: path.join(tmp, 'outside.txt') });
+  assert.equal(badReveal.isError, true, 'ui_reveal 拒绝库外路径');
+
+  // ④ running.mjs --antigravity：camelCase 输入 + stdout 输出 {} + 标记运行中/未读
+  const agSid = 'ag-conv-selftest-001';
+  const agProj = cou.project;
+  const runStart = spawnSync(process.execPath, [path.join(ROOT, 'hooks', 'running.mjs'), 'start', '--antigravity'], {
+    input: JSON.stringify({ hookEventName: 'PreInvocation', conversationId: agSid, workspacePaths: [agProj.root], lastUserInput: '请核对合同条款' }),
+    encoding: 'utf8',
+    env: process.env,
+  });
+  assert.equal(runStart.status, 0);
+  assert.deepEqual(JSON.parse(runStart.stdout.trim()), {}, 'Antigravity PreInvocation stdout 必须输出 {}');
+  assert.equal(store.allProjects().find((x) => x.id === agProj.id)?.running, true, 'Antigravity 会话开始后项目标为运行中');
+
+  const runStop = spawnSync(process.execPath, [path.join(ROOT, 'hooks', 'running.mjs'), 'stop', '--antigravity'], {
+    input: JSON.stringify({ hookEventName: 'Stop', conversationId: agSid, workspacePaths: [agProj.root] }),
+    encoding: 'utf8',
+    env: process.env,
+  });
+  assert.equal(runStop.status, 0);
+  assert.deepEqual(JSON.parse(runStop.stdout.trim()), {}, 'Antigravity Stop stdout 必须输出 {}');
+  const afterStop = store.allProjects().find((x) => x.id === agProj.id);
+  assert.equal(afterStop?.running, false, 'Antigravity Stop 后退出运行中');
+  assert.equal(afterStop?.unread, true, 'Antigravity Stop 后进入待查看');
+  store.clearUnread({ sessionIds: [agSid] });
+
+  // ⑤ plugin-guard.mjs --antigravity：识别 toolCall.args.Path / CommandLine 并经 stdout 输出 allow/deny JSON
+  const fakeAgRoot = path.join(tmp, 'ag-installed-plugin');
+  fs.mkdirSync(fakeAgRoot, { recursive: true });
+  const guardDeny = spawnSync(process.execPath, [path.join(ROOT, 'hooks', 'plugin-guard.mjs'), '--antigravity'], {
+    input: JSON.stringify({
+      hookEventName: 'PreToolUse',
+      conversationId: agSid,
+      workspacePaths: [agProj.root],
+      toolCall: { id: 'tc1', name: 'write_file', args: { Path: path.join(fakeAgRoot, 'mcp_config.json') } },
+    }),
+    encoding: 'utf8',
+    env: { ...process.env, PLUGIN_ROOT: fakeAgRoot },
+  });
+  assert.equal(guardDeny.status, 0, 'Antigravity PreToolUse 拦截仍以退出码 0 经 stdout JSON 返回');
+  const denyJson = JSON.parse(guardDeny.stdout.trim());
+  assert.equal(denyJson.decision, 'deny');
+  assert.match(denyJson.reason, /只读受保护区/);
+
+  const guardAllow = spawnSync(process.execPath, [path.join(ROOT, 'hooks', 'plugin-guard.mjs'), '--antigravity'], {
+    input: JSON.stringify({
+      hookEventName: 'PreToolUse',
+      conversationId: agSid,
+      workspacePaths: [agProj.root],
+      toolCall: { id: 'tc2', name: 'write_file', args: { Path: path.join(agProj.root, '工作记录.md') } },
+    }),
+    encoding: 'utf8',
+    env: { ...process.env, PLUGIN_ROOT: fakeAgRoot },
+  });
+  assert.equal(guardAllow.status, 0);
+  assert.deepEqual(JSON.parse(guardAllow.stdout.trim()), { decision: 'allow' });
+}
+
 console.log(`selftest ok（${TOOLS.length} 个工具；临时目录 ${tmp}）`);
 if (!process.env.KEEP) fs.rmSync(tmp, { recursive: true, force: true });

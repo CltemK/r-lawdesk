@@ -4,6 +4,7 @@ import esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildManifest, INTEGRITY_FILE } from '../r-lawdesk/mcp/lib/integrity.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // 作者水印：写进两份打包产物头部（legalComments:none 也不会剥掉 banner）
@@ -33,3 +34,11 @@ const hostOut = path.join(root, 'lawdesk-pro', 'dist', 'panel-host.js');
 fs.mkdirSync(path.dirname(hostOut), { recursive: true });
 fs.writeFileSync(hostOut, host.outputFiles[0].text);
 console.log(`built ${path.relative(root, hostOut)} (${(fs.statSync(hostOut).size / 1024).toFixed(1)} KB)`);
+
+// 生成核心运行文件 SHA-256 完整性清单（运行态在 设置 → 关于 与 lawdesk_doctor 核验）
+const pluginDir = path.join(root, 'r-lawdesk');
+const pluginVer = JSON.parse(fs.readFileSync(path.join(pluginDir, '.zcode-plugin', 'plugin.json'), 'utf8').replace(/^\uFEFF/, '')).version || '';
+const manifest = buildManifest(pluginDir, pluginVer);
+const manifestOut = path.join(pluginDir, INTEGRITY_FILE);
+fs.writeFileSync(manifestOut, `${JSON.stringify(manifest, null, 2)}\n`);
+console.log(`built ${path.relative(root, manifestOut)} (${Object.keys(manifest.files).length} files)`);

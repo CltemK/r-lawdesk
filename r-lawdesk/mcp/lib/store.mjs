@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import {
   ALL_STAGING_DIRS, categoryLabel, categoryOf, ITEM_CATEGORIES, LEGACY_STAGING_DIRS, normCategory, sharedStagingName, normStatus, presetOf, STAGING_DIR, statusLabel,
 } from './presets.mjs';
+import { zcodeActiveAgents } from './zcode-sessions.mjs';
 
 export const HOME = process.env.LAWDESK_HOME || path.join(os.homedir(), '.zcode', 'r-lawdesk');
 const RUNNING_TTL_MS = 3 * 60 * 60 * 1000; // 一轮回答超过 3 小时仍无 Stop，视为异常残留
@@ -790,10 +791,12 @@ export function allProjects() {
     .map((p) => {
       const r = running.get(pathKey(p.root));
       const u = unread.get(pathKey(p.root));
+      const runIds = new Set(r ? r.map((x) => x.session_id) : []);
+      const unreadFiltered = u ? u.filter((x) => !runIds.has(x.session_id)) : [];
       return {
         ...p,
-        unread: !r && !!u,
-        unread_sessions: u ? u.map((x) => x.session_id) : [],
+        unread: !r && unreadFiltered.length > 0,
+        unread_sessions: unreadFiltered.map((x) => x.session_id),
         running: !!r,
         running_sessions: r ? r.length : 0,
         running_ids: r ? r.map((x) => x.session_id) : [],
@@ -1631,11 +1634,28 @@ export function unreadByProject() {
 
 export function runningByProject() {
   const map = new Map();
+  const seen = new Map();
+  const push = (projectRoot, entry) => {
+    const k = pathKey(projectRoot);
+    if (!map.has(k)) { map.set(k, []); seen.set(k, new Set()); }
+    if (seen.get(k).has(entry.session_id)) {
+      const hit = map.get(k).find((x) => x.session_id === entry.session_id);
+      if (hit && entry.subagents) hit.subagents = Math.max(hit.subagents || 0, entry.subagents);
+      return;
+    }
+    seen.get(k).add(entry.session_id);
+    map.get(k).push(entry);
+  };
   for (const [sid, s] of Object.entries(loadRunning())) {
     if (!s.project_root) continue;
-    const k = pathKey(s.project_root);
-    if (!map.has(k)) map.set(k, []);
-    map.get(k).push({ session_id: sid, at: s.at, preview: s.preview || '' });
+    push(s.project_root, { session_id: sid, at: s.at, preview: s.preview || '' });
+  }
+  // 合并 ZCode 子智能体 / 动态工作流 / 未结算续跑回合：只要该会话仍有智能体（含子智能体）活跃，就标为运行中而非待查看
+  const unreadRaw = loadUnread();
+  for (const [sid, a] of zcodeActiveAgents({ unreadBySid: unreadRaw })) {
+    const projectRoot = (a.cwd && findProjectRoot(a.cwd)) || unreadRaw[sid]?.project_root || null;
+    if (!projectRoot) continue;
+    push(projectRoot, { session_id: sid, at: a.at, preview: '', subagents: a.subagents || 0, active_kind: a.kind });
   }
   return map;
 }

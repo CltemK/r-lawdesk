@@ -257,7 +257,7 @@ export function renderCreate() {
         <div class="note" style="margin-top:6px">新收的材料放进中转站，再到「${esc(p.category_label)}」的「文件归集」里一键归位。</div>
       </div>
       <div class="modal-foot">
-        ${IN_DRAWER ? `<button class="btn primary" data-act="sess-new" data-id="${esc(p.id)}" data-root="${esc(p.root)}">在此案件开新会话</button>` : `<button class="btn primary" data-act="ask" data-id="${esc(p.id)}">在对话中继续</button>`}
+        <button class="btn primary" data-act="sess-new" data-id="${esc(p.id)}" data-root="${esc(p.root)}">在此案件开新会话</button>
         <button class="btn outline" data-act="copy-text" data-text="${esc(state.created.staging_dir)}">复制中转站路径</button>
         <button class="btn ghost" data-act="create-again">再建一个</button>
       </div>`);

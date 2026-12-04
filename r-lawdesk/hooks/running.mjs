@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 // r-lawdesk · RSY
-// 运行中标记钩子：UserPromptSubmit 时把「会话 → 所在项目」记为运行中，Stop 时转为「运行完未读」。
-// 面板据此把正在被 ZCode 处理的项目置顶并加醒目的运行中标识。
-// 用法：running.mjs start|stop（钩子 stdin 是 JSON 负载：session_id、cwd 等）。
-// fail-open：任何异常都静默退出 0，绝不阻断对话；不输出任何内容（钩子输出有严格 schema）。
+// 运行中标记钩子：
+//   - ZCode：UserPromptSubmit / Stop（stdin 为 snake_case JSON，静默退出 0，不输出 stdout）
+//   - Antigravity：PreInvocation / Stop（传 --antigravity 或 stdin 含 conversationId，stdout 必须输出 {} 后退出 0）
+// 面板据此把正在被 ZCode 或 Antigravity 处理的项目置顶并加醒目的运行中标识。
+// 用法：running.mjs start|stop [--antigravity]
+// fail-open：任何异常都退出 0，绝不阻断对话。
 
-import { markRunning, markFinished } from '../mcp/lib/store.mjs';
+import { findProjectRoot, markRunning, markFinished } from '../mcp/lib/store.mjs';
 
-const mode = process.argv[2];
+const args = process.argv.slice(2);
+const mode = args.find((a) => a === 'start' || a === 'stop') || '';
+const flagAntigravity = args.includes('--antigravity');
 
 function readStdin(timeoutMs = 2000) {
   return new Promise((resolve) => {
@@ -21,17 +25,38 @@ function readStdin(timeoutMs = 2000) {
   });
 }
 
+function pickCwd(payload) {
+  const cands = [];
+  if (typeof payload.cwd === 'string' && payload.cwd.trim()) cands.push(payload.cwd.trim());
+  if (Array.isArray(payload.workspacePaths)) {
+    for (const p of payload.workspacePaths) {
+      if (typeof p === 'string' && p.trim()) cands.push(p.trim());
+    }
+  }
+  for (const c of cands) {
+    if (findProjectRoot(c)) return c;
+  }
+  return cands[0] || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+}
+
+let isAntigravity = flagAntigravity;
 try {
   const raw = await readStdin();
   let payload = {};
   try { payload = raw ? JSON.parse(raw) : {}; } catch { payload = {}; }
-  const sid = payload.session_id || process.env.ZCODE_SESSION_ID || process.env.CLAUDE_SESSION_ID || '';
-  const cwd = payload.cwd || process.env.ZCODE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  if (!isAntigravity && (payload.conversationId || payload.hookEventName === 'PreInvocation')) {
+    isAntigravity = true;
+  }
+  const sid = payload.session_id || payload.conversationId || process.env.ZCODE_SESSION_ID || process.env.CLAUDE_SESSION_ID || '';
+  const cwd = pickCwd(payload);
+  const preview = typeof payload.prompt === 'string' ? payload.prompt
+    : typeof payload.lastUserInput === 'string' ? payload.lastUserInput : '';
   if (sid) {
-    if (mode === 'start') markRunning(sid, cwd, typeof payload.prompt === 'string' ? payload.prompt : '');
-    else if (mode === 'stop') markFinished(sid, cwd); // 跑完 → 运行完未读，在 ZCode 里打开该会话后清除
+    if (mode === 'start') markRunning(sid, cwd, preview);
+    else if (mode === 'stop') markFinished(sid, cwd); // 跑完 → 运行完未读，打开对应会话后清除
   }
 } catch {
-  // 静默
+  // fail-open
 }
+if (isAntigravity) process.stdout.write('{}\n');
 process.exit(0);

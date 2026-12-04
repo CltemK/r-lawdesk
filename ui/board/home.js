@@ -387,11 +387,12 @@ export function renderHome() {
         const name = s?.title || p.name;
         const where = s?.item_rel ? `${p.name} / ${itemLabel(s.item_rel)}` : p.name;
         const reason = `${where}${r.updated ? ` · ${timeAgo(r.updated)}` : ''}`;
-        return `<button class="live-row current-row" data-act="current-open" data-id="${esc(p.id)}" data-task="${esc(s?.task_id || '')}" title="${esc(where)}">
+        const subTip = s?.running_subagents ? ` · 含 ${s.running_subagents} 个子智能体活跃` : '';
+        return `<button class="live-row current-row" data-act="current-open" data-id="${esc(p.id)}" data-task="${esc(s?.task_id || '')}" title="${esc(where + subTip)}">
         <span class="cw-ring ${r.running ? 'run' : r.unread ? 'ok' : ''}">${r.unread && !r.running ? ICON.check : ''}</span>
         <span class="cw-body"><span class="live-name">${esc(name)}</span><span class="rec-reason">${esc(reason)}</span></span>
         <span class="cat-tag" style="--tc:var(--cat-${cat})">${esc(CAT_LABEL[cat] || '其他')}</span>
-        ${r.running ? `<span class="st st-run">${RUN_LABEL}</span>` : r.unread ? '<span class="st st-review ok-label">待查看</span>' : '<span class="st">继续</span>'}
+        ${r.running ? `<span class="st st-run" title="${esc(s?.running_subagents ? `含 ${s.running_subagents} 个子智能体活跃` : '运行中')}">${RUN_LABEL}</span>` : r.unread ? '<span class="st st-review ok-label">待查看</span>' : '<span class="st">继续</span>'}
         <span class="rec-go">打开</span>
       </button>`;
       }).join('')}</div>` : `<div class="bx-empty">${ICON.check}<span>没有运行中或待查看的会话</span></div>`}
