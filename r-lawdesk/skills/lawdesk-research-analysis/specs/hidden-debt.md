@@ -21,5 +21,4 @@ output: AA
 - 每个认定判断标注可类比的案例编号；区分已认定事实与需核实前提，前提不明的按情形分别提示。
 
 ## 来源与变更
-- 原文：`legacy/hidden-debt-case-analysis/SKILL.md`（与 references/domain/hidden-debt/method.md 内容相同）。
 - 0.1.0：由 hidden-debt-case-analysis 迁入（方法与案例库原样保留）。

@@ -26,5 +26,4 @@ typical_files: 施工合同、分包合同、买卖合同、借款合同、框�
 - “审计结果作为结算依据”与“审计作为付款条件”是两回事，照录原文，不自行归纳。
 
 ## 来源与变更
-- 原文：`legacy/new-case/references/extraction-rules.md`“从合同提取”。
-- 0.1.0：综合 legal-dd-workflow 条款普查经验、china-civil-filing-materials 事实表要求编写。
+- 0.1.0：吸收原 new-case 合同提取规则，综合 legal-dd-workflow 条款普查经验、china-civil-filing-materials 事实表要求编写。

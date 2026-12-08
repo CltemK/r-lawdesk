@@ -3,9 +3,11 @@ spec_id: complaint
 name: 民事起诉状
 version: 0.2.0
 renderer: lawdesk_standard
-template: renderers/tokens/lawdesk-standard.json
+layout_profile: litigation
+template: renderers/tokens/yc-litigation.json
 audience: 立案庭与审判庭法官
 checkpoints: [architect]
+style_profile: litigation
 file_name: "民事起诉状_{被告简称}_v{n}.docx"
 ---
 
@@ -25,7 +27,7 @@ file_name: "民事起诉状_{被告简称}_v{n}.docx"
 - 一次性录入：按 `references/filing-intake-schema.md` 建立 matter JSON，立案材料包的其他文书共用。
 
 ## 2 架构标准
-- 固定结构：标题 → 原告 → 被告 → 诉讼请求 → 事实与理由 → 此致 XX 人民法院 → 附项（副本份数、证据清单）→ 具状人（盖章）→ 日期。
+- 固定结构：标题 → 原告 → 被告 → 诉讼请求 → 事实与理由 → 此致 XX 人民法院 → 具状人（盖章）→ 日期（不写“附：本诉状副本……”等附项行）。
 - 诉讼请求：逐项编号；金额项写明本金、计算基数、起止日期、利率标准和暂计金额；费用项单列。
 - 主备位请求：继续履行可能有争议或客观困难时，设主位请求（继续履行、付款、逾期损失、费用）与备位请求（解除/终止、赔偿损失、资金占用损失、费用），备位以“如法院认定继续履行不能或不宜”为前提。
 - 事实与理由：按“合同成立—我方履行—对方违约—催告无果—法律依据—请求成立”展开，每段对应一项或几项请求。
@@ -33,13 +35,11 @@ file_name: "民事起诉状_{被告简称}_v{n}.docx"
 
 ## 3 起草标准
 - 口吻：陈述性、克制；不写情绪化评价（“恶意拖欠”“毫无诚信”），除非有证据支持的具体行为。
-- 每个关键事实后括注证据编号（如“（证据 3）”），与证据目录一致；证据册装订回填页码后，括注升级为“（证据 3，证据册 P12）”——回填前只标编号，不估算页码。
-- 反自认边界：删去对己不利且非必需的表述（我方行为动机、对方违约的辩解理由等）；但支撑诉请的事实即便看似不利（含涉第三人的必要事实）必须保留——审查对象是不必要的自认，不是诉请的事实基础。
+- 每个关键事实后括注证据编号（如“（证据 3）”），与证据目录一致。
 - 货物已备未验收类：写明原告愿意按合同或法院确定的方式完成交付、验收、开票等后续义务。
 - 金额同时写阿拉伯数字，诉讼请求总额另行合计。
 
 ## 4 审查标准
-- 按 `references/litigation-qc.md` 起诉状项核对：诉请对应请求权基础、证据与主张一致、事实理由与诉请一一对应。
 - 诉讼请求与事实与理由一一对应，无“有请求无理由”或“有理由无请求”。
 - 利息：分段写明各期 LPR、天数、金额；LPR 历史数据须从官方来源核实；起止日是否含当日已写明。
 - 请求总额 = 各项之和；与证据中的结算额、已付额勾稽。
@@ -48,9 +48,11 @@ file_name: "民事起诉状_{被告简称}_v{n}.docx"
 - 盖章位置清楚；页脚只有页码。
 
 ## 5 渲染说明
-- `@center 民事起诉状` 或 `# 民事起诉状`；当事人信息用 `@meta`；“此致”“XX 人民法院”用 `@meta`；具状人与日期用 `@sign`。
+- 走 **`yc-litigation` 诉讼轨**（黑体标题 + 仿宋正文 + Times New Roman，纯黑白无红头）：源文件首行写 `@profile litigation`（或命令行 `--profile litigation`），出厂跑 `verify.py out.docx --spec yc-litigation --render 3`。
+- `# 民事起诉状`；当事人信息用 `@meta`（自动加粗“原告：/被告：”标签、保持原顺序并**首行缩进 2 字符**）；涉及分段 LPR 利息、多笔货款或复杂违约金的，**正文写总公式，文末必须用管道表格附《本息明细计算表》+ `@note` 计算公式**；结尾写 `@meta 此致`（**自动首行缩进 2 字符**）和 `@meta XX 人民法院`（**顶格无缩进**），不加“附项”；具状人与日期用 `@sign`（自动防孤页）。
 
 ## 来源与变更
-- 统一录入结构：`references/filing-intake-schema.md`。
-- 0.1.0：由一套民事立案材料技能的 Complaint Drafting、Main And Alternative Claims、Interest Calculation、Final Checks 迁入。
-- 0.2.0（2026-10-19）：新增反自认边界与证据册页码回填括注规则；审查标准接入八个一致质检尺（references/litigation-qc.md，方法源自要件审判方法论）。
+- 完整原文：`legacy/china-civil-filing-materials/SKILL.md`；统一录入结构 `references/filing-intake-schema.md`。
+- 0.1.0：由 china-civil-filing-materials 的 Complaint Drafting、Main And Alternative Claims、Interest Calculation、Final Checks 迁入。
+- 0.2.0（2026-12-05）：切换至 `yc-litigation` 诉讼版式轨（黑体+仿宋+Times New Roman），新增复杂本息强制附表核算与表前标题防分离要求。
+- 0.2.1（2026-12-05）：明确原被告主体首行缩进 2 字符、“此致”缩进 2 字符、“XX 人民法院”顶格、移除“附：”附项行。

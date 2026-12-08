@@ -1,0 +1,215 @@
+{
+  "_profile": "yc-contract",
+  "_description": "通用律所合同、协议、章程与声明书体 v2.0（跨机零崩版：黑体条标题 + 仿宋条款正文 + Times New Roman + 条文悬挂缩进 + 双栏签章页）",
+  "author": "",
+  "font": {
+    "ascii": "Times New Roman",
+    "eastAsia": "仿宋",
+    "heading_ascii": "Times New Roman",
+    "heading_eastAsia": "黑体",
+    "ui_ascii": "Times New Roman",
+    "ui_eastAsia": "黑体"
+  },
+  "colors": {
+    "text": "1A1A1A",
+    "muted": "555555",
+    "primary": "1A1A1A",
+    "accent": "666666",
+    "surface": "F4F4F4",
+    "zebra": "FAFAFA",
+    "border_light": "CCCCCC",
+    "border_strong": "333333"
+  },
+  "lang": {
+    "val": "en-US",
+    "eastAsia": "zh-CN",
+    "bidi": "ar-SA"
+  },
+  "page": {
+    "w": 11906,
+    "h": 16838,
+    "top": 1418,
+    "bottom": 1247,
+    "left": 1474,
+    "right": 1474,
+    "header": 708,
+    "footer": 708,
+    "linePitch": 336,
+    "charSpace": 0
+  },
+  "normal": {
+    "sz": 23,
+    "color": "1A1A1A",
+    "kern": 2,
+    "spacing": {
+      "before": 0,
+      "after": 80,
+      "line": 336,
+      "lineRule": "auto"
+    },
+    "ind": {
+      "firstLine": 460,
+      "firstLineChars": 200
+    },
+    "jc": "both",
+    "micro_typography": true,
+    "off": [
+      "widowControl",
+      "adjustRightInd",
+      "snapToGrid"
+    ]
+  },
+  "h1": {
+    "sz": 34,
+    "bold": true,
+    "use_heading_font": true,
+    "color": "1A1A1A",
+    "kern": 34,
+    "spacing": {
+      "before": 140,
+      "after": 220,
+      "line": 320,
+      "lineRule": "auto"
+    },
+    "ind": {
+      "firstLine": 0,
+      "firstLineChars": 0
+    },
+    "jc": "center",
+    "outline": 0
+  },
+  "h2": {
+    "sz": 24,
+    "bold": false,
+    "use_heading_font": true,
+    "color": "1A1A1A",
+    "spacing": {
+      "before": 220,
+      "after": 80,
+      "line": 320,
+      "lineRule": "auto"
+    },
+    "ind": {
+      "firstLine": 0,
+      "firstLineChars": 0
+    },
+    "jc": "left",
+    "outline": 1
+  },
+  "h3": {
+    "sz": 23,
+    "bold": true,
+    "use_heading_font": false,
+    "color": "1A1A1A",
+    "spacing": {
+      "before": 100,
+      "after": 40,
+      "line": 336,
+      "lineRule": "auto"
+    },
+    "ind": {
+      "firstLine": 0,
+      "firstLineChars": 0
+    },
+    "jc": "both",
+    "outline": 2
+  },
+  "h4": {
+    "sz": 23,
+    "bold": true,
+    "use_heading_font": false,
+    "color": "1A1A1A",
+    "spacing": {
+      "before": 60,
+      "after": 20,
+      "line": 336,
+      "lineRule": "auto"
+    },
+    "ind": {
+      "firstLine": 0,
+      "firstLineChars": 0
+    },
+    "jc": "both",
+    "outline": 3
+  },
+  "head_style": "plain",
+  "divider": {
+    "val": "single",
+    "color": "666666",
+    "sz": 6,
+    "space": 1,
+    "before": 100,
+    "after": 100
+  },
+  "table": {
+    "style": "grid_clean",
+    "width": 8958,
+    "border_top_color": "333333",
+    "border_top_sz": 8,
+    "border_header_color": "333333",
+    "border_header_sz": 6,
+    "border_bottom_color": "333333",
+    "border_bottom_sz": 8,
+    "border_inside_color": "CCCCCC",
+    "border_inside_sz": 4,
+    "header_fill": "F2F2F2",
+    "header_text_color": "1A1A1A",
+    "header_sz": 20,
+    "body_sz": 20,
+    "zebra_fill": "",
+    "cell_tb": 85,
+    "cell_lr": 115,
+    "cell_line": 260,
+    "risk_badges": false
+  },
+  "callout": {
+    "summary": {
+      "title_default": "说明",
+      "border_color": "666666",
+      "border_sz": 12,
+      "fill": "F7F7F7",
+      "title_color": "1A1A1A"
+    },
+    "risk": {
+      "title_default": "特别提示",
+      "border_color": "333333",
+      "border_sz": 16,
+      "fill": "F5F5F5",
+      "title_color": "1A1A1A"
+    },
+    "note": {
+      "title_default": "备注",
+      "border_color": "999999",
+      "border_sz": 8,
+      "fill": "FAFAFA",
+      "title_color": "333333"
+    },
+    "quote": {
+      "border_color": "999999",
+      "border_sz": 8,
+      "fill": "FAFAFA",
+      "text_color": "333333",
+      "sz": 21
+    }
+  },
+  "footer": {
+    "sz": 18,
+    "color": "555555",
+    "use_ui_font": false,
+    "pattern": [
+      "第 ",
+      "PAGE",
+      " 页 共 ",
+      "NUMPAGES",
+      " 页"
+    ]
+  },
+  "signature": {
+    "blank_lines": 2,
+    "default": [
+      "〔律所名称〕",
+      "承办律师：〔承办律师〕",
+      "____年____月____日"
+    ]
+  }
+}

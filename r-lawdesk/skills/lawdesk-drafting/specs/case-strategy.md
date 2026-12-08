@@ -1,11 +1,13 @@
 ---
 spec_id: case-strategy
 name: 应诉/处置方案、报审议案、重大案件备案表
-version: 0.1.0
+version: 0.2.0
 renderer: lawdesk_standard
-template: renderers/tokens/lawdesk-standard.json
+layout_profile: client
+template: renderers/tokens/yc-client.json
 audience: 客户管理层、法务部门、上级单位（国企报审）
 checkpoints: [architect]
+style_profile: client
 file_name: "{方案名称}_v{n}.docx"
 ---
 
@@ -36,7 +38,11 @@ file_name: "{方案名称}_v{n}.docx"
 - 直接改 docx XML 时：锚点不用本轮新插入的文本；每次写盘后校验，坏了从上一个完好版本重做；保留每轮完好版本。
 
 ## 5 渲染说明
-- lawdesk_standard；表格用管道表格；备案表如有客户官方格式，改用 template_fill 并登记新 Template。
+- 走 **`yc-client` 商业轨**（`@profile client`，思源黑体标题 + 仿宋正文 + 庄重极简黑白灰无竖线表，页眉绝对零缩进）：对外提交给客户的应诉/处置方案，加 `@letterhead`、`@runninghead 案件处置方案` 及四行抬头（自动排为双栏元数据卡），首页紧跟 **`> [!SUMMARY] 决策建议与风险敞口速览`**；最坏判决敞口用 `> [!RISK]` 灰阶框突出；核心数据表、分层抗辩对照表、工作任务表均用无竖线极简黑白表；出厂跑 `verify.py --spec yc-client --render 3`。
+- 内部报审议案或国企有固定表式/备案表的按客户格式执行（改用 `template_fill`）。
 
 ## 来源与变更
-- 0.1.0：由一款诉讼案件策略技能全文迁入（其第六、七节并入本 Spec 审查标准与 workflow/04-judge.md）。
+- 完整原文：`legacy/litigation-case-strategy/SKILL.md`。
+- 0.1.0：由 litigation-case-strategy 全文迁入。
+- 0.1.1（2026-12-05）：补齐 `@letterhead` / `@runninghead` 说明。
+- 0.2.0（2026-12-05）：升级至 `yc-client` 商业版式轨，引入决策速览框、风险提示框与无竖线极简任务表。

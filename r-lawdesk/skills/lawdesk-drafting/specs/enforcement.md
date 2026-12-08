@@ -1,11 +1,13 @@
 ---
 spec_id: enforcement
 name: 强制执行申请书（含要素式）
-version: 0.1.0
+version: 0.2.0
 renderer: lawdesk_standard
-template: renderers/tokens/lawdesk-standard.json
+layout_profile: litigation
+template: renderers/tokens/yc-litigation.json
 audience: 执行立案法官
 checkpoints: []
+style_profile: litigation
 file_name: "强制执行申请书_{被执行人简称}_v{n}.docx"
 ---
 
@@ -34,8 +36,9 @@ file_name: "强制执行申请书_{被执行人简称}_v{n}.docx"
 - 附件清单与实际附件一致。
 
 ## 5 渲染说明
-- 同 complaint。
+- 走 **`yc-litigation` 诉讼轨**（`@profile litigation`，黑体标题 + 仿宋正文 + Times New Roman）；申请主体信息用 `@meta`（自动首行缩进 2 字符）；结尾 `@meta 此致` 首行缩进 2 字符、`@meta XX 人民法院` 顶格无缩进；一般债务利息与迟延履行加倍部分债务利息须附管道表格分项列明区间、基数、利率、天数与金额；出厂跑 `verify.py --spec yc-litigation --render 3`。
 
 ## 来源与变更
-- 统一录入结构：`references/filing-intake-schema.md`。
-- 0.1.0：由一套民事立案材料技能的 Enforcement Filing Package、Enforcement Application Drafting 迁入。
+- 完整原文：`legacy/china-civil-filing-materials/SKILL.md`；统一录入结构 `references/filing-intake-schema.md`。
+- 0.1.0：由 china-civil-filing-materials 的 Enforcement Filing Package、Enforcement Application Drafting 迁入。
+- 0.2.0（2026-12-05）：切换至 `yc-litigation` 诉讼版式轨，强化利息分段附表核算要求。

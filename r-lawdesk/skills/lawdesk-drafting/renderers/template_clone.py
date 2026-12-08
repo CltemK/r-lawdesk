@@ -91,23 +91,62 @@ def replace_in_paragraph(p, mapping):
 
 
 def make_table(rows, width, rpr):
+    """升级为通用无竖线极简商业表：语义列宽 + cantSplit 防腰斩 + 暗金表头底线 + 斑马纹。"""
+    import math
     from docx.oxml import parse_xml
     from docx.oxml.ns import nsdecls
+
     ncol = max(len(r) for r in rows)
     rows = [r + [""] * (ncol - len(r)) for r in rows]
-    cw = width // ncol
-    b = "".join(f'<w:{x} w:val="single" w:sz="4" w:space="0" w:color="auto"/>' for x in ("top", "left", "bottom", "right", "insideH", "insideV"))
-    xml = [f'<w:tbl {nsdecls("w")}><w:tblPr><w:tblW w:w="{width}" w:type="dxa"/><w:jc w:val="center"/><w:tblBorders>{b}</w:tblBorders>'
-           '<w:tblLayout w:type="autofit"/><w:tblCellMar><w:top w:w="80" w:type="dxa"/><w:left w:w="120" w:type="dxa"/>'
-           '<w:bottom w:w="80" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>'
-           + "".join(f'<w:gridCol w:w="{cw}"/>' for _ in range(ncol)) + "</w:tblGrid>"]
+
+    def vlen(txt):
+        return sum(2.0 if ord(c) > 127 else 1.0 for c in re.sub(r"\*\*", "", txt))
+
+    headers = [re.sub(r"\*\*", "", c).strip() for c in rows[0]]
+    weights = []
+    for ci in range(ncol):
+        h = headers[ci]
+        bl = [vlen(r[ci]) for r in rows[1:]] or [vlen(h)]
+        score = max(vlen(h) * 0.9, sum(bl) / len(bl))
+        if re.search(r"^(序号|编号|项次)$", h):
+            w = min(score, 8.0) * 0.65
+        elif re.search(r"(风险等级|评级|是否必改|状态|页码)", h):
+            w = max(10.0, min(score, 15.0)) * 0.95
+        else:
+            w = math.sqrt(max(score, 8.0)) * 4.5
+        weights.append(max(w, 4.0))
+    sw = sum(weights)
+    colws = [max(520, int(round(width * (x / sw)))) for x in weights]
+    colws[max(range(ncol), key=lambda i: colws[i])] += width - sum(colws)
+
+    b = (
+        '<w:top w:val="single" w:sz="12" w:space="0" w:color="1A1A1A"/>'
+        '<w:bottom w:val="single" w:sz="8" w:space="0" w:color="1A1A1A"/>'
+        '<w:insideH w:val="single" w:sz="4" w:space="0" w:color="D9D9D9"/>'
+        '<w:left w:val="none"/><w:right w:val="none"/><w:insideV w:val="none"/>'
+    )
+    xml = [
+        f'<w:tbl {nsdecls("w")}><w:tblPr><w:tblW w:w="{width}" w:type="dxa"/><w:jc w:val="center"/><w:tblBorders>{b}</w:tblBorders>'
+        '<w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="90" w:type="dxa"/><w:left w:w="120" w:type="dxa"/>'
+        '<w:bottom w:w="90" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>'
+        + "".join(f'<w:gridCol w:w="{cw}"/>' for cw in colws) + "</w:tblGrid>"
+    ]
     for ri, row in enumerate(rows):
-        xml.append("<w:tr>" + ("<w:trPr><w:tblHeader/></w:trPr>" if ri == 0 else ""))
-        for c in row:
-            shd = '<w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/>' if ri == 0 else ""
-            jc = '<w:jc w:val="center"/>' if ri == 0 else ""
-            xml.append(f'<w:tc><w:tcPr><w:tcW w:w="{cw}" w:type="dxa"/>{shd}</w:tcPr><w:p><w:pPr><w:spacing w:before="0" w:after="0" '
-                       f'w:line="240" w:lineRule="auto"/><w:ind w:firstLine="0" w:firstLineChars="0"/>{jc}</w:pPr></w:p></w:tc>')
+        xml.append("<w:tr><w:trPr><w:cantSplit/>" + ("<w:tblHeader/>" if ri == 0 else "") + "</w:trPr>")
+        for ci, c in enumerate(row):
+            if ri == 0:
+                shd = '<w:shd w:val="clear" w:color="auto" w:fill="F0F0F0"/>'
+                tcb = '<w:tcBorders><w:bottom w:val="single" w:sz="8" w:space="0" w:color="404040"/></w:tcBorders>'
+                jc = '<w:jc w:val="center"/>'
+            else:
+                shd = '<w:shd w:val="clear" w:color="auto" w:fill="FAFAFA"/>' if ri % 2 == 0 else ""
+                tcb = ""
+                jc = '<w:jc w:val="center"/>' if re.search(r"^(序号|编号|风险等级|是否必改|状态)$", headers[ci]) else ""
+            xml.append(
+                f'<w:tc><w:tcPr><w:tcW w:w="{colws[ci]}" w:type="dxa"/>{tcb}{shd}<w:vAlign w:val="center"/></w:tcPr>'
+                f'<w:p><w:pPr><w:kinsoku/><w:overflowPunct/><w:spacing w:before="0" w:after="0" '
+                f'w:line="276" w:lineRule="auto"/><w:ind w:firstLine="0" w:firstLineChars="0"/>{jc}</w:pPr></w:p></w:tc>'
+            )
         xml.append("</w:tr>")
     xml.append("</w:tbl>")
     tbl = parse_xml("".join(xml))

@@ -1,9 +1,25 @@
 {
-  "_source": "通用律师文书版式规范（楷体/Arial）全文逐项映射；2026-09-24 复核版；通用版去品牌化（律所/律师信息以占位符呈现，配色中性化）",
+  "_alias_for": "yc-client",
+  "_note": "兼容旧脚本引用，现行完整配置已拆分为 tokens/yc-client.json、yc-litigation.json、yc-contract.json 三轨令牌。本文件与 yc-client.json 保持一致（极简庄重黑白灰）。",
+  "_profile": "yc-client",
   "author": "",
   "font": {
-    "ascii": "Arial",
-    "eastAsia": "楷体"
+    "ascii": "Times New Roman",
+    "eastAsia": "仿宋",
+    "heading_ascii": "Noto Sans",
+    "heading_eastAsia": "思源黑体",
+    "ui_ascii": "Noto Sans",
+    "ui_eastAsia": "思源黑体"
+  },
+  "colors": {
+    "text": "1A1A1A",
+    "muted": "595959",
+    "primary": "1A1A1A",
+    "accent": "404040",
+    "surface": "F5F5F5",
+    "zebra": "FAFAFA",
+    "border_light": "D9D9D9",
+    "border_strong": "1A1A1A"
   },
   "lang": {
     "val": "en-US",
@@ -13,31 +29,31 @@
   "page": {
     "w": 11906,
     "h": 16838,
-    "top": 1440,
-    "bottom": 1440,
-    "left": 1795,
-    "right": 1795,
-    "header": 708,
-    "footer": 708,
-    "linePitch": 360,
+    "top": 1418,
+    "bottom": 1247,
+    "left": 1474,
+    "right": 1474,
+    "header": 680,
+    "footer": 680,
+    "linePitch": 348,
     "charSpace": 0
   },
   "normal": {
-    "sz": 24,
+    "sz": 22,
+    "color": "1A1A1A",
     "kern": 2,
     "spacing": {
-      "before": 50,
-      "beforeLines": 50,
-      "after": 50,
-      "afterLines": 50,
-      "line": 360,
+      "before": 0,
+      "after": 100,
+      "line": 348,
       "lineRule": "auto"
     },
     "ind": {
-      "firstLine": 420,
+      "firstLine": 440,
       "firstLineChars": 200
     },
     "jc": "both",
+    "micro_typography": true,
     "off": [
       "widowControl",
       "adjustRightInd",
@@ -45,15 +61,15 @@
     ]
   },
   "h1": {
-    "sz": 32,
+    "sz": 36,
     "bold": true,
-    "kern": 44,
+    "use_heading_font": true,
+    "color": "000000",
+    "kern": 36,
     "spacing": {
-      "before": 100,
-      "beforeLines": 100,
-      "after": 100,
-      "afterLines": 100,
-      "line": 360,
+      "before": 200,
+      "after": 180,
+      "line": 320,
       "lineRule": "auto"
     },
     "ind": {
@@ -64,51 +80,129 @@
     "outline": 0
   },
   "h2": {
-    "sz": 24,
+    "sz": 27,
     "bold": true,
+    "use_heading_font": true,
+    "color": "000000",
+    "bottom_border": {
+      "val": "single",
+      "color": "333333",
+      "sz": 4,
+      "space": 4
+    },
     "spacing": {
-      "before": 50,
-      "beforeLines": 50,
-      "after": 50,
-      "afterLines": 50,
-      "line": 360,
+      "before": 300,
+      "after": 120,
+      "line": 300,
       "lineRule": "auto"
+    },
+    "ind": {
+      "firstLine": 0,
+      "firstLineChars": 0
     },
     "jc": "left",
     "outline": 1
   },
   "h3": {
-    "sz": 24,
-    "bold": false,
+    "sz": 23,
+    "bold": true,
+    "use_heading_font": true,
+    "color": "1A1A1A",
     "spacing": {
-      "before": 50,
-      "beforeLines": 50,
-      "after": 50,
-      "afterLines": 50,
-      "line": 360,
+      "before": 200,
+      "after": 80,
+      "line": 300,
       "lineRule": "auto"
     },
+    "ind": {
+      "firstLine": 0,
+      "firstLineChars": 0
+    },
+    "jc": "left",
     "outline": 2
   },
+  "h4": {
+    "sz": 22,
+    "bold": true,
+    "use_heading_font": true,
+    "color": "262626",
+    "spacing": {
+      "before": 120,
+      "after": 40,
+      "line": 300,
+      "lineRule": "auto"
+    },
+    "ind": {
+      "firstLine": 0,
+      "firstLineChars": 0
+    },
+    "jc": "left",
+    "outline": 3
+  },
+  "head_style": "card",
   "divider": {
     "val": "single",
-    "color": "000000",
+    "color": "333333",
     "sz": 6,
     "space": 1,
     "before": 120,
     "after": 120
   },
   "table": {
-    "width": 8316,
-    "border_sz": 4,
-    "header_fill": "D9D9D9",
-    "cell_tb": 80,
+    "style": "borderless_vi",
+    "width": 8958,
+    "border_top_color": "1A1A1A",
+    "border_top_sz": 12,
+    "border_header_color": "404040",
+    "border_header_sz": 8,
+    "border_bottom_color": "1A1A1A",
+    "border_bottom_sz": 8,
+    "border_inside_color": "D9D9D9",
+    "border_inside_sz": 4,
+    "header_fill": "F0F0F0",
+    "header_text_color": "000000",
+    "header_sz": 19,
+    "body_sz": 19,
+    "zebra_fill": "FAFAFA",
+    "cell_tb": 95,
     "cell_lr": 120,
-    "cell_line": 240,
-    "_note": "规范原写 8532 DXA，但 A4 减去左右各 1795 DXA 后内容区仅 8316 DXA，8532 会使表格两侧各溢出约 0.19 cm；按规范本意（内容区宽度）取 8316。"
+    "cell_line": 276,
+    "risk_badges": false
+  },
+  "callout": {
+    "summary": {
+      "title_default": "核心结论速览",
+      "border_color": "1A1A1A",
+      "border_sz": 20,
+      "fill": "F7F7F7",
+      "title_color": "000000"
+    },
+    "risk": {
+      "title_default": "重大风险提示",
+      "border_color": "1A1A1A",
+      "border_sz": 24,
+      "fill": "F3F3F3",
+      "title_color": "000000"
+    },
+    "note": {
+      "title_default": "提示说明",
+      "border_color": "666666",
+      "border_sz": 14,
+      "fill": "F8F8F8",
+      "title_color": "1A1A1A"
+    },
+    "quote": {
+      "border_color": "BFBFBF",
+      "border_sz": 12,
+      "fill": "FAFAFA",
+      "text_color": "333333",
+      "sz": 21
+    }
   },
   "footer": {
-    "sz": 18,
+    "sz": 17,
+    "color": "595959",
+    "use_ui_font": true,
     "pattern": [
       "第 ",
       "PAGE",
@@ -119,39 +213,50 @@
   },
   "signature": {
     "blank_lines": 2,
-    "keep_with_prev": true,
     "default": [
       "〔律所名称〕",
       "承办律师：〔承办律师〕",
       "____年____月____日"
-    ],
-    "_note": "keep_with_prev=true：落款块（前置空段+各行）与前方最后一个非空正文段用 keepNext 链成不可分块——落款不得单独落在末页，三行之间不得断页；设 false 关闭。default 为占位符，使用者按自身律所与承办律师信息替换。"
+    ]
   },
   "letterhead": {
-    "_note": "首页红头。仅在文书中写 @letterhead 时启用（见 SKILL.md 全局规则 8 与 specs 的渲染说明）。红头图（可选）+ 地址行 + 主色/点缀色双线。通用版为无品牌配置：图与地址行是占位符，使用者把自己的红头图放入 renderers/assets/ 并改 image 指向它、把 lines 换成本所地址；图文件不存在时渲染器自动跳过图片。红头不含电话行，页脚不放保密声明与律所地址、只放页码。地址行字号不继承正文 12pt，显式取 line_font_size_pt=9（调小后中英文地址各一行不折行，红头区收紧，首页多容约 4 行正文）。",
     "image": "assets/firm-letterhead.png",
-    "width_cm": 8.47,
-    "image_space_after_pt": 7,
+    "width_cm": 8.2,
+    "image_space_after_pt": 5,
     "lines": [
       "地址 Add: 〔律所地址〕",
       "〔Firm address in English〕"
     ],
+    "line_sz": 16,
+    "line_color": "595959",
     "line_space_after_pt": 1.5,
-    "line_font_size_pt": 9,
-    "rule_primary": { "color": "1F2328", "sz": 12, "space": 4 },
-    "rule_accent": { "color": "57606A", "sz": 4, "space": 1 }
+    "rule_primary": {
+      "color": "1A1A1A",
+      "sz": 12,
+      "space": 3
+    },
+    "rule_accent": {
+      "color": "8C8C8C",
+      "sz": 4,
+      "space": 1
+    }
   },
   "running_head": {
-    "_note": "续页页眉（第 2 页起）：左 logo（可选）+ 右文书类型标识，下压一道细线。不用双线（粗线只在首页红头的收口处出现，续页保持简洁）。文书类型由文书的 `@runninghead <中文名>` 指定，英文名查 labels 表；表里没有的只排中文。服务于全部对外短文书，标识必须随类型变。通用版配色为中性墨色；图文件不存在时渲染器自动跳过 logo。",
     "image": "assets/firm-logo-wide.png",
-    "width_cm": 2.49,
-    "rule": { "color": "57606A", "sz": 4, "space": 1 },
-    "label_color": "1F2328",
+    "width_cm": 2.4,
+    "rule": {
+      "color": "595959",
+      "sz": 4,
+      "space": 1
+    },
+    "label_color": "1A1A1A",
     "label_sz": 18,
-    "en_color": "57606A",
+    "en_color": "666666",
     "en_sz": 14,
     "labels": {
       "法律意见书": "LEGAL OPINION",
+      "合同审查法律意见书": "CONTRACT REVIEW LEGAL OPINION",
+      "合同审查意见书": "CONTRACT REVIEW OPINION",
       "法律分析意见": "LEGAL ANALYSIS",
       "法律意见": "LEGAL OPINION",
       "法律备忘录": "LEGAL MEMORANDUM",
@@ -161,8 +266,12 @@
       "法律检索报告": "LEGAL RESEARCH REPORT",
       "法律报告": "LEGAL REPORT",
       "律师函": "LAWYER'S LETTER",
+      "案件处置方案": "CASE STRATEGY PROPOSAL",
+      "应诉方案": "DEFENSE STRATEGY PROPOSAL",
       "法律建议书": "LEGAL ADVICE",
-      "法律服务方案": "LEGAL SERVICE PROPOSAL"
+      "法律服务方案": "LEGAL SERVICE PROPOSAL",
+      "常年法律顾问工作报告": "LEGAL COUNSEL WORK REPORT",
+      "法律尽职调查报告": "LEGAL DUE DILIGENCE REPORT"
     }
   }
 }

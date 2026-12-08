@@ -21,5 +21,4 @@ typical_files: 判决书、裁定书、调解书、仲裁裁决书、执行裁�
 - “本院认为”中对某事实的认定，与“经审理查明”部分分开记录。
 
 ## 来源与变更
-- 原文：`legacy/new-case/references/extraction-rules.md`。
-- 0.1.0：依据 china-civil-filing-materials 执行立案字段要求编写。
+- 0.1.0：吸收原 new-case 提取规则，并依据 china-civil-filing-materials 执行立案字段要求编写。

@@ -62,6 +62,15 @@ def fill_table(doc, spec):
         t._tbl.remove(row._tr)
     for values in spec["rows"]:
         tr = copy.deepcopy(sample)
+        # 防跨页腰斩：自动补齐 cantSplit
+        trpr = tr.find(qn("w:trPr"))
+        if trpr is None:
+            from docx.oxml import OxmlElement
+            trpr = OxmlElement("w:trPr")
+            tr.insert(0, trpr)
+        if trpr.find(qn("w:cantSplit")) is None:
+            from docx.oxml import OxmlElement
+            trpr.append(OxmlElement("w:cantSplit"))
         t._tbl.append(tr)
         row = t.rows[-1]
         for cell, val in zip(row.cells, values):

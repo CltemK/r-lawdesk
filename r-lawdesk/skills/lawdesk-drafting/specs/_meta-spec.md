@@ -15,15 +15,19 @@ Spec 回答“这类文书做到什么程度才算好”。它只写**该类文�
 spec_id: 英文小写，连字符
 name: 中文名称
 version: 0.1.0
-renderer: lawdesk_standard | template_clone | template_fill | markdown
-template: renderers/tokens/xxx.json | templates/xxx/ | templates/xxx.docx
+renderer: lawdesk_standard | template_clone | template_fill | elements_form_fill | markdown
+layout_profile: client | litigation | contract     # renderer 为 lawdesk_standard 时必填
+template: renderers/tokens/yc-client.json | renderers/tokens/yc-litigation.json | renderers/tokens/yc-contract.json | templates/xxx/
 audience: 读者
 checkpoints: [architect]      # 需要用户确认的阶段；表单类可为 []
-dna: true                     # 是否适用本技能文风体系（style/ 文风包 + style_guard 基准）；合同类（contract-drafting、agency-contract）填 false，其余省略视为 true
+style_profile: litigation | client | chat | public | none   # 对应 style/00-目标识别.md；合同正文填 none（旧字段 dna: false 等价）
 file_name: "{文书名}_{对方或事项}_v{n}.docx"
 ---
 
 # {名称} Spec
+
+## 0 前置/选型（可选）
+- 仅在存在前置排雷或子类型路由时保留。
 
 ## 1 搜集标准（Madman）
 - 必备事实：……
@@ -59,8 +63,9 @@ file_name: "{文书名}_{对方或事项}_v{n}.docx"
 2. 标准来自实务：优先沉淀用户纠正过的错误、法院或客户退回的原因。
 3. 不写通用法律知识，不抄法条全文；需要的法条只列名称和条号，由 Judge 回核。
 4. 篇幅：Spec 正文一般不超过 120 行；较长的范本、字段表放 `templates/` 并在 Spec 中引用。
-5. 文风分工：通用文风、措辞、标点纪律由 `style/` 文风包与 `scripts/style_guard.py` 内置基准承载（SKILL.md 全局规则7），Spec 不重复；`dna: false` 的合同类 Spec 应在其「起草标准」自行写明条款式文风要求；Spec 只写**本类文书特有**的句式与禁用写法。
-6. 新 Spec 完成后：在 `_registry.json` 登记触发词、Renderer、Template；在 `evals/evals.json` 增加至少一条触发用例和一条质量断言；更新 CHANGELOG。
+5. 文风分工：通用文风、措辞、标点与去 AI 味纪律由 `style/00-目标识别.md` ~ `03-去AI味守则.md` 及对应 DNA 语料（`裁判文书DNA/`、`法律顾问文书DNA/`、`中伦视界DNA/`）承载，Spec 不重复；`style_profile: none`（或 `dna: false`）的合同类 Spec 应在其「起草标准」自行写明条款式文风要求；Spec 只写**本类文书特有**的句式与禁用写法。
+6. 章节顺序：`## 1 搜集标准` → `## 2 架构标准` → `## 3 起草标准` → `## 4 审查标准` → `## 5 渲染说明` → `## 来源与变更` 顺序固定（版式参数并入 `## 5 渲染说明`，不得把审查标准挤到 `## 5`）。
+7. 新 Spec 完成后：在 `_registry.json` 登记触发词、Renderer、Template；在 `evals/evals.json` 增加至少一条触发用例和一条质量断言；更新 CHANGELOG。
 
 ## 四、Spec 修改纪律
 

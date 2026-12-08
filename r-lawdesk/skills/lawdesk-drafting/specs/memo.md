@@ -1,11 +1,13 @@
 ---
 spec_id: memo
 name: 法律备忘录（内部/客户）
-version: 0.1.0
+version: 0.3.0
 renderer: lawdesk_standard
-template: renderers/tokens/lawdesk-standard.json
+layout_profile: client
+template: renderers/tokens/yc-client.json
 audience: 律师团队或客户法务、管理层
 checkpoints: [architect]
+style_profile: client
 file_name: "备忘录_{事项}_v{n}.docx"
 ---
 
@@ -33,24 +35,12 @@ file_name: "备忘录_{事项}_v{n}.docx"
 - 法条条号与现行版本回核；类案已读全文。
 
 ## 5 渲染说明
-- `# 标题`、`@letterhead`（**客户版加首页红头**，见 SKILL.md 全局规则 8）、`@runninghead 法律备忘录`（续页页眉标识）、`@to`/`@meta` 抬头四行、`---` 分隔线、`##`/`###` 层级、`@sign-default` 落款。
-- 最小抬头写法：
-
-  ```
-  # 法律咨询备忘录
-
-  @letterhead
-  @runninghead 法律咨询备忘录
-
-  @to 致：×××集团有限公司
-  @meta 由：〔律所名称〕
-  @meta 事项：……
-  @meta 出具日期：××××年××月××日
-  ```
-
-- **内部备忘录不加红头**（`@letterhead`/`@runninghead` 都省）；客户版才加。续页标识按实际文书类型写：咨询备忘录用 `法律咨询备忘录`，分析意见用 `法律分析意见`，普通备忘录用 `法律备忘录`。
+- 走 **`yc-client` 商业轨**（思源黑体标题 + 仿宋正文 + 庄重极简黑白灰 + 无竖线极简黑白表，页眉绝对零缩进）：源文件首行写 `@profile client`，出厂跑 `verify.py out.docx --spec yc-client --render 3`。
+- 客户版抬头区写 `@letterhead`、`@runninghead 法律备忘录`（或 `法律咨询备忘录`/`法律分析意见`）及 `@to`/`@meta` 四行（渲染器自动排成无竖线双栏元数据卡片）；紧随元数据卡用 **`> [!SUMMARY] 核心结论速览`**（灰阶极简框）呈现 3–5 句简要结论；法条/合同原文用 `> ` 引用块视觉分层；多风险/多方案用无竖线极简黑白表格对比；文末 `---` 分隔线 + 免责说明 + `@sign-default`。
+- **内部备忘录不加红头**（省去 `@letterhead`/`@runninghead`），其余视觉组件照常使用。
 
 ## 来源与变更
-- 方法论来源：legal-humanize 的文书类型校准。
-- 0.1.0：依据通用版式规范"备忘录/法律意见书类"结构与 legal-humanize 文书类型校准编写。
-- 0.2.0：抬头由"元数据（事项、日期、致送对象）"改为**与法律意见书一致的四行抬头**（致／由／事项／出具日期）；原表述把顺序写成"事项、日期、致送对象"，导致 2026-10-14 备忘录产出抬头错序（渲染器只按源文件顺序输出）。同时加入 `@letterhead` 首页红头。
+- 原文：`legacy/ying-chu-legal-doc/SKILL.md` 6.6；`legacy/legal-humanize/SKILL.md` 文书类型校准。
+- 0.1.0：依据 ying-chu-legal-doc 6.6"备忘录/法律意见书类"结构与 legal-humanize 文书类型校准编写。
+- 0.2.0：抬头改为四行标准抬头并由 `lawdesk_standard.py` 统一裁定顺序；加入 `@letterhead` 首页红头。
+- 0.3.0（2026-12-05）：升级至 `yc-client` 商业版式轨，引入双栏元数据卡、首页 `> [!SUMMARY]` 核心结论速览框、无竖线极简商业表与引文分层结构。

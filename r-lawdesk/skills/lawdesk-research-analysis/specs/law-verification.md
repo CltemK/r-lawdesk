@@ -22,5 +22,4 @@ output: RA
 - 溯及力不明确时，写两种理解及各自依据，不替法院选择。
 
 ## 来源与变更
-- 原文：`legacy/lawmcp-legal-research/SKILL.md`、`legacy/litigation-case-strategy/SKILL.md` 第三节。
-- 0.1.0：吸收 litigation-case-strategy“新司法解释读原文”规则、CaseBench 来源阶梯。
+- 0.1.0：吸收原 lawmcp-legal-research、litigation-case-strategy“新司法解释读原文”规则与 CaseBench 来源阶梯。

@@ -1,0 +1,276 @@
+{
+  "_profile": "yc-client",
+  "_description": "通用律所商业常法与高端客户交付体 v2.1（庄重极简黑白灰：思源黑体标题 + 仿宋正文 + 无竖线极简黑白表 + 极简灰阶 Callout 框，零花哨彩色）",
+  "author": "",
+  "font": {
+    "ascii": "Times New Roman",
+    "eastAsia": "仿宋",
+    "heading_ascii": "Noto Sans",
+    "heading_eastAsia": "思源黑体",
+    "ui_ascii": "Noto Sans",
+    "ui_eastAsia": "思源黑体"
+  },
+  "colors": {
+    "text": "1A1A1A",
+    "muted": "595959",
+    "primary": "1A1A1A",
+    "accent": "404040",
+    "surface": "F5F5F5",
+    "zebra": "FAFAFA",
+    "border_light": "D9D9D9",
+    "border_strong": "1A1A1A"
+  },
+  "lang": {
+    "val": "en-US",
+    "eastAsia": "zh-CN",
+    "bidi": "ar-SA"
+  },
+  "page": {
+    "w": 11906,
+    "h": 16838,
+    "top": 1418,
+    "bottom": 1247,
+    "left": 1474,
+    "right": 1474,
+    "header": 680,
+    "footer": 680,
+    "linePitch": 348,
+    "charSpace": 0
+  },
+  "normal": {
+    "sz": 22,
+    "color": "1A1A1A",
+    "kern": 2,
+    "spacing": {
+      "before": 0,
+      "after": 100,
+      "line": 348,
+      "lineRule": "auto"
+    },
+    "ind": {
+      "firstLine": 440,
+      "firstLineChars": 200
+    },
+    "jc": "both",
+    "micro_typography": true,
+    "off": [
+      "widowControl",
+      "adjustRightInd",
+      "snapToGrid"
+    ]
+  },
+  "h1": {
+    "sz": 36,
+    "bold": true,
+    "use_heading_font": true,
+    "color": "000000",
+    "kern": 36,
+    "spacing": {
+      "before": 200,
+      "after": 180,
+      "line": 320,
+      "lineRule": "auto"
+    },
+    "ind": {
+      "firstLine": 0,
+      "firstLineChars": 0
+    },
+    "jc": "center",
+    "outline": 0
+  },
+  "h2": {
+    "sz": 27,
+    "bold": true,
+    "use_heading_font": true,
+    "color": "000000",
+    "bottom_border": {
+      "val": "single",
+      "color": "333333",
+      "sz": 4,
+      "space": 4
+    },
+    "spacing": {
+      "before": 300,
+      "after": 120,
+      "line": 300,
+      "lineRule": "auto"
+    },
+    "ind": {
+      "firstLine": 0,
+      "firstLineChars": 0
+    },
+    "jc": "left",
+    "outline": 1
+  },
+  "h3": {
+    "sz": 23,
+    "bold": true,
+    "use_heading_font": true,
+    "color": "1A1A1A",
+    "spacing": {
+      "before": 200,
+      "after": 80,
+      "line": 300,
+      "lineRule": "auto"
+    },
+    "ind": {
+      "firstLine": 0,
+      "firstLineChars": 0
+    },
+    "jc": "left",
+    "outline": 2
+  },
+  "h4": {
+    "sz": 22,
+    "bold": true,
+    "use_heading_font": true,
+    "color": "262626",
+    "spacing": {
+      "before": 120,
+      "after": 40,
+      "line": 300,
+      "lineRule": "auto"
+    },
+    "ind": {
+      "firstLine": 0,
+      "firstLineChars": 0
+    },
+    "jc": "left",
+    "outline": 3
+  },
+  "head_style": "card",
+  "divider": {
+    "val": "single",
+    "color": "333333",
+    "sz": 6,
+    "space": 1,
+    "before": 120,
+    "after": 120
+  },
+  "table": {
+    "style": "borderless_vi",
+    "width": 8958,
+    "border_top_color": "1A1A1A",
+    "border_top_sz": 12,
+    "border_header_color": "404040",
+    "border_header_sz": 8,
+    "border_bottom_color": "1A1A1A",
+    "border_bottom_sz": 8,
+    "border_inside_color": "D9D9D9",
+    "border_inside_sz": 4,
+    "header_fill": "F0F0F0",
+    "header_text_color": "000000",
+    "header_sz": 19,
+    "body_sz": 19,
+    "zebra_fill": "FAFAFA",
+    "cell_tb": 95,
+    "cell_lr": 120,
+    "cell_line": 276,
+    "risk_badges": false
+  },
+  "callout": {
+    "summary": {
+      "title_default": "核心结论速览",
+      "border_color": "1A1A1A",
+      "border_sz": 20,
+      "fill": "F7F7F7",
+      "title_color": "000000"
+    },
+    "risk": {
+      "title_default": "重大风险提示",
+      "border_color": "1A1A1A",
+      "border_sz": 24,
+      "fill": "F3F3F3",
+      "title_color": "000000"
+    },
+    "note": {
+      "title_default": "提示说明",
+      "border_color": "666666",
+      "border_sz": 14,
+      "fill": "F8F8F8",
+      "title_color": "1A1A1A"
+    },
+    "quote": {
+      "border_color": "BFBFBF",
+      "border_sz": 12,
+      "fill": "FAFAFA",
+      "text_color": "333333",
+      "sz": 21
+    }
+  },
+  "footer": {
+    "sz": 17,
+    "color": "595959",
+    "use_ui_font": true,
+    "pattern": [
+      "第 ",
+      "PAGE",
+      " 页 共 ",
+      "NUMPAGES",
+      " 页"
+    ]
+  },
+  "signature": {
+    "blank_lines": 2,
+    "default": [
+      "〔律所名称〕",
+      "承办律师：〔承办律师〕",
+      "____年____月____日"
+    ]
+  },
+  "letterhead": {
+    "image": "assets/firm-letterhead.png",
+    "width_cm": 8.2,
+    "image_space_after_pt": 5,
+    "lines": [
+      "地址 Add: 〔律所地址〕",
+      "〔Firm address in English〕"
+    ],
+    "line_sz": 16,
+    "line_color": "595959",
+    "line_space_after_pt": 1.5,
+    "rule_primary": {
+      "color": "1A1A1A",
+      "sz": 12,
+      "space": 3
+    },
+    "rule_accent": {
+      "color": "8C8C8C",
+      "sz": 4,
+      "space": 1
+    }
+  },
+  "running_head": {
+    "image": "assets/firm-logo-wide.png",
+    "width_cm": 2.4,
+    "rule": {
+      "color": "595959",
+      "sz": 4,
+      "space": 1
+    },
+    "label_color": "1A1A1A",
+    "label_sz": 18,
+    "en_color": "666666",
+    "en_sz": 14,
+    "labels": {
+      "法律意见书": "LEGAL OPINION",
+      "合同审查法律意见书": "CONTRACT REVIEW LEGAL OPINION",
+      "合同审查意见书": "CONTRACT REVIEW OPINION",
+      "法律分析意见": "LEGAL ANALYSIS",
+      "法律意见": "LEGAL OPINION",
+      "法律备忘录": "LEGAL MEMORANDUM",
+      "法律咨询备忘录": "LEGAL MEMORANDUM",
+      "备忘录": "MEMORANDUM",
+      "类案检索报告": "CASE RETRIEVAL REPORT",
+      "法律检索报告": "LEGAL RESEARCH REPORT",
+      "法律报告": "LEGAL REPORT",
+      "律师函": "LAWYER'S LETTER",
+      "案件处置方案": "CASE STRATEGY PROPOSAL",
+      "应诉方案": "DEFENSE STRATEGY PROPOSAL",
+      "法律建议书": "LEGAL ADVICE",
+      "法律服务方案": "LEGAL SERVICE PROPOSAL",
+      "常年法律顾问工作报告": "LEGAL COUNSEL WORK REPORT",
+      "法律尽职调查报告": "LEGAL DUE DILIGENCE REPORT"
+    }
+  }
+}

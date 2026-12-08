@@ -1,6 +1,6 @@
 {
   "name": "@cltemk/plugin-r-lawdesk",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "private": true,
   "type": "module",
   "description": "律所工作台 ZCode 插件（自带通用版办案技能、案件管理、文件归集、期限、OCR、项目看板）。",
