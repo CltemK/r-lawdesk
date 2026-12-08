@@ -5,7 +5,7 @@ version: 0.1.0
 default_depth: 标准
 output: AA
 ---
-**完整读取 `legacy/legal-case-analysis/references/criminal-case-analysis.md`**（不法—有责二阶层为主干的八步法、辩护对抗检验、最小输出格式、边界），按其执行。以下为本技能统一要求。
+**完整读取 `references/domain/criminal-case-analysis.md`**（不法—有责二阶层为主干的八步法、辩护对抗检验、最小输出格式、边界），按其执行。以下为本技能统一要求。
 
 ## 1 问题标准
 - 角色（辩护人、被害人代理人、单位合规）、程序阶段（侦查、审查逮捕、审查起诉、一审、二审）、分析基准日；涉及单位犯罪、国企人员身份的单独列出。
@@ -22,4 +22,4 @@ output: AA
 - 不对当事人作出结果保证。
 
 ## 来源与变更
-- 0.1.0：由 legal-case-analysis 刑事分析法迁入（原文全文见 legacy）。
+- 0.1.0：由 legal-case-analysis 刑事分析法迁入（全文已迁移至 `references/domain/criminal-case-analysis.md`）。

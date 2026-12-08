@@ -278,7 +278,7 @@ class TestV2UpgradesAndBugFixes(unittest.TestCase):
         self.assertEqual(sg.count_banned_pronoun(text, "我"), 1)
         self.assertEqual(sg.count_banned_pronoun(text, "您"), 1)
         # chat 档不禁用人称
-        r_chat = analyse("张总，判决我看了，建议您先发签收日期。", "chat")
+        r_chat = analyse("严总，判决我看了，建议您先发签收日期。", "chat")
         self.assertEqual(r_chat["_dna"]["hard_failures"], [])
 
     def test_style_only_items_not_scored(self):
@@ -380,7 +380,7 @@ class TestV2UpgradesAndBugFixes(unittest.TestCase):
         text = (
             "该签的单据没签，该对的账没对，该确认的没确认。到了法院，事实需要证据来证明。\n\n"
             "今天的重点：合同怎么签，事怎么做，证据怎么留。\n\n"
-            "公司考虑的正是：补开单据风险过大，因此选择和解。甲公司案缺少的正是这一步。\n\n"
+            "公司考虑的正是：补开单据风险过大，因此选择和解。泽鸣公司案缺少的正是这一步。\n\n"
             "这个案子目前能从合同和履行层面看清楚的，就是这些。\n\n"
             "证据不只是“留”，还要会“取”。供应商配合义务要写进合同，更要有人落实。\n"
         )
@@ -410,7 +410,7 @@ class TestV2UpgradesAndBugFixes(unittest.TestCase):
         self.assertEqual(r_q["_dna"]["hard_failures"], [])
 
         # 正常简洁书面微信回复应通过 chat 档
-        clean_chat = "张总，一审判决已审阅，本案建议提起上诉，上诉期限为签收判决之日起15日内，烦请先告知签收日期。"
+        clean_chat = "严总，一审判决已审阅，本案建议提起上诉，上诉期限为签收判决之日起15日内，烦请先告知签收日期。"
         r_chat = analyse(clean_chat, "chat")
         self.assertNotIn("colloquial_register", r_chat["patterns"])
         self.assertEqual(r_chat["_dna"]["hard_failures"], [])
@@ -423,7 +423,7 @@ class TestV2UpgradesAndBugFixes(unittest.TestCase):
     def test_colloquial_grammar_patterns_and_sentence_floor(self):
         # 来自真实备忘录对照样本的通用口语语法模式
         memo_slop = (
-            "乙公司能不能处理这9个人，取决于用人单位。改称违约金也不行。"
+            "晟安公司能不能处理这9个人，取决于用人单位。改称违约金也不行。"
             "集团制度没有这样的规定，等于让9人负担全部额度。无论哪种读法都要公示。"
             "公司如果证明不了主体依据，第九条也解决不了适用问题。事故前是否已施行待查。"
             "制度材料也要一并查明。考核期和计算方式也要写明。"
@@ -446,6 +446,42 @@ class TestV2UpgradesAndBugFixes(unittest.TestCase):
         r_ok = analyse(normal_prose, "client")
         self.assertNotIn("colloquial_register", r_ok["patterns"])
         self.assertNotIn("consult_jargon", r_ok["patterns"])
+        self.assertEqual(r_ok["_dna"]["hard_failures"], [])
+
+    def test_third_gen_command_and_net_jargon_caught(self):
+        bad_text = (
+            "### （一）必须删除相关表述。\n\n"
+            "置顶保留声明，并切换为诉讼内调解程序。\n\n"
+            "### （二）必须锁死未决活口。\n\n"
+            "签约前须刚性核减多计金额，并锁死未决活口，防范金额反弹，修改模块已列明。\n\n"
+            "### （三）必须明确切割质保金。\n\n"
+            "须刚性预留质保金，严禁全部转为即期支付，坚决删除模糊表述。\n\n"
+            "### （四）必须设立刚性前置条件。\n\n"
+            "首先，应当补齐全部授权；其次，确保票款衔接；最后，同步解除财产保全。\n"
+        )
+        r = analyse(bad_text, "client")
+        for key in ("net_risk_jargon", "imperative_tone", "heading_template_echo", "signpost"):
+            self.assertIn(key, r["patterns"], f"应检出 {key}")
+        self.assertNotIn("forbidden", r["patterns"], "网感风控黑话应分流至专属检测器，不得双计")
+        hard_items = [c["item"] for c in r["_dna"]["hard_failures"]]
+        self.assertIn("网感/江湖风控黑话", hard_items)
+        self.assertIn("命令式说教腔（必须/严禁/坚决/务必超限）", hard_items)
+        self.assertGreater(r["_score"]["score"], 40)
+
+        # 金融法专名“刚性兑付”及正常顾问建言口吻不应误杀
+        good_text = (
+            "### （一）建议删除存在争议的表述。\n\n"
+            "本案信托计划不得承诺刚性兑付。就协议文本中的未决结算事项，建议在签字前明确约定具体数额，"
+            "避免日后应付金额增加。\n\n"
+            "### （二）宜单独列明质保金与应付节点。\n\n"
+            "对于尚未届满的质量保证金，建议按照合同约定予以预留；涉案多计的受理费与代发工资净额应予核减。\n\n"
+            "### （三）建议转向法院诉讼调解程序。\n\n"
+            "宜由代理律师向合议庭申请暂缓宣判，争取在诉讼程序中直接制作民事调解书。\n"
+        )
+        r_ok = analyse(good_text, "client")
+        self.assertNotIn("net_risk_jargon", r_ok["patterns"])
+        self.assertNotIn("imperative_tone", r_ok["patterns"])
+        self.assertNotIn("heading_template_echo", r_ok["patterns"])
         self.assertEqual(r_ok["_dna"]["hard_failures"], [])
 
 

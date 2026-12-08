@@ -31,7 +31,7 @@ import { replyContext, replyPreview, replySend, signaturePreview, styleCheck } f
 import { refreshUpdate, updateState, updateText } from './lib/update.mjs';
 import { PROVIDERS as QUOTA_PROVIDERS, importQuotaAccounts, quotaAccounts, quotaAll, quotaText, saveQuotaAccounts } from './lib/ai-quota.mjs';
 
-const SERVER_INFO = { name: 'r-lawdesk', version: '1.4.1' };
+const SERVER_INFO = { name: 'r-lawdesk', version: '1.4.2' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BOARD_URI = 'ui://r-lawdesk/board.html';
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

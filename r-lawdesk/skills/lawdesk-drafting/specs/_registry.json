@@ -38,7 +38,8 @@
         "民事起诉状",
         "起诉书",
         "诉状"
-      ]
+      ],
+      "layout_profile": "litigation"
     },
     "defense": {
       "name": "民事答辩状",
@@ -48,7 +49,8 @@
         "答辩状",
         "答辩意见",
         "应诉答辩"
-      ]
+      ],
+      "layout_profile": "litigation"
     },
     "jurisdiction-objection": {
       "name": "管辖权异议申请书",
@@ -59,7 +61,8 @@
         "管辖异议",
         "管辖权异议书",
         "管辖权异议申请书"
-      ]
+      ],
+      "layout_profile": "litigation"
     },
     "advocacy": {
       "name": "代理词",
@@ -69,7 +72,8 @@
         "代理词",
         "代理意见",
         "庭后代理意见"
-      ]
+      ],
+      "layout_profile": "litigation"
     },
     "appeal": {
       "name": "民事上诉状",
@@ -80,7 +84,8 @@
         "民事上诉状",
         "写上诉",
         "起草上诉状"
-      ]
+      ],
+      "layout_profile": "litigation"
     },
     "cross-examination": {
       "name": "质证意见",
@@ -91,7 +96,8 @@
         "质证",
         "书面质证",
         "对对方证据"
-      ]
+      ],
+      "layout_profile": "litigation"
     },
     "enforcement": {
       "name": "强制执行申请书",
@@ -103,7 +109,8 @@
         "申请执行",
         "要素式执行申请书",
         "执行立案"
-      ]
+      ],
+      "layout_profile": "litigation"
     },
     "evidence-catalog": {
       "name": "证据目录",
@@ -148,7 +155,8 @@
         "解除通知函",
         "警告函",
         "demand letter"
-      ]
+      ],
+      "layout_profile": "client"
     },
     "memo": {
       "name": "法律备忘录",
@@ -159,7 +167,8 @@
         "memo",
         "法律分析备忘录",
         "内部分析意见"
-      ]
+      ],
+      "layout_profile": "client"
     },
     "case-strategy": {
       "name": "应诉/处置方案、报审议案",
@@ -172,7 +181,8 @@
         "报审文件",
         "重大法律纠纷案件备案表",
         "案件处置方案"
-      ]
+      ],
+      "layout_profile": "client"
     },
     "service-proposal": {
       "name": "服务方案与客户报告",
@@ -187,7 +197,8 @@
         "结案汇报",
         "内部沟通报告",
         "案件分析摘要"
-      ]
+      ],
+      "layout_profile": "client"
     },
     "contract-drafting": {
       "name": "合同与协议起草",
@@ -202,7 +213,8 @@
         "公司章程",
         "框架协议",
         "合同范本"
-      ]
+      ],
+      "layout_profile": "contract"
     },
     "statement": {
       "name": "声明书/承诺书/授权书",
@@ -214,7 +226,8 @@
         "授权书",
         "确认函",
         "说明函"
-      ]
+      ],
+      "layout_profile": "contract"
     }
   },
   "packages": {

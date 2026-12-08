@@ -19,4 +19,4 @@ typical_files: 委托代理合同、授权委托书、所函、法律服务合�
 - 授权委托书只写“特别授权”未列事项，列疑点。
 
 ## 来源与变更
-- 0.1.0：由 new-case extraction-rules“从委托材料提取”迁入（原文见 legacy/new-case/）。
+- 0.1.0：由 new-case extraction-rules“从委托材料提取”迁入。

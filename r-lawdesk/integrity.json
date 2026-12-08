@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "version": "1.4.1",
-  "generated_at": "2026-12-04T13:26:17.852Z",
+  "version": "1.4.2",
+  "generated_at": "2026-12-08T06:17:37.870Z",
   "files": {
     ".mcp.json": "4572601154229f49d7993ff9baf26d215f087cfaf9b5c0ca86405d967daee793",
-    ".zcode-plugin/plugin.json": "24621747675e2f8f5f686a258ff8043cb0480378a58f3eab169523ace02e84f6",
+    ".zcode-plugin/plugin.json": "705ff2d3015da1e5ddd59eb0bf75226076502aba46ace0e1f515d2cc46676a54",
     "dist/board.html": "0c15a74821d7b9429299e9d4c1e537dc408d018166edce7e85f243a0911b8862",
     "extension/index.mjs": "0283fcbb0b87baa9966d3d08bf5c43f08b1638f8edcd5d1977d0129779e3ab05",
     "hooks/draft-guard.mjs": "46181845a6533888fed873a63e52543771ca51bd6150773db8161159768b4e0b",
@@ -39,7 +39,7 @@
     "mcp/lib/wechat.mjs": "96ef35458d493ca4039f285dced26aec88ac4da29d28d6aba71c2e173b4eca3f",
     "mcp/lib/zcode-sessions.mjs": "259a6da4fd13220ba645c03b4937a4c0a43e27327574b12371e5d59edd7856df",
     "mcp/lib/zip.mjs": "1ccac55229176b03b041e16d3e6abec5af6e0dcb3b06f38d9146027d9a4ad2af",
-    "mcp/server.mjs": "c78dca6005d06377e0a534787d24fd601f046d352978f4bfe535ef97f62cea14",
-    "package.json": "979c95087d0c914e3f7e49d3d26eae05d6172971b91b755a81884cb5dfe40734"
+    "mcp/server.mjs": "7b2ef281ae3ebc488ebd592413b47473318fc61446fa4afc081cee1a9639e1fb",
+    "package.json": "ff46d8ec12ea926719a63d3459c2cf58254cec0097b0c121e8a7dd5d37aecc1d"
   }
 }

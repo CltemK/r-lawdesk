@@ -22,5 +22,4 @@ output: 审查报告（落入文书任务的 30-自查与复核/ 或 02 案件�
 - 在 lawdesk-casebench 案件中登记为独立复核：`review add --kind independent`。
 
 ## 来源与变更
-- 原文：`legacy/china-opposing-counsel-review/SKILL.md`。
 - 0.1.0：由 china-opposing-counsel-review 迁入；检索通道改为本技能统一规则。

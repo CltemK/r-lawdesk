@@ -1,6 +1,6 @@
 # 第四步 核数
 
-目标（原 litigation-case-strategy 第一节“事实底座”，见 `legacy/litigation-case-strategy/SKILL.md`）：把“材料上写的数”与“自己算出来的数”对上；对不上的，找出原因或列为疑点。
+目标：把“材料上写的数”与“自己算出来的数”对上；对不上的，找出原因或列为疑点。
 
 必做：
 1. **自行加总**：金额表按口径分组求和：`python3 scripts/sums.py sum 金额表.csv --col 金额 --group 类型`；与材料中的“合计”行比较（`--total`）。合计行可能来自另一张子表，对不上时查来源，不照抄。

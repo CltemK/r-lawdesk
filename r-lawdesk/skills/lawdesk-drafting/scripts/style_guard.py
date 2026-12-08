@@ -298,6 +298,8 @@ PROFILES: dict[str, dict] = {
         "bold_per_1k": 0.5,           # 纪律项：正式文书不用行内加粗
         "banned_pronouns": ["我", "你", "您"],
         "forbid_colloquial": True,
+        "forbid_net_jargon": True,
+        "forbid_imperative": True,
         "allow_phrases": ["值得注意的是", "需要指出的是", "需要强调的是", "综上所述", "综上", "换言之"],
     },
     "litigation": {
@@ -312,6 +314,7 @@ PROFILES: dict[str, dict] = {
         "bold_per_1k": 0.5,
         "banned_pronouns": ["我", "你", "您"],
         "forbid_colloquial": True,
+        "forbid_net_jargon": True,
         "allow_phrases": ["值得注意的是", "需要指出的是", "需要强调的是", "综上所述", "综上", "换言之"],
     },
     "chat": {
@@ -430,6 +433,16 @@ def dna_check(text: str, metrics: dict, profile_key: str) -> dict:
         add("口语失格（大白话/“它”代法人）", n, 0, False,
             "去 AI 味不等于口语化：严禁用「它」指代法人/协议（改用「其」或主体简称），"
             "并将口语正反问（能不能/有没有）、V+不了（证明不了/解决不了）及大白话断言（走不通/也不行/难讲/待查）改写为规范书面法言法语", "hard")
+
+    if prof.get("forbid_net_jargon") and metrics.get("net_jargon_count", 0):
+        n = metrics["net_jargon_count"]
+        add("网感/江湖风控黑话", n, 0, False,
+            "禁用锁死/活口/刚性(兑付除外)/反弹/置顶/切换/控减/实化/修改模块等网感压缩黑话，以及坚决/务必/强力/绝不/倒逼/硬性等暴露情绪的表态词，改用理性审慎的书面法言法语", "hard")
+
+    if prof.get("forbid_imperative") and metrics.get("imperative_count", 0):
+        n = metrics["imperative_count"]
+        add("命令式说教腔（必须/严禁/坚决/务必超限）", n, "≤1.5/千字且标题<3处", False,
+            "商业顾问文书向客户提意见宜用「建议……」「宜……」「应予明确……」，避免高频堆叠「必须/严禁/坚决/务必」及连续命令式小标题", "hard")
 
     hard_fail = [c for c in checks if c["kind"] == "hard" and not c["pass"]]
     ref_fail = [c for c in checks if c["kind"] == "ref" and not c["pass"]]
@@ -556,7 +569,7 @@ _SIGNPOST = (
     r"接下来[，,]\s*让我们",
     r"下面[，,]?\s*(?:将|我们来)",
     r"我们(?:将|会)从以下[^。]{0,20}(?:方面|维度|角度)",
-    r"首先[^。]{0,40}?其次[^。]{0,60}?(?:最后|再次)",
+    r"首先[^。\n]{0,120}?其次[^。\n]{0,120}?(?:最后|再次)",
     r"(?:需要|应当|要)把握以下[^。]{0,10}(?:方面|维度|要点|几点)",
     r"以下几个(?:方面|维度|要点|层面)",
     r"既要[^。]{0,30}又要[^。]{0,30}(?:还要|也要)",
@@ -760,6 +773,91 @@ def detect_colloquial_register(text: str, extra_lits: tuple[str, ...] = ()) -> d
         "label": "口语失格（大白话断言／用「它」指代法人或协议）",
         "count": len(hits),
         "samples": ["、".join(f"{w}×{n}" if n > 1 else w for w, n in counts.most_common(6))],
+    }
+
+
+_NET_RISK_JARGON_LIT = (
+    "锁死", "活口", "置顶", "切换为", "切换至", "控减", "实化", "修改模块",
+    "赔付敞口", "资金敞口", "高危定性", "高危表述", "封堵", "焊死", "打穿",
+    "金额反弹", "反弹至", "反弹风险", "明确切割", "切割质保金", "切割即期",
+    "票款衔接", "双轨安排", "双轨兜底", "双轨设计", "算术偏差", "凭证缺口",
+    "坚决", "务必", "强力", "绝不", "倒逼", "硬性", "严防死守", "寸步不让",
+    "彻底删除", "彻底消除", "彻底解决", "彻底杜绝", "彻底封堵",
+)
+_NET_RISK_JARGON_PAT = (
+    r"刚性(?!兑付)",
+)
+
+
+def detect_net_risk_jargon(text: str, extra_lits: tuple[str, ...] = ()) -> dict:
+    """检测第三代 AI 味：网感/江湖风控黑话与情绪化表态词（排除引号内原文）。"""
+    clean = _QUOTED_SPAN.sub("", text)
+    lits = tuple(dict.fromkeys(_NET_RISK_JARGON_LIT + extra_lits))
+    hits = match_spans(clean, _NET_RISK_JARGON_PAT, lits)
+    if not hits:
+        return {}
+    counts = Counter(hits)
+    return {
+        "label": "网感风控黑话／情绪化表态词（锁死/活口/刚性/坚决/务必/反弹/置顶…）",
+        "count": len(hits),
+        "samples": ["、".join(f"{w}×{n}" if n > 1 else w for w, n in counts.most_common(6))],
+    }
+
+
+def detect_imperative_tone(text: str, raw: str, chars: int) -> dict:
+    """检测商业/常法文书中的强迫命令说教腔（高频堆叠必须/严禁/坚决/务必或连续命令式小标题）。"""
+    clean = _QUOTED_SPAN.sub("", text)
+    cmd_words = ("必须", "严禁", "坚决", "务必")
+    counts = {w: clean.count(w) for w in cmd_words if w in clean}
+    n = sum(counts.values())
+    per_1k = n / max(chars, 1) * 1000
+    head_pat = re.compile(
+        r"(?m)^\s*(?:#{2,4}\s*)?(?:（[一二三四五六七八九十\d]+）|\(\d+\)|\d+[.、])?\s*(?:必须|务必|坚决|严禁)"
+    )
+    head_cmd = len(head_pat.findall(raw))
+    if not ((n >= 4 and per_1k > 1.5) or head_cmd >= 3):
+        return {}
+    samples = ["、".join(f"{w}×{c}" for w, c in sorted(counts.items(), key=lambda x: -x[1]))]
+    if head_cmd >= 3:
+        samples.append(f"命令式小标题/条首 {head_cmd} 处")
+    return {
+        "label": "命令式说教腔（商业意见书高频堆叠「必须/严禁/坚决/务必」）",
+        "count": n,
+        "per_1k": round(per_1k, 2),
+        "head_cmd": head_cmd,
+        "samples": samples,
+    }
+
+
+def detect_heading_template_echo(raw: str) -> dict:
+    """检测同级小标题连续 ≥3 个以同一前两字领起（流水线同构标题）。"""
+    headings = re.findall(r"(?m)^#{3}\s+(.+)$", raw)
+    if len(headings) < 3:
+        headings = re.findall(r"(?m)^（[一二三四五六七八九十]+）(.+)$", raw)
+    if len(headings) < 3:
+        return {}
+    prefixes: list[str] = []
+    for h in headings:
+        body = re.sub(r"^(?:（[一二三四五六七八九十\d]+）|\(\d+\)|\d+[.、])\s*", "", h.strip())
+        han = "".join(_HAN.findall(body))
+        prefixes.append(han[:2] if len(han) >= 2 else "")
+    runs: list[tuple[str, int]] = []
+    cur, run_len = "", 0
+    for p in prefixes:
+        if p and p == cur:
+            run_len += 1
+        else:
+            if run_len >= 3:
+                runs.append((cur, run_len))
+            cur, run_len = p, 1
+    if run_len >= 3:
+        runs.append((cur, run_len))
+    if not runs:
+        return {}
+    return {
+        "label": "小标题同构复读（连续≥3个同级标题以同一词领起）",
+        "count": sum(r[1] for r in runs),
+        "samples": ["、".join(f"「{p}…」连续{c}个" for p, c in runs)],
     }
 
 
@@ -1291,7 +1389,8 @@ _STRONG = {
     "vague_attribution", "model_dialect", "ai_vocab",
     "consult_jargon", "colon_label_abuse", "robotic_cadence",
     "cross_section_repetition", "template_echo", "minimalist_aphorism",
-    "colloquial_register",
+    "colloquial_register", "net_risk_jargon", "imperative_tone",
+    "heading_template_echo",
 }
 _SOFT = {"formulaic_headings"}
 
@@ -1470,22 +1569,25 @@ def clean_text(text: str) -> str:
 
 def _split_forbidden_buckets(
     terms: list[tuple[str, str, str]]
-) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], list[tuple[str, str, str]]]:
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...], list[tuple[str, str, str]]]:
     """按章节把 forbidden-expressions.md 分流到专属检测器，消除同一词双计。"""
     leak_lits: list[str] = []
     jargon_lits: list[str] = []
     colloq_lits: list[str] = []
+    net_jargon_lits: list[str] = []
     general: list[tuple[str, str, str]] = []
     for term, mode, section in terms:
         if "作业自证" in section and mode != "regex":
             leak_lits.append(term)
+        elif "网感风控黑话" in section and mode != "regex":
+            net_jargon_lits.append(term)
         elif "伪专业黑话" in section and mode != "regex":
             jargon_lits.append(term)
         elif "过度口语化" in section and mode != "regex":
             colloq_lits.append(term)
         else:
             general.append((term, mode, section))
-    return tuple(leak_lits), tuple(jargon_lits), tuple(colloq_lits), general
+    return tuple(leak_lits), tuple(jargon_lits), tuple(colloq_lits), tuple(net_jargon_lits), general
 
 
 def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
@@ -1497,7 +1599,7 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
     chars = char_count(prose)
     headings = len(re.findall(r"(?m)^\s{0,3}#{1,6}\s+\S", raw))
 
-    leak_extra, jargon_extra, colloq_extra, general_forbidden = _split_forbidden_buckets(forbidden)
+    leak_extra, jargon_extra, colloq_extra, net_jargon_extra, general_forbidden = _split_forbidden_buckets(forbidden)
 
     sents_len = [char_count(s) for s in sents]
     burst = detect_burstiness(sents)
@@ -1509,6 +1611,16 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
     colloq = (
         detect_colloquial_register(prose, colloq_extra)
         if PROFILES[profile_key].get("forbid_colloquial")
+        else {}
+    )
+    net_jargon = (
+        detect_net_risk_jargon(prose, net_jargon_extra)
+        if PROFILES[profile_key].get("forbid_net_jargon")
+        else {}
+    )
+    imperative = (
+        detect_imperative_tone(prose, raw, chars)
+        if PROFILES[profile_key].get("forbid_imperative")
         else {}
     )
 
@@ -1531,6 +1643,8 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
         "citation_dashes": emd["citation_dashes"],
         "ai_process_leak_count": leak.get("count", 0),
         "colloquial_count": colloq.get("count", 0),
+        "net_jargon_count": net_jargon.get("count", 0),
+        "imperative_count": imperative.get("count", 0),
     }
 
     result: dict = {}
@@ -1543,6 +1657,9 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
 
     put("ai_process_leak", leak, "AI 作业自证腔")
     put("colloquial_register", colloq, "口语失格（大白话断言／用「它」指代法人或协议）")
+    put("net_risk_jargon", net_jargon, "网感/江湖风控黑话")
+    put("imperative_tone", imperative, "命令式说教腔")
+    put("heading_template_echo", detect_heading_template_echo(raw), "小标题同构复读")
     put("consult_jargon", detect_consult_jargon(prose, jargon_extra), "咨询/金融伪专业黑话")
     put("colon_label_abuse", detect_colon_label_abuse(prose, paras), "冒号领起微标签体")
     put("robotic_cadence", detect_robotic_cadence(prose), "机械电报起手／播报节拍")

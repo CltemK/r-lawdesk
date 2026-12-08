@@ -28,7 +28,7 @@ Mode selection — 修订模式（tracked changes/redline）is the DEFAULT for r
 
 无论何种模式：优先在原文件的副本上工作，保留原文，除非用户要求直接重写。
 
-Default comment/tracked-change author is read from the user or matter configuration; if none is configured, ask the user once before starting and remember it for the session.
+Default comment/tracked-change author: read from user/matter config (script default: `Lawyer`), unless the user specifies a different author.
 
 ### Revision and Comment Timestamps
 
@@ -36,29 +36,12 @@ Default comment/tracked-change author is read from the user or matter configurat
 
 - **T0＝开始处理文件的时刻**（首次读取/解包原文件时记录），**T1＝处理完毕的时刻**（最终保存前记录）。每条修订（`w:ins`/`w:del` 的 `w:date`）和每条批注（comments.xml 的 `w:date`）都在 `[T0, T1]` 内随机取值。
 - 先在区间内为每条编辑生成随机时间，再按编辑顺序（`w:id` 递增）排序赋值，保证时间不倒挂；同一处修改的删除块与插入块 `w:id` 相邻，排序后时间自然接近。
-- 时间一律按**本机时区**取值：T0、T1 与每条随机时间先按本机时钟的本地时间生成，并在本机时区校验落在 [T0, T1] 内（不要按 UTC 直接取值，避免与文件系统时间、对方在 Word 里看到的时间错位）；写入时再换算为 UTC ISO 格式（如 `2026-09-11T02:41:00Z`），`w:date` 与 `w16du:dateUtc` 保持一致。
-- 保存前统一后处理时间戳即可（此时修订结构已定，逐条替换属性不影响内容）：
+- `w:date` 一律写上海时间（UTC+8）墙钟值，不带 `Z` 或时区偏移（如 `2026-09-11T10:41:00`），不换算成 UTC——Word 与 WPS 都按数字字面显示，真 UTC 会早 8 小时；T0、T1 按上海时间取值，随机结果即落在区间内。新批注不加 `w16du:dateUtc`，客户文件里既有的 `w16du:dateUtc` 不改（规则见 AGENTS.md §4「修订与批注」，实测记录见 `office-toolchain.md` §4.3）。
+- 保存前统一运行确定性脚本重置我方时间戳并清除我方新增批注的 `w16du:dateUtc`（保留其他作者原始时间属性不变），交付前运行校验：
 
-```python
-# 保存/打包前对 word/document.xml 后处理（批注则同样处理 word/comments.xml）
-import re, random, datetime
-
-xml = open('extracted/word/document.xml', encoding='utf-8').read()
-pat = re.compile(r'<w:(ins|del)\s+w:id="(\d+)"\s+w:author="[^"]*"\s+w:date="([^"]*)"(?:\s+w16du:dateUtc="([^"]*)")?')
-ids = sorted({int(m.group(2)) for m in pat.finditer(xml)})
-times = sorted(t0 + (t1 - t0) * random.random() for _ in ids)  # t0/t1 为本机时区的本地时间（naive datetime）
-assign = dict(zip(ids, times))
-fmt = lambda dt: dt.astimezone(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')  # 本地→UTC 再写入，勿给本地时间直接贴 Z
-
-def sub(m):
-    s = fmt(assign[int(m.group(2))])
-    out = m.group(0)
-    out = out[:m.start(3) - m.start(0)] + s + out[m.end(3) - m.start(0):]   # w:date
-    if m.group(4):
-        out = out.replace(m.group(4), s)                                     # w16du:dateUtc 同步
-    return out
-
-xml = pat.sub(sub, xml)
+```powershell
+python "<skill-root>/scripts/docx_review_guard.py" stamp <reviewed.docx> --t0 <YYYY-MM-DDTHH:MM:SS> [--t1 <YYYY-MM-DDTHH:MM:SS>] [--author <Author>]
+python "<skill-root>/scripts/docx_review_guard.py" verify <reviewed.docx> [--author <Author>]
 ```
 
 
@@ -109,6 +92,7 @@ State uncertainty clearly where facts or current law are not verified.
 
 Before delivery, check:
 
+- run `python "<skill-root>/scripts/docx_review_guard.py" verify <reviewed.docx> [--author <Author>]` and confirm `PASS`;
 - comments and edits match the user's requested scope;
 - no accidental unrelated edits;
 - all comments are useful, concise, and non-duplicative;
