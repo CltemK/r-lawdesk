@@ -31,7 +31,7 @@ import {
   toInject, toast,
 } from './board/core.js';
 import { closeModal, modalOpen } from './board/modal.js';
-import { go, refresh, render } from './board/nav.js';
+import { go, refresh, render, resumeAt } from './board/nav.js';
 import { renderCreate } from './board/project-modals.js';
 import { renderProjectList } from './board/projects.js';
 import { installSelects } from './board/select.js';
@@ -110,6 +110,15 @@ matchMedia('(prefers-reduced-motion: reduce)').addEventListener?.('change', () =
 // 更旧的补发（点案件行后马上点标题回看板，迟到的 focus-case 补发不再把面板拽回沉浸页）。
 window.addEventListener('message', (ev) => {
   const t = ev.data?.type;
+  // 点侧栏标题「律所工作台」回来（2026-12-09）：面板停在首页、而当前会话属于某个案件 → 直接进该案件项目页；
+  // 停在别的页面（上次的分类/项目/事项）就原样不动。位置由面板自己记（见 nav.js 位置记忆）。
+  if (t === 'lawdesk:resume') {
+    // 首次打开抽屉时面板还在加载、数据没到：先记下这个请求，首轮数据到达后再处理（nav.js applyResume）——
+    // 不能靠补发：补发会随面板就绪被叫停，赶不上就永远丢了
+    if (!state.data?.configured) { state.resumeReq = { seq: Number(ev.data.seq) || 0, root: ev.data.root }; return; }
+    resumeAt(ev.data.root, Number(ev.data.seq) || 0);
+    return;
+  }
   if (t !== 'lawdesk:focus-case' && t !== 'lawdesk:go-home') return;
   const seq = Number(ev.data.seq) || 0;
   if (seq && seq <= state.msgSeq) return;
@@ -139,7 +148,7 @@ async function main() {
     const a = p?.arguments || {};
     const catMap = { 诉讼: 'litigation', 仲裁: 'litigation', 顾问: 'counsel', 常法: 'counsel', 专项: 'special', 非诉专项: 'special', 其他: 'other', 投标: 'other' };
     const c = catMap[a.category] || a.category;
-    if (c && CAT_LABEL[c]) { state.cat = c; state.view = 'cat'; state.catTab = 'projects'; }
+    if (c && CAT_LABEL[c]) { state.cat = c; state.view = 'cat'; state.catTab = 'projects'; state.locDone = true; }
     const stMap = { 在办: 'active', 结案: 'closed', 暂停: 'paused' };
     const s = stMap[a.status] || a.status;
     if (s === 'active' || s === 'closed') state.status = s;
@@ -153,10 +162,12 @@ async function main() {
   };
   await app.connect(new PostMessageTransport(window.parent, window.parent));
   applyTheme();
-  call('ui_prefs', {}).then((p) => {
-    state.uiPrefs = p;
-    if (hydratePrefs(p)) render();
-  }).catch(() => {});
+  // 外观偏好与上次位置：先于首轮刷新取回——位置要在第一次渲染前就位，否则会先闪一下首页再跳走。
+  // 偏好接口偶尔慢也不拖住面板：最多等 2.5 秒。
+  await Promise.race([
+    call('ui_prefs', {}).then((p) => { state.uiPrefs = p; state.remoteLoc = p.last_location || null; hydratePrefs(p); }).catch(() => {}),
+    new Promise((r) => setTimeout(r, 2500)),
+  ]);
   initMotion(); // Atlas 镜面高光跟随（card/item/tile 上的 --mx/--my）
   await refresh();
   render(); // 用户在加载完成前已进分类页的话，尊重之（不拽回首页）

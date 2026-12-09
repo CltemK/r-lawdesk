@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { presetOf } from './presets.mjs';
+import { skillUsable } from './doctor.mjs';
 import { HOME, UserError, getConfig, nowIso, resolveItem, setSessionIntent } from './store.mjs';
 import { startHeadless } from './headless.mjs';
 import { readMeta, updateMeta } from './inbox.mjs';
@@ -89,6 +90,10 @@ export function draftStart(id, { force = false } = {}, deps = {}) {
   if (!meta) throw new UserError(`收件条目不存在：${id}`);
   if (meta.status !== 'accepted' || !meta.accepted) throw new UserError('先把这封邮件归入项目（inbox_accept），再开首轮初稿');
   if (!meta.accepted.item_rel) throw new UserError('首轮初稿只给顾问/专项项目的事项跑（诉讼、其他项目请在项目里自己开会话）');
+  // 要用到的技能被停用、又没有用户自己的同名版本时不开工（2026-12-09 自带技能可停用后的配套检查）；force 可跳过
+  const need = [(meta.triage?.task_type === '合同审核' ? 'contract-review' : 'lawdesk-drafting')];
+  const missing = need.filter((n) => !skillUsable(n).ok);
+  if (missing.length && !force) throw new UserError(`首轮初稿要用到 ${missing.join('、')}，现在被停用了。到 设置 → 技能 里启用，或装一份自己的同名版本；明知没有也要跑，带 force=true`);
   const cur = draftView(meta);
   if (cur.status === 'running') throw new UserError(`这封邮件的首轮初稿还在跑（已 ${cur.minutes} 分钟）`);
   if (cur.status === 'stuck') throw new UserError(`首轮初稿已跑 ${cur.minutes} 分钟还没结束，疑似卡住；工作台不会自动结束它。可以先在 ZCode 侧栏里看这条会话，确实卡住就在任务管理器结束该进程，再重跑`);

@@ -597,6 +597,15 @@
   .ps-row.item-new { box-shadow: inset 3px 0 0 var(--clay); }
   .ps-row.item-new + .ps-row.item-new { box-shadow: inset 3px 0 0 var(--clay), inset 0 1px 0 var(--border); }
   .item-flag { flex: none; padding: 2px 7px; border-radius: 999px; background: var(--clay); color: #fff; font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; }
+  .item-flag.mat { background: color-mix(in oklch, var(--cat-special, #2a78d6) 86%, #fff); } /* 新材料还没登记进索引（2026-12-09） */
+  /* 材料 / 前置工作卡（2026-12-09）：概况一行、逐份材料行 */
+  .mat-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: -2px 0 8px; font-size: var(--fs-xs); color: var(--muted-foreground); }
+  .mat-sum > span > b { color: var(--primary); font-weight: 600; }
+  .mat-sum > i { opacity: .45; font-style: normal; }
+  .mat-sum .run-label { margin-right: 2px; }
+  .mat-row .ft-ico { width: 24px; height: 24px; }
+  .prep-intro { line-height: 1.9; }
+  .prep-card .sess-scroll { margin-top: 8px; }
   .item-group.other .ps-row { opacity: .64; }
   .item-group.other .ps-row:hover, .item-group.other .ps-row:focus-visible { opacity: 1; }
   /* 期限日历 + 议程 + 昨日简报：三卡并排（≥1080px）；中宽＝日历+议程两列、简报整行在下 */

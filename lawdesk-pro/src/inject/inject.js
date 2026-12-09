@@ -4,7 +4,8 @@
 //
 // 定位：案件 = ZCode 项目（工作区），一个案件下可以有多个会话。
 // 侧栏独立区块（不动 ZCode 自己的任何节点）· 未读专属行（2026-11-10 二轮定案）：
-//   R  律所工作台        ← 标题行：●N运行 ●N待查看 在办N 计数；点＝开抽屉回看板（唯一的看板入口）
+//   R  律所工作台        ← 标题行：●N运行 ●N待查看 在办N 计数；点＝开抽屉并回到上次停的页面（项目/事项/分类；
+//                          面板自己记位置；停在首页时直达当前会话所属案件。2026-12-09 起不再强制回看板，回看板走面板内返回键）
 //   ✦ 案件行            ← 列「待查看」（运行完未读）与「运行中」两种，行样式一致、只换标识（2026-11-26 用户定案：
 //                          侧栏不能只当入口）：待查看＝绿点、运行中＝陶土呼吸点；同一案两种都有时一行挂两个标识。
 //                          行首色点＝分类；点行＝直接切到该案最新未读会话 / 正在运行的会话（对话优先）；
@@ -24,7 +25,7 @@
 //   Esc 分层＝先退全屏、再收抽屉；左缘把手收回（贴右缘），右缘小把手再展开。
 (function lawdeskInject() {
   // 版本化注入：热更新时先卸掉旧实例（清节点/属性/监听），避免双实例与样式残留
-  const VERSION = '1.4.0'; // 注入层独立版本线随正式版并轨；只做相等比较，热更新靠「与已注入值不同」
+  const VERSION = '1.5.0'; // 注入层独立版本线随正式版并轨；只做相等比较，热更新靠「与已注入值不同」
   // 官方开草稿通道（helper → 扩展 → workbench.startDraft）：默认关。实测问题：
   // startDraft 回 ok，但草稿建在 <ZCode 数据>/.zcode/workspace/draft-… 暂存区，发首条消息后落到当时活动的工作区、
   // 不在目标项目根——意图按工作区根配对，会话挂不上事项、也不进项目。历史上挂对的会话全部走分区原生按钮。
@@ -635,7 +636,7 @@
     }).join('');
     if (live.length > CAP) html += `<div class="lw-more" data-act="board" title="打开看板">还有 ${live.length - CAP} 件 · 看板${ICON.chevron}</div>`;
     else if (!live.length && data?.configured) html += '<div class="lw-empty">暂无运行中或待查看的会话</div>';
-    return `<div class="lw-head" data-act="drawer" title="打开看板（快捷键 Alt+L）"><span class="lw-mark">R</span><span class="lw-title">律所工作台</span><span class="lw-meta">${meta}</span><span class="lw-icon">${ICON.panel}</span></div>${html}`;
+    return `<div class="lw-head" data-act="drawer" title="打开工作台，回到上次停的页面（快捷键 Alt+L）"><span class="lw-mark">R</span><span class="lw-title">律所工作台</span><span class="lw-meta">${meta}</span><span class="lw-icon">${ICON.panel}</span></div>${html}`;
   }
 
   function render() {
@@ -655,7 +656,8 @@
         if (!t) return;
         e.stopPropagation();
         const act = t.dataset.act;
-        if (act === 'drawer' || act === 'board') { toggleDrawer(true); goHomeInPanel(); } // 点标题/收口行＝开抽屉并回看板
+        if (act === 'drawer') { toggleDrawer(true); resumeInPanel(); } // 点标题＝开抽屉并回到上次位置（2026-12-09，不再强制回看板）
+        else if (act === 'board') { toggleDrawer(true); goHomeInPanel(); } // 收口行＝看板
         else if (act === 'open') {
           const p = projectByRoot(decodeURIComponent(t.dataset.root || ''));
           if (p) openCaseLatest(p); // 待查看行＝直接切到该案最新未读会话（对话优先），定位不到才开抽屉
@@ -816,11 +818,19 @@
     postToPanel({ type: 'lawdesk:focus-case', root }, [900, 2000, 3600]);
   }
 
-  /** 点区块标题「律所工作台」＝回看板（v0.5.12）：确保抽屉开着、面板回首页。
+  /** 回看板（v0.5.12）：确保抽屉开着、面板回首页。2026-12-09 起只由收口行「还有 K 件 · 看板」触发（标题行改走 resumeInPanel）。
    *  补发尾巴与 focus-case 同长（面板慢加载时消息才不会全丢）；
    *  面板就绪信号一到即停（就绪后再补发只会打断用户已完成的导航）。 */
   function goHomeInPanel() {
     postToPanel({ type: 'lawdesk:go-home' }, [600, 1800, 3600]);
+  }
+
+  /** 点标题「律所工作台」＝回到上次位置（2026-12-09，用户反馈：切到会话再回来每次都被打回看板、还得重新进项目）。
+   *  面板自己记着上次停在哪个分类/项目/事项（nav.js 位置记忆，重载也恢复），这里不再发 go-home；
+   *  只补一条 resume：面板停在首页、而当前选中的会话属于某个案件时，直接进那个案件的项目页。
+   *  面板加载慢时把早到的请求记下、数据到了再办（不依赖补发）；补发只是为了防这条消息本身丢失。 */
+  function resumeInPanel() {
+    postToPanel({ type: 'lawdesk:resume', root: currentRoot() }, [1200, 2600, 5000]);
   }
 
   // 面板「交给 AI」→ 填进 ZCode 输入框

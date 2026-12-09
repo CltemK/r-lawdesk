@@ -20,7 +20,7 @@ if (!real) {
   const { callTool } = await import(pathToFileURL(path.join(root, 'r-lawdesk', 'mcp', 'server.mjs')).href);
   const store = await import(pathToFileURL(path.join(root, 'r-lawdesk', 'mcp', 'lib', 'store.mjs')).href);
   const c = async (n, a) => { const r = await callTool(n, a); if (r.isError) throw new Error(r.content[0].text); return r.structuredContent; };
-  await c('lawdesk_settings', { library_root: path.join(tmp, '律所案件库'), default_lawyer: '张律师' });
+  await c('lawdesk_settings', { library_root: path.join(tmp, '律所案件库'), default_lawyer: '张律师', draft_guard_ok: 'preview' }); // 护栏标记：预览里能打开「开始前置工作」弹窗
   const a = await c('project_create', { name: '某某贸易诉我方买卖合同纠纷', category: '诉讼', client: '湖北某某科技有限公司', role: '被告', opponents: ['某某贸易有限公司'], cause: '买卖合同纠纷', court: '武汉市中级人民法院', case_number: '(2026)鄂01民初999号' });
   const b = await c('project_create', { category: '顾问', client: '某某集团有限公司', cause: '常年法律顾问' });
   await c('counsel_item_add', { project: b.project.id, category: '合同审核', name: '租赁合同审查' });
@@ -53,6 +53,14 @@ if (!real) {
   fs.writeFileSync(path.join(b.staging_dir, `${b.folder}_采购合同（送审）.docx`), 'x');
   // 常法归集的常态：文件名含事项名 → 建议直接落到该事项的 01_客户文件
   fs.writeFileSync(path.join(b.staging_dir, `${b.folder}_租赁合同审查-补充协议.pdf`), 'y');
+  // 材料（2026-12-09）：诉讼项目的原件目录里放几份材料并登记（只登记不转换——演示用的是假文件，不跑真识别；
+  // 材料卡能看到待转换、文本件、暂不支持三种状态，事项行与概览条带「待处理」）
+  for (const [rel, body] of [['02_客户提供/购销合同（扫描件）.pdf', 'pdf'], ['02_客户提供/送货单.xlsx', 'x'], ['07_法院文件/应诉通知书.pdf', 'pdf'], ['04_我方证据材料/微信聊天记录.txt', '聊天记录'], ['01_委托材料/现场照片.zip', 'zip']]) {
+    const f = path.join(a.project.root, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, body);
+  }
+  await c('material_update', { project: a.project.id, convert: false });
   // 成果（lawdesk-casebench 登记的 artifacts）与一个已归集批次——沉浸页成果卡、归集页「最近归集」有内容可看
   const stateFile = path.join(a.project.root, '_case_state.json');
   const cs = JSON.parse(fs.readFileSync(stateFile, 'utf8'));

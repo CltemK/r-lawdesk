@@ -53,8 +53,14 @@ install_antigravity() {
         }]
       }
     }, null, 2) + "\n");
+    const srcSkills = path.join(here, name, "skills");
+    const dstSkills = path.join(out, "skills");
+    if (fs.existsSync(srcSkills)) {
+      try { fs.rmSync(dstSkills, { recursive: true, force: true }); } catch {}
+      try { fs.symlinkSync(srcSkills, dstSkills, "dir"); } catch { fs.cpSync(srcSkills, dstSkills, { recursive: true }); }
+    }
   ' "$HERE" "$PLUGIN_NAME" "$AG_PLUGIN_DIR"
-  echo "已部署 Antigravity 插件：$AG_PLUGIN_DIR"
+  echo "已部署 Antigravity 插件：$AG_PLUGIN_DIR（含自带办案技能）"
 }
 
 if [ "$AG_MODE" = "only" ]; then

@@ -2,11 +2,13 @@
 // 分区：常规 / 外观与动效 / 期限与提醒 / 事项类型 / 文档识别（MinerU）/ 技能 / MCP 服务 / 每日简报 / AI 额度 / 关于。
 // 首次配置（还没设库根）只显示「常规」一张卡。
 // 技能、MCP、MinerU、简报依赖都来自 lawdesk_doctor（进设置页拉一次，各分区「重新检查」再拉）。
+// 技能分区（2026-12-09）：工作台自带的技能也能停用、能复制一份改成自己的（skill_toggle / skill_manage）。
 
 import {
   $, CAT_LABEL, CAT_ORDER, DOTS, ICON, askAISetup, call, esc, joinPath, on, onChange, openLink, prefs, setHtml, setPref, state, toast, toastErr, withBtn,
 } from './core.js';
 import { refresh, render, renderCrumb } from './nav.js';
+import { closeModal, modalHead, openModal } from './modal.js';
 import { quotaSettingsGroups } from './quota.js';
 
 const SETUP_GUARD_LINES = [
@@ -288,7 +290,45 @@ function generalGroups(cfg, first) {
           ${TOOL_PROFILE_META.map(([k, label]) => `<option value="${k}"${k === prof ? ' selected' : ''}>${label}</option>`).join('')}
         </select>`),
       '只影响 AI 每轮对话携带的工具说明多少，不影响办案质量，面板里的按钮全部照常可用；配置随案件库保存，切换后新对话或下一轮生效。')}
+    ${first ? '' : tokenAuditGroup()}
     <div class="set-actions"><button class="btn primary" data-act="save-settings">${first ? '开始使用' : '保存'}</button></div>`;
+}
+
+function tokenAuditGroup() {
+  const ta = state.doctor?.token_audit;
+  if (!ta) return group('省 Token 体检与一键优化', loading('Token 开销体检'));
+  const br = ta.budget_rules || {};
+  const zcSynced = !!br.zcode?.synced;
+  const agSynced = !!br.antigravity?.synced;
+  const rulesText = [
+    br.zcode?.dir_exists ? `ZCode（${zcSynced ? '已同步' : '未同步'}）` : '',
+    br.antigravity?.dir_exists ? `Antigravity（${agSynced ? '已同步' : '未同步'}）` : '',
+  ].filter(Boolean).join(' · ') || '点击右侧按钮即可写入推荐工作纪律（不覆盖原有内容）';
+  const rulesDone = (!br.zcode?.dir_exists || zcSynced) && (!br.antigravity?.dir_exists || agSynced) && (zcSynced || agSynced);
+
+  const rw = ta.research_whitelist || {};
+  const mcpNames = (rw.detected_mcps || []).map((m) => m.label).join('、');
+  const wlDesc = rw.has_tools
+    ? `当前已配置工具白名单${rw.managed_by_lawdesk ? '（由工作台生成）' : '（用户自定义）'}${mcpNames ? `；检测到本机启用：${mcpNames}` : ''}`
+    : rw.can_generate
+      ? `检测到本机启用了 ${mcpNames}，可一键生成 ${rw.candidate_tool_count} 项精确白名单（可将检索子代理底座由 ~64K 压至 ~13K）`
+      : '未检测到已启用的已知法律/工商检索 MCP（如 AlphaLawyer、风鸟），无需生成精确白名单';
+  const wlCtl = rw.can_generate
+    ? `<button class="btn xs ${rw.has_tools ? 'outline' : 'primary'}" data-act="token-wl-gen">${rw.has_tools ? '重新生成' : '一键生成白名单'}</button>${(rw.managed_by_lawdesk || rw.backup) ? ' <button class="btn xs ghost" data-act="token-wl-restore">还原</button>' : ''}`
+    : stat('off', '未检测到检索 MCP');
+
+  const heavyHtml = (ta.heavy_mcps || []).length
+    ? `<div class="alert risk-mid"><div class="alert-title">检测到 ${ta.heavy_mcps.length} 个高耗/低频外部插件</div>${ta.heavy_mcps.map((h) => `<div><b>${esc(h.name)}</b>（约 ${Math.round(h.est_tokens / 1000)}K tokens/请求）：${esc(h.note)}</div>`).join('')}</div>`
+    : '';
+  const summaryChip = ta.suggestion_count === 0 ? stat('ok', '已优化到位') : stat('warn', `${ta.suggestion_count} 项可优化`);
+
+  return group('省 Token 体检与一键优化', `
+    ${row('本机体检概览', `已启用 ${ta.active_mcp_count} 个数据服务、${ta.skills?.enabled_total || 0} 个技能（其中非法律通用技能 ${ta.skills?.other_enabled || 0} 个）`, `${summaryChip} <button class="btn xs ghost" data-act="doctor">重新体检</button>`)}
+    ${heavyHtml}
+    ${row('省 Token 工作纪律（L1/L2/L3 与上下文预算）', esc(rulesText),
+      `${rulesDone ? stat('ok', '已同步') : stat('off', '未同步')} <button class="btn xs ${rulesDone ? 'outline' : 'primary'}" data-act="token-sync-rules">${rulesDone ? '更新纪律' : '一键同步'}</button>`)}
+    ${row('检索子代理（legal-research）精确白名单', esc(wlDesc), wlCtl)}`,
+    '同步纪律会以独立区块追加到全局规则文件并自动保留 .lawdesk.bak 备份，不覆盖原有内容；白名单生成后重启 ZCode 生效。');
 }
 
 // ---------------------------------------------------------------- 外观与动效
@@ -422,14 +462,21 @@ function skillGroups() {
     byDir.get(i.skill_dir).push(i);
   }
   const LV = { conflict: ['err', '冲突'], warn: ['warn', '注意'], info: ['off', '提示'] };
+  const tag = (cls, text, tip = '') => `<span class="tag ${cls}"${tip ? ` title="${esc(tip)}"` : ''}>${text}</span>`;
   const skillRow = (s) => {
     const issues = byDir.get(s.dir) || [];
     const worst = issues.find((i) => i.level === 'conflict') || issues.find((i) => i.level === 'warn') || issues[0];
     const [tl, tk] = TOPIC[s.topic] || TOPIC.other;
+    // 自带技能（2026-12-09 可停用、可自定义）：用户级/工作区有一份同名的＝那份接管（同名技能用户级优先）
+    const forks = s.shadowed_by || [];
+    const impact = (s.required_by || []).join('；');
+    const managed = s.bundled && s.custom && forks.length > 0; // 工作台复制出去、正在接管的那份还在
     return `<div class="sk-row${s.disabled ? ' off' : ''}">
       <div class="sk-main">
-        <div class="sk-name"><b>${esc(s.name)}</b><span class="tag ${tk}">${tl}</span>${s.disabled ? '<span class="tag off">已停用</span>' : ''}${worst ? stat(LV[worst.level][0], `${LV[worst.level][1]} ${issues.length}`) : ''}</div>
+        <div class="sk-name"><b>${esc(s.name)}</b>${tag(tk, tl)}${s.bundled ? tag('off', '自带') : ''}${s.disabled ? tag('off', '已停用') : ''}${s.shadows ? tag('ok', '接管自带', `与工作台自带的「${s.shadows}」同名，以这一份为准`) : ''}${forks.length ? tag('ok', '已由我的版本接管', forks.map((f) => f.dir).join('\n')) : ''}${managed ? tag('ok', '已自定义') : ''}${worst ? stat(LV[worst.level][0], `${LV[worst.level][1]} ${issues.length}`) : ''}</div>
         ${s.desc ? `<div class="sk-desc">${esc(s.desc)}</div>` : ''}
+        ${s.bundled && impact && !forks.length ? `<div class="sk-desc"><span class="muted">停用会影响：${esc(impact)}</span></div>` : ''}
+        ${s.bundled && s.custom?.from_version && s.custom.from_version !== (state.data?.about?.version || '') ? `<div class="sk-desc"><span class="muted">这份是按 ${esc(s.custom.from_version)} 的自带版本复制的；自带版本已更新，你这份不会自动跟着变。</span></div>` : ''}
         ${issues.length ? `<details class="sk-issues"><summary>查看 ${issues.length} 处问题</summary>${issues.map((i) => `<div class="issue ${i.level}">
             <div class="issue-head"><b>${LV[i.level][1]}</b><span>${esc(i.title)}</span></div>
             <div class="issue-body">${esc(i.detail)}</div>
@@ -438,12 +485,14 @@ function skillGroups() {
           </div>`).join('')}</details>` : ''}
       </div>
       <div class="sk-act">
-        ${s.togglable ? `<button class="btn xs ${s.disabled ? 'outline' : 'ghost'}" data-act="skill-toggle" data-dir="${esc(s.dir)}" data-on="${s.disabled ? '1' : ''}" data-name="${esc(s.name)}">${s.disabled ? '启用' : '停用'}</button>` : ''}
+        ${s.togglable ? `<button class="btn xs ${s.disabled ? 'outline' : 'ghost'}" data-act="skill-toggle" data-dir="${esc(s.dir)}" data-on="${s.disabled ? '1' : ''}" data-name="${esc(s.name)}" data-bundled="${s.bundled ? '1' : ''}"${!s.disabled && impact ? ` title="停用会影响：${esc(impact)}"` : ''}>${s.disabled ? '启用' : '停用'}</button>` : ''}
+        ${s.bundled && !forks.length ? `<button class="btn xs ghost" data-act="skill-customize" data-name="${esc(s.name)}" title="复制一份到你的用户级技能目录，之后改那一份；自带原件不动">自定义</button>` : ''}
+        ${managed ? `<button class="btn xs ghost" data-act="skill-restore" data-name="${esc(s.name)}" title="把工作台复制出去的那份挪去留底，换回自带版本">恢复自带</button>` : ''}
         <button class="btn xs ghost icon-only" data-act="copy-text" data-text="${esc(s.dir)}" title="复制所在位置：${esc(s.dir)}">${ICON.copy}</button>
       </div>
     </div>`;
   };
-  const scopes = [['工作台自带', '工作台自带', '随插件安装与升级，不能在这里停用'], ['用户', '我装的技能', '可停用，随时可重新启用'], ['工作区', '案件库里的技能', '只在案件库里的会话中生效'], ['插件', '其他插件带的技能', '由各自插件管理']];
+  const scopes = [['工作台自带', '工作台自带', '可以停用，也可以复制一份改成自己的；停用或改动后新开的会话生效，工作台自己的功能不受影响'], ['用户', '我装的技能', '可停用，随时可重新启用；与自带技能同名的，以你装的这份为准'], ['工作区', '案件库里的技能', '只在案件库里的会话中生效'], ['插件', '其他插件带的技能', '由各自插件管理']];
   const groups = scopes.map(([key, title, note]) => {
     const rows = list.filter((s) => (key === '插件' ? /插件/.test(s.scope) && s.scope !== '工作台自带' : s.scope === key));
     return rows.length ? group(`${title}<span class="sg-n">${rows.length}</span>`, rows.map(skillRow).join(''), note) : '';
@@ -647,10 +696,43 @@ on({
     el.disabled = true;
     try {
       await call('skill_toggle', { dir: el.dataset.dir, enable });
-      toast(`${enable ? '已启用' : '已停用'}「${el.dataset.name}」，新开的会话生效`, 3000);
+      toast(`${enable ? '已启用' : '已停用'}${el.dataset.bundled ? '自带技能' : ''}「${el.dataset.name}」，新开的会话生效`, 3000);
       await loadDoctor(false);
     } catch (e) { el.disabled = false; toastErr(e); }
   },
+  // 自定义自带技能（2026-12-09）：先说清再做——复制一份到用户级，同名以这份为准，自带原件不动
+  'skill-customize': (el) => openModal(`
+    ${modalHead(`自定义「${esc(el.dataset.name)}」`)}
+    <div class="modal-body">
+      <div class="note">把这份自带技能复制到你的用户级技能目录（<span class="path">~/.zcode/skills/${esc(el.dataset.name)}</span>）。同名技能以你这份为准，想怎么改都行；自带原件不动，插件升级也不会覆盖你这份。</div>
+      <div class="note" style="margin-top:6px">以后自带版本更新了，你这份不会自动跟着变。想换回自带版本，回到这里点「恢复自带」，你改过的那份会留底备份。</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn primary" data-act="skill-customize-ask" data-name="${esc(el.dataset.name)}">复制并让 AI 帮我改</button>
+      <button class="btn outline" data-act="skill-customize-go" data-name="${esc(el.dataset.name)}">只复制，我自己改</button>
+      <button class="btn ghost" data-act="modal-close">取消</button>
+    </div>`, { width: 560 }),
+  'skill-customize-go': (el) => withBtn(el, async () => {
+    const r = await call('skill_manage', { action: 'customize', name: el.dataset.name });
+    closeModal();
+    toast(`已复制到 ${r.dir}，改这一份即可`, 5000);
+    await loadDoctor(false);
+  }, { keepOnOk: true }),
+  'skill-customize-ask': (el) => withBtn(el, async () => {
+    const r = await call('skill_manage', { action: 'customize', name: el.dataset.name });
+    closeModal();
+    await loadDoctor(false);
+    askAISetup(withSetupGuard([
+      `我想按自己的习惯改造律所工作台自带的技能「${el.dataset.name}」：工作台已经把它复制了一份到 ${r.dir}（同名技能以这份为准，新开的会话生效）。`,
+      '请先问我具体想改什么（触发场景、输出格式、某条纪律、增删模板或参考文件等），我说明确了再动手，每改一处说明改了什么、为什么。',
+      `只允许改 ${r.dir} 这一个目录里的文件；严禁修改工作台插件目录里的任何文件。改完告诉我改了哪些文件。`,
+    ]));
+  }, { keepOnOk: true }),
+  'skill-restore': (el) => withBtn(el, async () => {
+    const r = await call('skill_manage', { action: 'restore', name: el.dataset.name });
+    toast(`已恢复自带版本；你改过的那份留在 ${r.backup}`, 6000);
+    await loadDoctor(false);
+  }),
   'set-cloud-ocr': async (el) => {
     try {
       await call('lawdesk_settings', { allow_cloud_ocr: el.checked });
@@ -799,6 +881,22 @@ on({
     toast('已填入，记得点「保存」', 2500);
   },
   'inbox-ask': () => askAISetup(inboxAskPrompt()),
+  'token-sync-rules': (el) => withBtn(el, async () => {
+    const r = await call('token_optimize', { action: 'sync_rules', target: 'both' });
+    const n = (r.results || []).filter((x) => !x.skipped).length;
+    toast(n ? `已同步省 Token 工作纪律（${n} 处），原文件已备份` : '未检测到需要同步的宿主目录', 3500);
+    await loadDoctor(false);
+  }, { keepOnOk: true }),
+  'token-wl-gen': (el) => withBtn(el, async () => {
+    const r = await call('token_optimize', { action: 'research_whitelist' });
+    toast(`已生成 ${r.tool_count} 项精确白名单，重启 ZCode 生效`, 4000);
+    await loadDoctor(false);
+  }, { keepOnOk: true }),
+  'token-wl-restore': (el) => withBtn(el, async () => {
+    await call('token_optimize', { action: 'restore_whitelist' });
+    toast('已还原 legal-research 子代理配置', 3000);
+    await loadDoctor(false);
+  }, { keepOnOk: true }),
 });
 
 /** 署名预览：按已保存的设置渲染（改了先点保存）。 */

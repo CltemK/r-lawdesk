@@ -16,7 +16,9 @@ import { fileURLToPath } from 'node:url';
 import { CATEGORIES, STATUSES, STAGING_DIR, presetOf } from './lib/presets.mjs';
 import * as store from './lib/store.mjs';
 import * as stg from './lib/staging.mjs';
-import { mcpInventory, runDoctor, skillInventory, toggleSkill } from './lib/doctor.mjs';
+import { mcpInventory, runDoctor, skillInventory, skillUsable, toggleSkill } from './lib/doctor.mjs';
+import { applyResearchWhitelist, syncBudgetRules, tokenAudit } from './lib/token-opt.mjs';
+import { customizeBundled, restoreBundled, syncBundledOverrides } from './lib/skill-overrides.mjs';
 import { verifyIntegrity } from './lib/integrity.mjs';
 import { zcodeSessions, normRoot } from './lib/zcode-sessions.mjs';
 import { digestDeps, digestDir, digestInfo } from './lib/digest.mjs';
@@ -26,12 +28,14 @@ import { inboxAccept, inboxBoard, inboxChannels, inboxDismiss, inboxList, inboxR
 import { draftStart, draftView } from './lib/draft.mjs';
 import { workflowBrief } from './lib/brief.mjs';
 import { draftLabel } from './lib/draft-state.mjs';
+import { materialJobText, materialProgress, materialScan, materialScanText, materialsSummary, materialUpdate } from './lib/materials.mjs';
+import { prepBoard, prepLatest, prepStart, prepStatus, prepText, prepView } from './lib/prep.mjs';
 import { replyContext, replyPreview, replySend, signaturePreview, styleCheck } from './lib/reply.mjs';
 // 微信疑似任务（lib/wechat.mjs）2026-11-27 用户决定冻结：语音、电话等上下文不在微信里，AI 难以判断是否需要承办；工具不注册，代码与模块级自检保留
 import { refreshUpdate, updateState, updateText } from './lib/update.mjs';
 import { PROVIDERS as QUOTA_PROVIDERS, importQuotaAccounts, quotaAccounts, quotaAll, quotaText, saveQuotaAccounts } from './lib/ai-quota.mjs';
 
-const SERVER_INFO = { name: 'r-lawdesk', version: '1.4.2' };
+const SERVER_INFO = { name: 'r-lawdesk', version: '1.4.3' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BOARD_URI = 'ui://r-lawdesk/board.html';
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -119,7 +123,7 @@ const TOOLS = [
   },
   {
     name: 'skill_toggle',
-    description: '停用或启用一个用户级/工作区技能（把技能目录在 skills 与同级 skills-disabled 之间平移，可逆；插件自带技能不在此管理）。仅在用户于工作台设置页点「停用/启用」或明确要求时调用。',
+    description: '停用或启用一个技能（可逆）：用户级/工作区技能把目录在 skills 与同级 skills-disabled 之间平移；工作台自带的技能不动插件目录，改 ZCode 的技能开关（新开的会话生效；插件升级后自动跟随）。dir 用 lawdesk_doctor 返回的 skill_list[].dir。仅在用户于工作台设置页点「停用/启用」或明确要求时调用。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -128,6 +132,29 @@ const TOOLS = [
       },
       required: ['dir', 'enable'],
     },
+  },
+  {
+    name: 'skill_manage',
+    description: '工作台自带技能的自定义（设置页「技能」用）：customize＝把自带技能复制一份到用户级 ~/.zcode/skills/（同名技能用户级优先，之后改这份，自带原件不动）；restore＝恢复自带（工作台复制的那份挪到 <HOME>/skill-backups 留底）；sync＝把停用状态与 ZCode 配置对齐（升级后用）。',
+    inputSchema: {
+      type: 'object',
+      properties: { action: S('customize / restore / sync', { enum: ['customize', 'restore', 'sync'] }), name: S('自带技能名，如 lawdesk-casebench') },
+      required: ['action'],
+    },
+    _meta: APP_ONLY,
+  },
+  {
+    name: 'token_optimize',
+    description: '省 Token 一键优化（设置页用）：sync_rules＝把推荐省 Token 工作纪律幂等写入 AGENTS.md / GEMINI.md；research_whitelist＝按本机已启用法律检索 MCP 生成 legal-research 精确白名单；restore_whitelist＝还原备份。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: S('sync_rules / research_whitelist / restore_whitelist', { enum: ['sync_rules', 'research_whitelist', 'restore_whitelist'] }),
+        target: S('sync_rules 目标：both（默认）/ zcode / antigravity', { enum: ['both', 'zcode', 'antigravity'] }),
+      },
+      required: ['action'],
+    },
+    _meta: APP_ONLY,
   },
   {
     name: 'update_check',
@@ -153,7 +180,7 @@ const TOOLS = [
   },
   {
     name: 'ui_prefs',
-    description: '界面偏好开关（面板设置页用，存 <HOME>/ui.json，在 ZCode 与 Antigravity 之间持久同步）：stats_bar＝会话统计条（ZCode 律所版）、style＝界面风格（atlas/minimal）、theme＝深浅色（auto/light/dark）、motion＝动效（full/reduce/system）、soon_days＝临近口径天数、tl_style＝期限时间轴样式（strip/axis/cluster）、quota_card＝首页是否显示 AI 额度卡。不带参数＝读取。',
+    description: '界面偏好开关（面板设置页用，存 <HOME>/ui.json，在 ZCode 与 Antigravity 之间持久同步）：stats_bar＝会话统计条（ZCode 律所版）、style＝界面风格（atlas/minimal）、theme＝深浅色（auto/light/dark）、motion＝动效（full/reduce/system）、soon_days＝临近口径天数、tl_style＝期限时间轴样式（strip/axis/cluster）、quota_card＝首页是否显示 AI 额度卡、last_location＝面板上次停在的页面（切到会话再回来时恢复）。不带参数＝读取。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -164,6 +191,11 @@ const TOOLS = [
         soon_days: { type: 'number' },
         tl_style: { type: 'string', enum: ['strip', 'axis', 'cluster'] },
         quota_card: { type: 'boolean' },
+        last_location: {
+          type: 'object',
+          description: '面板上次位置：{ view: home|cat|proj|item, cat, projId, itemRel, at }；只存视图与项目/事项标识',
+          properties: { view: S('home / cat / proj / item'), cat: S('分类 key'), catTab: S('projects / intake'), projId: S('项目 id'), itemRel: S('事项相对路径'), at: { type: 'number', description: '记录时间（毫秒时间戳）' } },
+        },
       },
     },
     _meta: APP_ONLY,
@@ -661,6 +693,67 @@ const TOOLS = [
     },
   },
   {
+    name: 'material_scan',
+    description: '材料索引比对（只读）：扫项目（或某个事项）的原件目录，与已登记的索引比对，列出新增、有变动、待转换、待识读、失败的材料；不落盘、不转换。用户说「来了新材料」「看看有哪些材料」，或做材料处理、研判、起草之前，先调它。',
+    inputSchema: {
+      type: 'object',
+      properties: { project: PROJECT_REF, item_rel: S('事项相对路径（顾问/专项项目只看某一个事项时给）') },
+      required: ['project'],
+    },
+  },
+  {
+    name: 'material_update',
+    description:
+      '更新材料索引（新进材料的扫描、转换、登记一步到位）：只处理新增或有变动的文件——PDF 先取文字层，扫描页与图片用本机 MinerU 识别（不上传；云端须设置里已授权），Office 文档转 Markdown；' +
+      '转换件落在 90_转换件/ 下与原件路径镜像（带页码锚点），索引写在 90_转换件/_清单/材料索引.md，并登记为成果。原件只读不动。' +
+      '后台执行、调用立即返回：带 wait_seconds（≤50）等一会儿再回，没到 status=done 就接着调。同一时间只能跑一个。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: PROJECT_REF,
+        item_rel: S('只更新某一个事项（顾问/专项项目）'),
+        convert: { type: 'boolean', description: 'false＝只扫描登记、不转换（默认 true）' },
+        wait_seconds: { type: 'number', description: '最多等多少秒再返回（0–50，默认 0＝立即返回）' },
+      },
+      required: ['project'],
+    },
+  },
+  {
+    name: 'material_progress',
+    description: '材料索引更新的进度（面板轮询用）：正在跑的任务与该项目上一次的结果。',
+    inputSchema: { type: 'object', properties: { project: PROJECT_REF }, required: ['project'] },
+    _meta: APP_ONLY,
+  },
+  {
+    name: 'prep_start',
+    description:
+      '前置工作（用户在工作台点「开始前置工作」、或明确说「先把材料处理和研究做了」时调用）：在项目或常法/专项事项里后台起一轮无人值守会话，' +
+      '把「实质性思考、起草文书」之前的活做完——① 更新材料索引（扫描、转换、登记）② 材料处理（材料摘要与核数：主体、时间轴要点、金额勾稽、矛盾与缺口）' +
+      '③ 研究工作（争点、法条核验、类案倾向 → 研判底稿）④ 写《前置工作小结》（关键发现、待律师确认事项、建议下一步）。' +
+      '诉讼项目按项目跑；常法卷必须指定事项（item_rel）。会话自动挂到事项，跑完在看板「正在处理」里待查看，接着在那条会话里说话就能继续深入。' +
+      '该会话可以联网检索，但不能收发邮件、不能把材料往外发、不能改原件目录。上一轮已结束要重跑带 force=true；用到的自带技能被停用时也会拒绝（force=true 可跳过检查）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: PROJECT_REF,
+        item_rel: S('事项相对路径（顾问/专项项目必填；诉讼与其他项目不填）'),
+        focus: S('重点关注（可省），如「违约责任与管辖」「客户问能不能解除合同」；不填则按材料与来件自行判断'),
+        tier: S('执行档位：auto（默认，按材料规模与事项复杂度定）/ light（L1 极速）/ standard（L2 常规）/ heavy（L3 重案）', { enum: ['auto', 'light', 'standard', 'heavy'] }),
+        force: { type: 'boolean', description: '必须显式传 true：上一轮已结束再跑一轮、或明知所需技能已停用仍要跑' },
+      },
+      required: ['project'],
+    },
+  },
+  {
+    name: 'prep_status',
+    description: '前置工作的状态：running 运行中 / stuck 跑满 90 分钟疑似卡住 / done 已完成（有《前置工作小结》）/ failed 会话结束了但没有小结 / none 这个项目或事项没跑过。带产出清单。',
+    inputSchema: {
+      type: 'object',
+      properties: { project: PROJECT_REF, item_rel: S('事项相对路径（顾问/专项项目）') },
+      required: ['project'],
+    },
+  },
+  {
     name: 'workflow_brief',
     description: '工作流简报（省上下文）：按文书类型/一句话任务/技能名，返回路由、文件路径、小标题与硬规则摘要，不回全文。办案起草、材料整理、检索研判前先调它，替代通读 SKILL.md 与 _registry.json。',
     inputSchema: {
@@ -702,6 +795,7 @@ const TOOL_GROUPS = {
   lawdesk_settings: 'maintenance',
   lawdesk_doctor: 'maintenance',
   skill_toggle: 'maintenance',
+  skill_manage: 'maintenance',
   update_check: 'maintenance',
   ai_quota: 'maintenance',
   item_types: 'maintenance',
@@ -710,7 +804,7 @@ const TOOL_GROUPS = {
   // danger：破坏性操作
   project_delete: 'danger',
   counsel_item_delete: 'danger',
-  // write：建案、修改、归集写入
+  // write：建案、修改、归集写入（2026-12-09 起含材料索引更新与前置工作——都会往项目目录里写东西）
   project_create: 'write',
   project_update: 'write',
   counsel_item_add: 'write',
@@ -719,6 +813,10 @@ const TOOL_GROUPS = {
   intake_undo: 'write',
   intake_trash: 'write',
   deadline_remove: 'write',
+  material_scan: 'write',
+  material_update: 'write',
+  prep_start: 'write',
+  prep_status: 'write',
   // inbox：收件箱、法院送达、首轮初稿与定稿回信
   mail_fetch: 'inbox',
   inbox_list: 'inbox',
@@ -738,7 +836,7 @@ const TOOL_GROUPS = {
 const GROUP_LABELS = {
   maintenance: '管理/维护（设置、自检、版本、额度、事项类型、会话归口、收件渠道）',
   danger: '破坏性操作（删除项目/事项）',
-  write: '建案与写入（建案、改项目、加/改事项、归集移动/撤销/回收、删期限）',
+  write: '建案与写入（建案、改项目、加/改事项、归集移动/撤销/回收、删期限、材料索引扫描与更新、前置工作）',
   inbox: '收件与送达（收邮件、分诊归入、法院送达下载归位、首轮初稿、定稿回信）',
 };
 const memOverrides = { on: new Set(), off: new Set() }; // 无库根或写盘失败时的进程内兜底
@@ -913,6 +1011,7 @@ function boardData(args = {}) {
     update: updateState(SERVER_INFO.version), // 新版本提示（只读缓存，过期才后台补查）
     digest: digestInfo(), // 昨日简报（微信+邮件）摘要，首页简报卡与触发状态
     inbox: inboxBoard(), // 收件待确认（邮件任务；法院送达未能归位的）
+    prep: prepBoard(), // 前置工作（2026-12-09）：跑着的与最近跑完的，首页「接下来处理」与项目页用
   };
 }
 
@@ -1008,7 +1107,8 @@ async function handleCall(name, args = {}) {
     case 'lawdesk_doctor': {
       const libRoot = store.getConfig().library_root || '';
       const integrity = verifyIntegrity(PLUGIN_ROOT);
-      const d = { ...runDoctor({ force: true }), integrity, digest_deps: digestDeps(), skill_list: skillInventory(libRoot), mcp: mcpInventory(libRoot) };
+      const token_audit = tokenAudit(libRoot);
+      const d = { ...runDoctor({ force: true }), integrity, digest_deps: digestDeps(), skill_list: skillInventory(libRoot), mcp: mcpInventory(libRoot), token_audit };
       const dtag = { ok: '就绪', warn: '缺失', manual: '需自行确认' };
       const depLines = ['', `程序完整性：${integrity.message}`];
       if (!integrity.ok) {
@@ -1016,6 +1116,8 @@ async function handleCall(name, args = {}) {
         for (const f of integrity.missing) depLines.push(`  - 缺失：${f}`);
         depLines.push('  建议：重新运行工作台安装程序覆盖修复（案件库资料不受影响）。');
       }
+      depLines.push('', `省 Token 体检：当前档位 ${token_audit.tool_profile.label}（约 ${token_audit.tool_profile.tokens} tokens/请求），待优化项 ${token_audit.suggestion_count} 项`);
+      for (const s of token_audit.suggestions) depLines.push(`  - ${s.text}`);
       depLines.push('', '每日简报依赖：', ...d.digest_deps.items.map((i) => `  【${dtag[i.status]}】${i.title}：${i.detail}${i.tech ? `；${i.tech}` : ''}${i.fix ? `（${i.fix}）` : ''}`));
       if (d.digest_deps.last_error) depLines.push(`  上次触发失败：${d.digest_deps.last_error}（日志 ${d.digest_deps.log_file}）`);
       const mu = d.mineru || {};
@@ -1059,6 +1161,18 @@ async function handleCall(name, args = {}) {
       }
       if (['strip', 'axis', 'cluster'].includes(args.tl_style)) { panel.tlStyle = args.tl_style; dirty = true; }
       if (typeof args.quota_card === 'boolean') { panel.quotaCard = args.quota_card; dirty = true; }
+      // 面板上次位置（2026-12-09）：切到会话再回工作台时接着用。只收视图与项目/事项标识，长度设限，不落材料内容
+      if (args.last_location && typeof args.last_location === 'object') {
+        const l = args.last_location;
+        panel.last_location = {
+          view: ['home', 'cat', 'proj', 'item'].includes(l.view) ? l.view : 'home',
+          cat: CATEGORIES.some((c) => c.key === l.cat) ? l.cat : '',
+          projId: String(l.projId || '').slice(0, 80),
+          itemRel: String(l.itemRel || '').replace(/\\/g, '/').slice(0, 200),
+          at: Number(l.at) || Date.now(),
+        };
+        dirty = true;
+      }
       if (dirty) {
         cur.panel = panel;
         fs.mkdirSync(store.HOME, { recursive: true });
@@ -1073,6 +1187,7 @@ async function handleCall(name, args = {}) {
         tl_style: ['strip', 'axis', 'cluster'].includes(panel.tlStyle) ? panel.tlStyle : 'strip',
         quota_card: panel.quotaCard !== false,
         panel_saved: Boolean(cur.panel && Object.keys(cur.panel).length),
+        last_location: panel.last_location || null,
       };
       return ok(`界面偏好：风格 ${r.style}、主题 ${r.theme}、会话统计条 ${r.stats_bar ? '开' : '关'}`, r);
     }
@@ -1114,7 +1229,41 @@ async function handleCall(name, args = {}) {
     }
     case 'skill_toggle': {
       const r = toggleSkill(args.dir, !!args.enable);
+      if (r.bundled) {
+        return ok(`已${r.enabled ? '启用' : '停用'}工作台自带技能：${r.name}（改的是 ZCode 的技能开关，插件目录不动）。新开的会话生效。`, r);
+      }
       return ok(`${r.enabled ? '已启用' : '已停用'}技能：${path.basename(r.to)}（${r.from} → ${r.to}）。新开的会话生效。`, r);
+    }
+    case 'skill_manage': {
+      const name = String(args.name || '').trim();
+      if (args.action === 'sync') return ok('已对齐', syncBundledOverrides());
+      if (!name) throw new store.UserError('请指定自带技能名（name）');
+      if (args.action === 'customize') {
+        const r = customizeBundled(name, { version: SERVER_INFO.version });
+        return ok(`已复制到用户级：${r.dir}。同名技能以这份为准，改它即可；自带原件不动。`, r);
+      }
+      if (args.action === 'restore') {
+        const r = restoreBundled(name);
+        return ok(`已恢复自带版本。你的那份挪到了：${r.backup}`, r);
+      }
+      throw new store.UserError('action 只能是 customize / restore / sync');
+    }
+    case 'token_optimize': {
+      const libRoot = store.getConfig().library_root || '';
+      if (args.action === 'sync_rules') {
+        const r = syncBudgetRules(args.target || 'both');
+        const done = r.results.filter((x) => !x.skipped).map((x) => x.file);
+        return ok(done.length ? `已同步省 Token 工作纪律到：${done.join('、')}（原文件已留 .lawdesk.bak 备份）` : '未检测到需要同步的宿主配置目录', r);
+      }
+      if (args.action === 'research_whitelist') {
+        const r = applyResearchWhitelist('generate', libRoot);
+        return ok(`已为 legal-research 生成精确工具白名单（${r.tool_count} 项）：${r.file}，重启 ZCode 生效。`, r);
+      }
+      if (args.action === 'restore_whitelist') {
+        const r = applyResearchWhitelist('restore', libRoot);
+        return ok(r.restored_from ? `已从备份还原 legal-research.md：${r.restored_from}` : `已移除工作台生成的 ${r.file}，恢复插件默认`, r);
+      }
+      throw new store.UserError('action 只能是 sync_rules / research_whitelist / restore_whitelist');
     }
     case 'deadline_rules': {
       const lib = store.deadlineRules();
@@ -1382,7 +1531,30 @@ async function handleCall(name, args = {}) {
       const outputs = store.outputsOf(p, args.item_rel || '');
       // 该项目全部会话（看板数据每个项目只带最近 6 条）：项目页「会话」清单与移动会话要用全量
       const sessions = sessionsFor(p, zcodeSessions(), links, store.runningByProject(), { full: true }) || [];
-      return ok('ok', { project: { id: p.id, name: p.name, category: p.category, root: p.root }, items, outputs, sessions });
+      // 材料（2026-12-09）：索引概况、未登记的新文件数、各事项待处理数、正在跑的更新任务；前置工作：最近一轮的状态
+      const materials = materialsSummary(p, args.item_rel || '');
+      return ok('ok', {
+        project: { id: p.id, name: p.name, category: p.category, root: p.root }, items, outputs, sessions,
+        materials, prep: prepView(prepLatest(p.root, args.item_rel || '')),
+      });
+    }
+    case 'material_scan': {
+      const r = await materialScan(args.project, args.item_rel || '');
+      return ok(materialScanText(r), r);
+    }
+    case 'material_update': {
+      const r = await materialUpdate(args.project, args.item_rel || '', { convert: args.convert !== false, waitSeconds: Math.max(0, Math.min(50, Number(args.wait_seconds) || 0)) });
+      return ok(materialJobText(r), r);
+    }
+    case 'material_progress':
+      return ok('ok', materialProgress(args.project));
+    case 'prep_start': {
+      const r = prepStart(args.project, args.item_rel || '', { focus: args.focus, tier: args.tier, force: args.force === true });
+      return ok(`前置工作已在后台开始：「${r.project_name}」${r.item_rel ? ` / ${r.item_rel}` : ''}\n任务书：${r.brief}\n产出会放在：${r.out_dir}\n本会话可联网检索，不能发信、不能往外传材料；跑完在看板「正在处理」里显示待查看。运行日志：${r.log}`, r);
+    }
+    case 'prep_status': {
+      const v = prepStatus(args.project, args.item_rel || '');
+      return ok(prepText(v), v);
     }
     case 'session_link': {
       const p = store.resolveProject(args.project);
@@ -1526,6 +1698,9 @@ export { callTool, dispatch, TOOLS, visibleTools };
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
+  // 自带技能的停用状态对齐（2026-12-09）：插件升级后安装路径变了，把停用项重新写到当前路径下，旧路径的清掉。
+  // 放在启动稍后做，不拖慢首个工具调用；失败不影响服务
+  setTimeout(() => { try { syncBundledOverrides(); } catch { /* 配置被占用等：下次进设置页再对齐 */ } }, 4000).unref?.();
   // 邮件自动收取（法院送达短信转发到邮箱后随到随归）：每分钟看一次是否到点；多个会话各起一个服务也无妨——收取有跨进程锁，且按上次收取时间判断是否到点
   let ticking = false;
   const tick = async () => {

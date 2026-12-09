@@ -11,6 +11,8 @@ import { go, itemLabel, refresh } from './nav.js';
 import { hasProc, procText, projMeta, stateBadge } from './projects.js';
 import { presBanner, presFact } from './preservation.js';
 import { draftLabel, draftsOfItem } from './mail.js';
+import { ensureWatchMaterials, materialsCard } from './materials.js';
+import { prepCard } from './prep.js';
 
 /** 沉浸页/事项页的工作区数据（事项清单 + 成果）：按 pid+rel 拉取，命中缓存直接用；
  *  未命中先渲染占位再异步补（renderSafe 重绘），刷新按钮/6 秒轮询不重拉（stale 由手动刷新清）。 */
@@ -23,7 +25,12 @@ async function loadWorkspace(pid, rel = '') {
   rerender();
   try {
     const r = await call('project_workspace', { project: pid, item_rel: rel || undefined });
-    state.ws = { pid, rel, kind: 'ok', items: r.items || [], outputs: r.outputs || [], at: Date.now() };
+    // sessions：该项目全部会话（2026-12-09 起一并缓存，找「前置工作」那条会话要用全量）；materials / prep：材料卡与前置工作卡的数据
+    state.ws = {
+      pid, rel, kind: 'ok', items: r.items || [], outputs: r.outputs || [], at: Date.now(),
+      ...(Array.isArray(r.sessions) ? { sessions: r.sessions } : {}),
+      materials: r.materials || null, prep: r.prep || null,
+    };
   } catch (e) {
     state.ws = { pid, rel, kind: 'error', error: e.message };
   }
@@ -158,6 +165,9 @@ export function renderProjectPage() {
   const items = ws?.kind === 'ok' ? ws.items.map((it) => ({ ...it, st: itemState(it.rel) })) : [];
   const memories = new Map(nextMemory().filter((x) => x.pid === p.id && x.rel).map((x) => [x.rel, x]));
   const freshAfter = Date.now() - 3 * 86400000;
+  // 材料（2026-12-09）：该事项里还没登记进索引、或登记了还没转换/识读的材料数 → 事项进「待处理」组
+  const mat = ws?.kind === 'ok' ? ws.materials || null : null;
+  const matTodoOf = (rel) => (mat?.unregistered_by_item?.[rel] || 0) + (mat?.item_totals?.[rel]?.todo || 0);
   const decorated = items.map((it) => {
     const mem = memories.get(it.rel);
     const noWork = !it.files?.work && !it.sessions;
@@ -165,12 +175,14 @@ export function renderProjectPage() {
     const fresh = noWork && dateAt >= freshAfter; // 无本地记录时也认得出近三天新建且尚未开工的事项
     const isNew = noWork && (mem?.kind === 'item' || fresh);
     const hasMaterial = noWork && mem?.kind === 'collect';
-    const attention = it.st.running || it.st.unread || isNew || hasMaterial;
-    return { ...it, mem, isNew, hasMaterial, attention };
+    const matTodo = matTodoOf(it.rel);
+    const attention = it.st.running || it.st.unread || isNew || hasMaterial || matTodo > 0;
+    return { ...it, mem, isNew, hasMaterial, matTodo, attention };
   });
   const byWork = (a, b) => Number(!!b.st.running) - Number(!!a.st.running)
     || Number(!!b.st.unread) - Number(!!a.st.unread)
     || Number(!!b.isNew) - Number(!!a.isNew) || Number(!!b.hasMaterial) - Number(!!a.hasMaterial)
+    || Number(b.matTodo > 0) - Number(a.matTodo > 0)
     || b.st.last - a.st.last || (b.date || '').localeCompare(a.date || '');
   const attentionItems = decorated.filter((it) => it.attention).sort(byWork);
   const recentItems = decorated.filter((it) => !it.attention && it.st.last).sort(byWork);
@@ -179,7 +191,7 @@ export function renderProjectPage() {
       <button class="ps-row${it.attention ? ' item-attention' : ''}${it.isNew || it.hasMaterial ? ' item-new' : ''}" data-act="go-item" data-id="${esc(p.id)}" data-rel="${esc(it.rel)}" title="${esc(it.rel)}">
         <span class="badge">${esc(it.cat)}</span><span class="t">${esc(it.label)}</span>
         <span class="muted">${esc(it.date)}${it.files?.client ? ` · 客户文件 ${it.files.client}` : ''}${it.files?.work ? ` · 工作成果 ${it.files.work}` : ''}${it.sessions ? ` · 会话 ${it.sessions}` : ''}</span>
-        ${it.st.running ? RUN_LABEL : it.st.unread ? '<span class="ok-label">待查看</span>' : it.isNew ? '<span class="item-flag">新建待开始</span>' : it.hasMaterial ? '<span class="item-flag">材料待处理</span>' : it.st.last ? `<span class="muted">${timeAgo(it.st.last)}</span>` : ''}
+        ${it.st.running ? RUN_LABEL : it.st.unread ? '<span class="ok-label">待查看</span>' : it.isNew ? '<span class="item-flag">新建待开始</span>' : it.hasMaterial ? '<span class="item-flag">材料待处理</span>' : it.matTodo ? `<span class="item-flag mat" title="新放进来的材料还没登记进索引，或登记了还没转换：进事项页点「更新索引」">材料待登记${it.matTodo > 1 ? ` ${it.matTodo}` : ''}</span>` : it.st.last ? `<span class="muted">${timeAgo(it.st.last)}</span>` : ''}
       </button>`;
   const itemGroup = (key, title, list) => list.length ? `<div class="item-group ${key}">
       <div class="item-group-title">${esc(title)}<span>${list.length}</span></div>${list.map(itemRow).join('')}
@@ -193,11 +205,14 @@ export function renderProjectPage() {
   const openDl = dls.filter((d) => !dlDone(d)).sort((a, b) => (a.days_left ?? 999) - (b.days_left ?? 999));
   const nextDl = openDl[0];
   const runningN = sess.filter((x) => x.running).length;
-  // 概览条：四个数字一眼看全（期限 / 会话 / 事项 / 成果），点了滚到对应卡
+  // 材料：未登记的＋待转换/待识读/失败的＝待处理；没有待处理就看转换情况
+  const matTodo = mat ? mat.unregistered + mat.counts.indexed + mat.counts.pending + mat.counts.failed : 0;
+  // 概览条：五个数字一眼看全（期限 / 会话 / 事项 / 材料 / 成果），点了滚到对应卡
   const kpis = [
     ['期限', openDl.length, nextDl ? `下一项 ${daysLabel(nextDl)}` : '暂无待办', nextDl ? `t-${dlTone(nextDl)}` : '', 'pk-dl'],
     ['会话', sess.length, runningN ? `${runningN} 个运行中` : sess.length ? `最近 ${timeAgo(sess[0]?.updated_at)}` : '还没开始', runningN ? 't-run' : '', 'pk-sess'],
     ...(itemCard ? [['事项', ws?.kind === 'ok' ? items.length : '…', attentionItems.length ? `${attentionItems.length} 个待处理` : '都已跟进', attentionItems.length ? 't-clay' : '', 'pk-items']] : []),
+    ['材料', mat?.counts ? mat.counts.total - mat.counts.dup : '…', matTodo ? `${matTodo} 份待处理` : mat?.counts?.converted ? `已转换 ${mat.counts.converted}` : mat?.counts ? '已全部登记' : '暂无待办', matTodo ? 't-clay' : '', 'pk-mat'],
     ['成果', ws?.kind === 'ok' ? outputs.length : '…', outputs.length ? `最近 ${outDate(outputs[0]?.at) || '—'}` : '暂无', '', 'pk-out'],
   ];
   const kpiHtml = `<div class="proj-kpis">${kpis.map(([label, n, sub, tone, target]) => `<button class="pk" data-act="pk-jump" data-to="${target}">
@@ -218,10 +233,11 @@ export function renderProjectPage() {
       ${!itemCard ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}">＋ 新会话</button>` : ''}</div>
     ${sessBody}
   </div>`;
-  // 版面：通栏信息卡 → 两栏等高（左 事项/会话，右 期限）→ 第二排（左 会话，右 成果；诉讼类成果通栏）
+  // 版面：通栏信息卡 → 两栏等高 → 第二排 → 第三排。诉讼/其他：会话+期限、材料+前置工作、成果通栏；
+  //       事项卷：事项+期限、会话+材料、前置工作+成果（成果在事项页另有一份完整清单）
   const grid = itemCard
-    ? `<div class="proj-row">${itemsCardHtml}${dlCard}</div><div class="proj-row">${sessCardHtml}${outCard}</div>`
-    : `<div class="proj-row">${sessCardHtml}${dlCard}</div><div class="proj-row one">${outCard}</div>`;
+    ? `<div class="proj-row">${itemsCardHtml}${dlCard}</div><div class="proj-row">${sessCardHtml}${materialsCard(p, ws, '')}</div><div class="proj-row">${prepCard(p, ws, '')}${outCard}</div>`
+    : `<div class="proj-row">${sessCardHtml}${dlCard}</div><div class="proj-row">${materialsCard(p, ws, '')}${prepCard(p, ws, '')}</div><div class="proj-row one">${outCard}</div>`;
   setHtml(el, `
   <div class="proj-page">
   <div class="card proj-hero">
@@ -254,6 +270,7 @@ export function renderProjectPage() {
   </div>
   ${grid}
   </div>`.replaceAll('data-id="ID"', `data-id="${esc(p.id)}"`));
+  ensureWatchMaterials(p.id); // 材料索引在后台更新时盯着进度
 }
 
 /** 事项专注页（0.4.22；0.4.45 起常法/专项同构）：事项信息 + 本事项的会话 + 成果。会话归属来自 session-links 勾稽。 */
@@ -265,6 +282,8 @@ export function renderItemPage() {
   const el = $('view');
   const ws = state.ws?.pid === p.id && state.ws.rel === state.itemRel ? state.ws : null;
   const info = ws?.kind === 'ok' ? ws.items.find((x) => x.rel === state.itemRel) : null;
+  // 事项已不在（被删除/改名，或上次位置恢复后才发现没了）：退回项目页，不停在一张空壳页上
+  if (ws?.kind === 'ok' && !info) { state.view = 'proj'; state.itemRel = ''; return renderProjectPage(); }
   const label = itemLabel(state.itemRel, state.itemRel);
   const cat = state.itemRel.split('/')[0]?.replace(/^\d{2}_/, '') || '';
   const all = wsSessions(ws) || p.sessions || [];
@@ -298,6 +317,9 @@ export function renderItemPage() {
     </div>
   </div>
   <div class="proj-row">
+  ${materialsCard(p, ws, state.itemRel)}${prepCard(p, ws, state.itemRel)}
+  </div>
+  <div class="proj-row">
   <div class="card">
     <div class="card-title">会话${mine.length ? `<span class="cnt-badge">${mine.length}</span>` : ''}</div>
     ${sessRows}
@@ -305,6 +327,7 @@ export function renderItemPage() {
   ${outputsCard(outputs, p, ws?.kind !== 'ok' && ws?.kind !== 'error')}
   </div>
   </div>`);
+  ensureWatchMaterials(p.id);
 }
 
 /** 事项卷项目级「＋新会话」的引导弹窗（用户定案：会话通常挂在事项下）——选事项或不挂，再发起。 */

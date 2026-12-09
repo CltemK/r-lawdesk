@@ -109,8 +109,11 @@ export const state = {
   menu: null, // 项目卡「⋯」菜单当前打开的项目 id
   nav: [], // 导航栈（0.4.24）：go() 视图切换前压栈快照，返回键按栈回退——从分类页进项目页
   // 返回回分类页而不是一律跳看板；点标题/收口行的 go-home 消息清栈（明确「回看板」意图）
-  msgSeq: 0, // 注入层消息（focus-case / go-home）的统一序号下限：同号补发只处理一次，
+  msgSeq: 0, // 注入层消息（focus-case / go-home / resume）的统一序号下限：同号补发只处理一次，
   // 更新过的序号成为下限——点案件行后马上点标题回看板，迟到的 focus-case 补发（旧号）不再拽回沉浸页
+  locDone: false, // 位置记忆：首轮数据到达时恢复过（或用户已先行导航）就不再恢复
+  remoteLoc: null, // 服务端记的上次位置（ui_prefs.last_location），与本地 localStorage 取较新的一份
+  resumeReq: null, // 早到的「回到工作台」请求（点侧栏标题时面板还在加载）：首轮数据到达后处理
 };
 
 export const $ = (id) => document.getElementById(id);
@@ -671,4 +674,10 @@ export function fmtSize(n) {
 
 export function findProject(id) {
   return (state.data?.projects || []).find((p) => p.id === id);
+}
+
+/** 路径比较键：统一分隔符、去尾斜杠；Windows 盘符路径不分大小写（与服务端 store.pathKey 同口径，面板侧不依赖 node:path）。 */
+export function pathKey(p) {
+  const s = String(p || '').replace(/[\\/]+/g, '/').replace(/\/+$/, '');
+  return /^[a-z]:/i.test(s) ? s.toLowerCase() : s;
 }

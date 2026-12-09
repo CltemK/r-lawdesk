@@ -426,6 +426,6 @@ export function workflowBrief(args = {}) {
     lines.push(b.text);
     data.skills.push({ skill: r.skill, skill_root: b.root, workflows: b.workflows.map((w) => w.path) });
   }
-  lines.push('不要通读 SKILL.md、specs/_registry.json、references/forbidden-expressions.md；不要读 legacy/。');
+  lines.push('上下文预算：不要通读 SKILL.md、specs/_registry.json、references/forbidden-expressions.md 或 legacy/；大材料与长文书（>3000 字）派子代理隔离执行；检索先定位再按条取原文（禁 JSON 海洋）；脚本输出只看尾部 20–30 行，中间稿看 diff 不整份回读。');
   return { text: lines.join('\n\n'), data };
 }
