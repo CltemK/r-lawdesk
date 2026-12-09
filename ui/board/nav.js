@@ -1,15 +1,17 @@
-// 导航：统一渲染入口、6 秒轮询刷新、视图切换（导航栈 + 返回键）、头部面包屑。
+// 导航：统一渲染入口、6 秒轮询刷新、视图切换（导航栈 + 返回键）、头部面包屑、位置记忆（切走再回来接着用）。
 
 // ---------------------------------------------------------------- 数据刷新
 
 import {
-  $, CAT_ICON, CAT_LABEL, ICON, IN_DRAWER, call, catKey, esc, findProject, isTyping, on, reducedMotion, renderSafe, setHtml, showErr, state,
+  $, CAT_ICON, CAT_LABEL, ICON, IN_DRAWER, call, catKey, esc, findProject, isTyping, on, pathKey, reducedMotion, renderSafe, setHtml, showErr, state,
   toInject, todayStr,
 } from './core.js';
+import { closeModal, modalOpen } from './modal.js';
 import { renderItemPage, renderProjectPage } from './focus.js';
 import { renderHome } from './home.js';
 import { openIntake, pokeIntake, renderIntakeTab } from './intake.js';
 import { noticeDrafts } from './mail.js';
+import { noticePreps } from './prep.js';
 import { filtered, renderProjectList, renderProjectsTab } from './projects.js';
 import { renderSetup } from './settings.js';
 
@@ -19,6 +21,9 @@ export async function refresh({ quiet = false, force = false } = {}) {
     state.data = await call('board_data', {});
     showErr('');
     noticeDrafts(); // 首轮初稿刚跑完/失败 → 提示一条
+    noticePreps(); // 前置工作刚跑完/失败 → 提示一条
+    restoreLocation(); // 首次拿到数据：先回到上次停的页面，再渲染（否则会先闪一下首页）
+    applyResume(); // 早到的「回到工作台」请求：数据到了，现在处理
   } catch (e) {
     if (!quiet) showErr(`读取失败：${e.message}`);
     return;
@@ -50,6 +55,7 @@ export function render() {
   renderCrumb();
   if (!state.data?.configured) return renderSetup();
   if (state.settings) return renderSetup(true);
+  saveLocation(); // 每次渲染顺手记位置（没变不写）：覆盖 go/goBack 之外直接改 state 的入口
   if (state.view === 'item') return renderItemPage();
   if (state.view === 'proj') return renderProjectPage();
   if (state.view === 'home') return renderHome();
@@ -81,6 +87,7 @@ function renderWithFlip() {
 }
 
 export function go(view, { cat, tab, openId, pid, rel } = {}, { push = true } = {}) {
+  state.locDone = true; // 用户已经在导航：首次加载不再拿「上次位置」覆盖
   const changed = view !== state.view || (cat && cat !== state.cat) || (pid && pid !== state.projId) || (tab && tab !== state.catTab);
   if (push && view !== state.view) pushNav();
   state.settings = false;
@@ -119,6 +126,7 @@ function pushNav() {
 
 /** 返回键（0.4.24）：弹栈恢复上一视图；栈空走 fallback（不再压栈——返回语义不产生新历史）。 */
 function goBack(fallback = 'home') {
+  state.locDone = true;
   const prev = state.nav.pop();
   if (!prev) return go(fallback, fallback === 'proj' ? { pid: state.projId } : {}, { push: false });
   const changed = prev.view !== state.view || prev.projId !== state.projId;
@@ -129,6 +137,77 @@ function goBack(fallback = 'home') {
   syncGeom();
   if (changed) renderWithFlip(); else render();
   window.scrollTo({ top: 0 });
+}
+
+// ---------------------------------------------------------------- 位置记忆（2026-12-09）
+// 切到会话再点侧栏「律所工作台」回来，要回到刚才的项目/事项页，而不是每次都被打回首页。
+// 位置写两处：localStorage（同源面板重载即恢复）与服务端 ui.json 的 panel.last_location
+// （抽屉宿主换端口、Antigravity 这类隔离 origin 的 iframe 重载时 localStorage 会丢，服务端那份还在）。
+// 只存视图与项目/事项标识，不存材料内容。
+
+const LOC_KEY = 'lawdesk.loc.v1';
+let locSig = '';
+let locTimer = 0;
+
+/** 记下当前停在哪个页面；位置没变不写。 */
+export function saveLocation() {
+  const loc = { view: state.view, cat: state.cat, catTab: state.catTab, projId: state.projId, itemRel: state.itemRel, at: Date.now() };
+  const sig = JSON.stringify({ ...loc, at: 0 });
+  if (sig === locSig) return;
+  locSig = sig;
+  try { localStorage.setItem(LOC_KEY, JSON.stringify(loc)); } catch { /* */ }
+  clearTimeout(locTimer);
+  locTimer = setTimeout(() => call('ui_prefs', { last_location: loc }).catch(() => {}), 500); // 防抖：连续导航只同步最后一次
+}
+
+function savedLocation() {
+  try {
+    const l = JSON.parse(localStorage.getItem(LOC_KEY) || 'null');
+    return l && typeof l.view === 'string' ? l : null;
+  } catch { return null; }
+}
+
+/** 面板首次拿到数据时恢复上次位置：取本地与服务端里较新的那份；项目还在才回得去，否则留在首页。
+ *  事项是否还在由 renderItemPage 拿到清单后兜底（已删除则退回项目页）。 */
+export function restoreLocation() {
+  if (state.locDone) return;
+  state.locDone = true;
+  const remote = state.remoteLoc && typeof state.remoteLoc.view === 'string' ? state.remoteLoc : null;
+  const loc = [savedLocation(), remote].filter(Boolean).sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))[0];
+  if (!loc) return;
+  const p = loc.projId ? findProject(loc.projId) : null;
+  if (loc.view === 'cat' && CAT_LABEL[loc.cat]) {
+    state.view = 'cat';
+    state.cat = loc.cat;
+    state.catTab = 'projects';
+  } else if ((loc.view === 'proj' || loc.view === 'item') && p && p.status !== 'closed') {
+    state.view = loc.view;
+    state.projId = p.id;
+    state.itemRel = loc.view === 'item' ? String(loc.itemRel || '') : '';
+  } else return;
+  syncGeom();
+}
+
+/** 点侧栏标题「律所工作台」回到工作台（注入层 lawdesk:resume，带当前会话所在的工作区）：
+ *  面板停在首页、而当前会话属于某个案件 → 直达该案件项目页；停在别的页面（上次的分类/项目/事项）就原样不动。
+ *  位置本身由面板自己记（见上），这条只负责「首页时直达当前案」。序号与 focus-case / go-home 共用一套去重。 */
+export function resumeAt(root, seq = 0) {
+  if (seq && seq <= state.msgSeq) return;
+  if (state.view !== 'home' || state.settings) { if (seq) state.msgSeq = seq; return; } // 已在具体页面：原样不动，序号照记（同一条的补发不会在稍后回到首页时把人拽走）
+  const key = pathKey(root);
+  const p = key ? (state.data?.projects || []).find((x) => pathKey(x.root) === key) : null;
+  if (!p) return;
+  if (seq) state.msgSeq = seq;
+  if (modalOpen()) closeModal();
+  go('proj', { pid: p.id }, { push: false });
+}
+
+/** 首轮数据到达后处理早到的「回到工作台」请求：首次打开抽屉时面板还在加载，请求到了数据没到，先记着，这时候再办。 */
+export function applyResume() {
+  const req = state.resumeReq;
+  if (!req) return;
+  state.resumeReq = null;
+  resumeAt(req.root, req.seq);
 }
 
 /** 全屏专注（0.4.22 定案：进专注页自动全屏）：面板→注入层 lawdesk:geom（宿主页通配转发，幂等无需序号）。 */

@@ -4,6 +4,7 @@
 // 用法：npm test（HOME 指向临时目录，不碰真实 ~/.zcode 与案件库）
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -2486,6 +2487,426 @@ const inbox0Dir = () => path.join(process.env.LAWDESK_HOME, 'inbox');
   });
   assert.equal(guardAllow.status, 0);
   assert.deepEqual(JSON.parse(guardAllow.stdout.trim()), { decision: 'allow' });
+}
+
+// ---- 2026-12-09：面板位置记忆 / 自带技能可停用可自定义 / 材料索引 / 前置工作
+const relDir = (abs, root) => path.relative(root, abs).replace(/\\/g, '/');
+{
+  // 位置记忆：只收视图与项目/事项标识，取值与长度有校验；读取时带回
+  const loc = await call('ui_prefs', { last_location: { view: 'item', projId: 'p-1', itemRel: '01_合同审核\\261209_x', at: 1700000000000 } });
+  assert.deepEqual(loc.last_location, { view: 'item', cat: '', projId: 'p-1', itemRel: '01_合同审核/261209_x', at: 1700000000000 });
+  const badLoc = await call('ui_prefs', { last_location: { view: 'nope', cat: 'nope', projId: 'x'.repeat(100), itemRel: 'a/b', at: 'abc' } });
+  assert.deepEqual([badLoc.last_location.view, badLoc.last_location.cat, badLoc.last_location.projId.length], ['home', '', 80], '位置字段越界一律回落');
+  assert.ok(Number.isFinite(badLoc.last_location.at));
+  assert.equal((await call('ui_prefs', {})).last_location.view, 'home');
+
+  // 自带技能：停用写进 ZCode 配置（临时 HOME 下，不碰真实配置）、启用真去掉、自定义复制到用户级、恢复自带留底
+  const so = await importAbs(path.join(ROOT, 'mcp', 'lib', 'skill-overrides.mjs'));
+  const doc = await importAbs(path.join(ROOT, 'mcp', 'lib', 'doctor.mjs'));
+  const bundled = so.bundledSkills().map((s) => s.name).sort();
+  assert.deepEqual(bundled, ['contract-review', 'lawdesk-casebench', 'lawdesk-drafting', 'lawdesk-material-prep', 'lawdesk-research-analysis'], '自带五个技能');
+  const zcfg = so.zcodeConfigFile();
+  assert.ok(zcfg.startsWith(tmp), `ZCode 配置应落在临时 HOME 里（${zcfg}）`);
+  const inv0 = (await call('lawdesk_doctor', {})).skill_list.filter((s) => s.bundled);
+  assert.equal(inv0.length, 5);
+  assert.ok(inv0.every((s) => s.togglable && !s.disabled && !s.hard), '默认启用、都可停用（没有停了工作台就报错的）');
+  assert.ok(inv0.every((s) => s.required_by.length > 0 && s.skill_md.endsWith('SKILL.md')), '带「停用会影响」与停用路径');
+  const resDir = inv0.find((s) => s.name === 'lawdesk-research-analysis').dir;
+  const off = await call('skill_toggle', { dir: resDir, enable: false });
+  assert.equal(off.bundled, true);
+  assert.equal(off.enabled, false);
+  assert.equal(off.applied.length, 1);
+  assert.equal(store.readJson(zcfg, {}).skill[path.join(ROOT, 'skills', 'lawdesk-research-analysis', 'SKILL.md')].enable, false, '按 SKILL.md 绝对路径停用');
+    assert.equal(doc.skillUsable('lawdesk-research-analysis', lib).ok, false, '停用后不可用');
+    assert.equal(doc.skillUsable('lawdesk-drafting', lib).via, 'bundled', '没停用的照常可用');
+    assert.equal(doc.skillUsable('lawdesk-casebench', lib).via, 'user', '上面装过一份用户级同名技能＝以用户的为准');
+  const on = await call('skill_toggle', { dir: resDir, enable: true });
+  assert.equal(on.enabled, true);
+  assert.equal(Object.keys(store.readJson(zcfg, {}).skill || {}).length, 0, '启用＝从 ZCode 配置里真去掉，不是写成 enable:true');
+  assert.equal(doc.skillUsable('lawdesk-research-analysis', lib).ok, true);
+  const cz = await call('skill_manage', { action: 'customize', name: 'lawdesk-material-prep' });
+  assert.ok(fs.existsSync(path.join(cz.dir, 'SKILL.md')) && fs.existsSync(path.join(cz.dir, 'scripts', 'inventory.py')), '自定义＝整份复制到用户级');
+  const inv1 = (await call('lawdesk_doctor', {})).skill_list;
+  const bun = inv1.find((s) => s.bundled && s.name === 'lawdesk-material-prep');
+  assert.equal(bun.shadowed_by.length, 1);
+  assert.equal(bun.custom.dir, cz.dir);
+  assert.ok(inv1.some((s) => !s.bundled && s.shadows === 'lawdesk-material-prep' && s.togglable && s.scope === '用户'), '用户级那份标「接管自带」');
+  assert.ok((await callTool('skill_manage', { action: 'customize', name: 'lawdesk-material-prep' })).isError, '已有一份时不重复复制');
+  await call('skill_toggle', { dir: bun.dir, enable: false });
+  assert.equal(doc.skillUsable('lawdesk-material-prep', lib).via, 'user', '自带的停了，但用户级有一份接管＝仍可用');
+  await call('skill_toggle', { dir: bun.dir, enable: true });
+  const rs = await call('skill_manage', { action: 'restore', name: 'lawdesk-material-prep' });
+  assert.ok(fs.existsSync(path.join(rs.backup, 'SKILL.md')) && !fs.existsSync(cz.dir), '恢复自带：副本挪去留底、不直接删');
+  assert.ok((await callTool('skill_manage', { action: 'restore', name: 'lawdesk-material-prep' })).isError, '没有可恢复的副本时如实报错');
+  assert.ok((await callTool('skill_manage', { action: 'nope', name: 'x' })).isError);
+  // 同步规则（配置对象注入，不碰上面的全局状态）：首次接管把 ZCode 配置里已有的停用项（旧版本路径）导入；
+  // 之后以工作台意图为准；别人的停用项与其他键原样保留
+  const zfile = path.join(tmp, 'zcode-sync.json');
+  const cbSkill = so.bundledSkills().find((s) => s.name === 'lawdesk-casebench');
+  const staleKey = path.join(path.dirname(path.dirname(cbSkill.skillMd)), '0.0.1', 'skills', 'lawdesk-casebench', 'SKILL.md');
+  const otherKey = path.join(tmp, 'mine', 'SKILL.md');
+  fs.writeFileSync(zfile, JSON.stringify({ mcp: { keep: 1 }, skill: { [staleKey]: { enable: false }, [otherKey]: { enable: false } } }, null, 2));
+  const s1 = so.syncBundledOverrides({ file: zfile, config: { bundled_skills_disabled: [], bundled_skills_synced: false } });
+  assert.deepEqual(s1.disabled, ['lawdesk-casebench'], '首次接管：认 ZCode 设置里关过的');
+  const z1 = store.readJson(zfile, {});
+  assert.equal(z1.mcp.keep, 1);
+  assert.equal(z1.skill[staleKey], undefined, '旧版本路径的停用项清掉');
+  assert.equal(z1.skill[cbSkill.skillMd].enable, false, '按当前安装路径重写');
+  assert.equal(z1.skill[otherKey].enable, false, '别人的停用项不动');
+  assert.equal(Object.keys(z1.skill).length, 2);
+  const s2 = so.syncBundledOverrides({ file: zfile, config: { bundled_skills_disabled: ['lawdesk-drafting'], bundled_skills_synced: true } });
+  assert.deepEqual(s2.disabled, ['lawdesk-drafting'], '非首次：以工作台意图为准');
+  const z2 = store.readJson(zfile, {});
+  assert.equal(Object.keys(z2.skill).filter((k) => /r-lawdesk/i.test(k)).length, 1, '重新启用的从配置里去掉');
+  assert.equal(Object.keys(z2.skill).length, 2);
+  assert.equal(so.syncBundledOverrides({ file: zfile, config: { bundled_skills_disabled: ['lawdesk-drafting'], bundled_skills_synced: true } }).changed, false, '没变化不重写');
+
+  // 材料索引：假工具链放在 PATH 最前（假 pdftotext/pdfinfo/pdftoppm/mineru 认文件里的 PAGES=/TEXT= 标记；pandoc/python/soffice 一律失败），
+  // 不依赖本机装了什么，转换、分页、重复、挪移、失败重试都能确定地测
+  const mat = await importAbs(path.join(ROOT, 'mcp', 'lib', 'materials.mjs'));
+  const fakeBin = path.join(tmp, 'fakebin');
+  fs.mkdirSync(fakeBin, { recursive: true });
+  const write = (name, body) => {
+    fs.writeFileSync(path.join(fakeBin, `${name}.js`), body);
+    if (process.platform === 'win32') fs.writeFileSync(path.join(fakeBin, `${name}.cmd`), `@echo off\r\n"${process.execPath}" "%~dp0${name}.js" %*\r\n`);
+    else { const f = path.join(fakeBin, name); fs.writeFileSync(f, `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/${name}.js" "$@"\n`); fs.chmodSync(f, 0o755); }
+  };
+  // 假工具读「源文件」内容的公用开头：i＝源文件在 argv 里的位置（pdftotext：-layout <file> -；pdfinfo：<file>）
+  const srcAt = (i) => `const fs=require('fs');let t='';try{t=fs.readFileSync(process.argv[${i}],'utf8')}catch{}`;
+  write('pdftotext', `${srcAt(3)}
+const pages=Number((/PAGES=(\\d+)/.exec(t)||[])[1])||1;const has=new Set((((/TEXT=([\\d,]*)/.exec(t)||[])[1])||'').split(',').filter(Boolean).map(Number));
+if(/SLOW/.test(t))Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2500);
+let o='';for(let n=1;n<=pages;n++)o+=(has.has(n)?'第'+n+'页文字层：甲方应当于合同签订后三十日内支付首期款人民币壹拾万元整。':'')+'\\f';
+process.stdout.write(Buffer.from(o,'utf8'));`);
+  write('pdfinfo', `${srcAt(2)}
+process.stdout.write('Pages: '+(Number((/PAGES=(\\d+)/.exec(t)||[])[1])||1)+'\\n');`);
+  write('pdftoppm', `const fs=require('fs'),path=require('path');const a=process.argv.slice(2);
+const f=Number(a[a.indexOf('-f')+1]),l=Number(a[a.indexOf('-l')+1]),pre=a[a.length-1];
+fs.mkdirSync(path.dirname(pre),{recursive:true});for(let n=f;n<=l;n++)fs.writeFileSync(pre+'-'+String(n).padStart(l>=10?3:1,'0')+'.png','png');`);
+  write('mineru', `const fs=require('fs'),path=require('path');const a=process.argv.slice(2);
+if(a.includes('--version')){console.log('MinerU 版本: 4.0.1');process.exit(0)}
+if(a[0]==='server'){console.log('服务已在运行。');process.exit(0)}
+const t=fs.readFileSync(a[1],'utf8');const total=Number((/PAGES=(\\d+)/.exec(t)||[])[1])||1;const pi=a.indexOf('-p');
+const [from,to]=pi>=0?a[pi+1].split('-').map(Number):[1,total];let md='';
+for(let n=from;n<=to;n++)md+='<!-- page '+n+' of '+total+' -->\\n\\n第'+n+'页识别文字：本院定于二〇二六年十二月开庭审理。\\n\\n';
+const out=a[a.indexOf('-o')+1];fs.mkdirSync(path.dirname(out),{recursive:true});fs.writeFileSync(out,md);console.log('已写入 '+out);`);
+  for (const n of ['pandoc', 'python', 'soffice']) write(n, 'process.exit(1);');
+  const path0 = process.env.PATH;
+  process.env.PATH = `${fakeBin}${path.delimiter}${path0}`;
+  const relOf = (root, p) => path.relative(root, p).replace(/\\/g, '/');
+  const put = (root, rel, content) => { const f = path.join(root, ...rel.split('/')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, content); return f; };
+  try {
+    const mL = (await call('project_create', { name: '材料索引测试案', category: '诉讼', client: '测试客户', role: '被告' })).project;
+    const mC = (await call('project_create', { category: '顾问', client: '材料测试集团' })).project;
+    const mI = await call('counsel_item_add', { project: mC.id, category: '合同审核', name: '材料测试事项' });
+    const pdfA = 'PAGES=3\nTEXT=1\n'; // 第 1 页有文字层，2–3 页扫描
+    put(mL.root, '02_客户提供/合同.pdf', pdfA);
+    put(mL.root, '02_客户提供/扫描件.pdf', 'PAGES=2\n');
+    put(mL.root, '07_法院文件/传票.jpg', 'jpg-bytes');
+    put(mL.root, '01_委托材料/情况说明.txt', '情况说明');
+    put(mL.root, '04_我方证据材料/打包.zip', 'zip');
+    put(mL.root, '06_对方提交/合同 - 副本.pdf', pdfA); // 与 合同.pdf 同内容
+    put(mL.root, '05_法律文书/起诉状.md', '# 起诉状'); // 自己写的，不进索引
+    put(mI.item_dir, '01_客户文件/补充协议.pdf', 'PAGES=1\nTEXT=1\n');
+    put(mI.item_dir, '90_转换件/不该扫.md', 'x');
+
+    // 只读扫描：范围＝原件目录；新增 6，待转换 3（重复件、文本件、压缩包不转）
+    const sc = await call('material_scan', { project: mL.id });
+    assert.equal(sc.counts.new, 6);
+    assert.equal(sc.counts.todo, 3, 'PDF×2＋图片，重复件/文本件/压缩包不进队列');
+    assert.equal(sc.counts.registered, 6);
+    assert.ok(!sc.rows.some((r) => /起诉状|90_转换件/.test(r.rel)), '自己写的文书与转换件目录不进索引');
+    assert.match(sc.engines.ocr, /MinerU/);
+
+    // 更新：文本层＋扫描页识别、索引文件、成果登记、重复件
+    const u1 = await call('material_update', { project: mL.id, wait_seconds: 20 });
+    assert.equal(u1.job.status, 'done', JSON.stringify(u1.job));
+    assert.equal(u1.job.no_change, false);
+    assert.deepEqual([u1.job.new, u1.job.converted, u1.job.pending, u1.job.failed], [6, 3, 0, 0]);
+    const conv = (rel) => fs.readFileSync(path.join(mL.root, '90_转换件', ...`${rel}.md`.split('/')), 'utf8');
+    const a = conv('02_客户提供/合同.pdf');
+    const shaA = crypto.createHash('sha256').update(pdfA).digest('hex');
+    assert.match(a.split('\n')[0], new RegExp(`^<!-- source: 02_客户提供/合同\\.pdf \\| sha256: ${shaA} \\| method: text-layer\\+mineru \\| date: \\d{4}-\\d{2}-\\d{2} -->$`), '溯源头与技能 convert.py 同格式');
+    assert.deepEqual([...a.matchAll(/<!-- 第 (\d+) 页 -->/g)].map((m) => m[1]), ['1', '2', '3'], '页锚按原件页码');
+    assert.match(a, /第 1 页 -->\s*第1页文字层/);
+    assert.match(a, /第 2 页 -->\s*第2页识别文字/);
+    assert.match(a, /第 3 页 -->\s*第3页识别文字/, '扫描页按页码落位');
+    assert.match(conv('02_客户提供/扫描件.pdf'), /method: mineru \|/);
+    assert.match(conv('07_法院文件/传票.jpg'), /method: mineru \|[\s\S]*<!-- 第 1 页 -->[\s\S]*第1页识别文字/, '图片走整份识别');
+    const idx = store.readJson(path.join(mL.root, '90_转换件', '_清单', '材料索引.json'), {});
+    assert.equal(Object.keys(idx.files).length, 6);
+    assert.equal(idx.files['06_对方提交/合同 - 副本.pdf'].status, 'dup');
+    assert.equal(idx.files['06_对方提交/合同 - 副本.pdf'].dup_of, '02_客户提供/合同.pdf');
+    assert.equal(idx.files['01_委托材料/情况说明.txt'].status, 'text');
+    assert.equal(idx.files['04_我方证据材料/打包.zip'].status, 'unsupported');
+    assert.equal(idx.files['02_客户提供/合同.pdf'].pages, 3);
+    assert.match(fs.readFileSync(path.join(mL.root, '90_转换件', '_清单', '材料索引.md'), 'utf8'), /\| 1 \| `01_委托材料\/情况说明\.txt` \| 文本/, '人读索引按目录列清单');
+    const arts = store.readJson(path.join(mL.root, '_case_state.json'), {}).artifacts;
+    assert.equal(arts.length, 1);
+    assert.equal(arts[0].artifact_id, 'PR-0001');
+    assert.equal(arts[0].path, '90_转换件/_清单/材料索引.md');
+    assert.equal(arts[0].title, '材料索引（5 份）', '重复件不计入');
+    assert.equal(arts[0].sha256, crypto.createHash('sha256').update(fs.readFileSync(path.join(mL.root, '90_转换件', '_清单', '材料索引.md'))).digest('hex'));
+    // 再更新一次：没有变化
+    const u2 = await call('material_update', { project: mL.id, wait_seconds: 20 });
+    assert.equal(u2.job.no_change, true, '没有新增变动＝已是最新');
+    assert.equal(u2.job.done, 0);
+    // 新来一份：只处理它
+    const slow = put(mL.root, '02_客户提供/新证据.pdf', 'PAGES=1\n');
+    assert.equal((await call('material_scan', { project: mL.id })).counts.todo, 1);
+    const ws1 = await call('project_workspace', { project: mL.id });
+    assert.equal(ws1.materials.unregistered, 1, '面板：未登记的新文件数');
+    assert.equal(ws1.prep.status, 'none');
+    const u3 = await call('material_update', { project: mL.id, wait_seconds: 20 });
+    assert.deepEqual([u3.job.new, u3.job.converted], [1, 1]);
+    assert.equal(store.readJson(path.join(mL.root, '_case_state.json'), {}).artifacts.length, 1, '再更新不重复登记，只刷新同一条');
+    assert.equal(store.readJson(path.join(mL.root, '_case_state.json'), {}).artifacts[0].title, '材料索引（6 份）');
+    assert.equal((await call('project_workspace', { project: mL.id })).materials.unregistered, 0);
+    // 挪了位置、内容没变：旧转换件搬过来用，不重新识别
+    fs.renameSync(slow, path.join(mL.root, '04_我方证据材料', '新证据.pdf'));
+    const u4 = await call('material_update', { project: mL.id, wait_seconds: 20 });
+    assert.deepEqual([u4.job.new, u4.job.gone, u4.job.converted, u4.job.result.moved], [1, 0, 0, 1], '挪动不算移除、不重新识别');
+    assert.match(fs.readFileSync(path.join(mL.root, '90_转换件', '04_我方证据材料', '新证据.pdf.md'), 'utf8').split('\n')[0], /^<!-- source: 04_我方证据材料\/新证据\.pdf \|/, '溯源头改成新位置');
+    // 删掉一份：从索引拿掉
+    fs.rmSync(path.join(mL.root, '04_我方证据材料', '打包.zip'));
+    const u5 = await call('material_update', { project: mL.id, wait_seconds: 20 });
+    assert.equal(u5.job.gone, 1);
+    assert.equal(Object.keys(store.readJson(path.join(mL.root, '90_转换件', '_清单', '材料索引.json'), {}).files).length, 6);
+
+    // 没有识别引擎：扫描页渲染页图留待识读（pending）；引擎装上后下一轮自动重试并识别出来、页图顺手清掉
+    const noOcr = { ...mat.materialEngines(), mineru: '', cloud: false };
+    put(mL.root, '02_客户提供/待识读.pdf', 'PAGES=2\nNOTE=待识读\n');
+    const p1 = await mat.materialUpdate(mL.id, '', { waitSeconds: 20, en: noOcr });
+    assert.equal(p1.job.status, 'done');
+    assert.equal(p1.job.pending, 1, JSON.stringify(p1.job));
+    const pendMd = path.join(mL.root, '90_转换件', '02_客户提供', '待识读.pdf.md');
+    const pmd = fs.readFileSync(pendMd, 'utf8');
+    assert.match(pmd, /method: visual-pending \|/);
+    assert.match(pmd, /〔待视觉识读：_pages\/02_客户提供\/待识读\.pdf\/p-1\.png〕/);
+    assert.ok(fs.existsSync(path.join(mL.root, '90_转换件', '_pages', '02_客户提供', '待识读.pdf', 'p-2.png')), '页图落在 _pages/');
+    let ent = store.readJson(path.join(mL.root, '90_转换件', '_清单', '材料索引.json'), {}).files['02_客户提供/待识读.pdf'];
+    assert.equal(ent.blocked, 'no-ocr');
+    const p2 = await mat.materialUpdate(mL.id, '', { waitSeconds: 20 });
+    assert.equal(p2.job.converted, 1, '有引擎了自动重试待识读件');
+    assert.doesNotMatch(fs.readFileSync(pendMd, 'utf8'), /待视觉识读/);
+    assert.match(fs.readFileSync(pendMd, 'utf8'), /第2页识别文字/, '占位换成了识别结果');
+    assert.ok(!fs.existsSync(path.join(mL.root, '90_转换件', '_pages', '02_客户提供', '待识读.pdf')), '识别全了，页图清掉');
+    // 没有引擎又来一份：留待识读；AI 手工识读写回后，再更新记为完成（不重转）
+    put(mL.root, '02_客户提供/手写件.jpg', 'jpg-hand');
+    await mat.materialUpdate(mL.id, '', { waitSeconds: 20, en: noOcr });
+    const hand = path.join(mL.root, '90_转换件', '02_客户提供', '手写件.jpg.md');
+    assert.match(fs.readFileSync(hand, 'utf8'), /〔待视觉识读：02_客户提供\/手写件\.jpg〕/);
+    fs.writeFileSync(hand, fs.readFileSync(hand, 'utf8').replace(/〔待视觉识读：[^〕]+〕/, '〔视觉识读〕同意支付。'));
+    const p4 = await mat.materialUpdate(mL.id, '', { waitSeconds: 20, en: noOcr });
+    assert.equal(p4.job.done, 0, '识读完的不重转');
+    ent = store.readJson(path.join(mL.root, '90_转换件', '_清单', '材料索引.json'), {}).files['02_客户提供/手写件.jpg'];
+    assert.equal(ent.status, 'converted');
+    assert.match(ent.method, /visual/);
+    assert.ok(store.readJson(path.join(mL.root, '90_转换件', '_清单', '材料索引.json'), {}).last_run.details.some((d) => d.rel === '02_客户提供/手写件.jpg' && d.change === 'done-visual'), '识读完成记一笔');
+
+    // 转不了的：Office 文档在没有 pandoc / Python / LibreOffice 时如实记失败，失败满 3 次不再自动重试
+    put(mL.root, '02_客户提供/说明.docx', 'docx');
+    const f1 = await mat.materialUpdate(mL.id, '', { waitSeconds: 20 });
+    assert.equal(f1.job.failed, 1);
+    ent = store.readJson(path.join(mL.root, '90_转换件', '_清单', '材料索引.json'), {}).files['02_客户提供/说明.docx'];
+    assert.equal(ent.status, 'failed');
+    assert.match(ent.error, /LibreOffice/);
+    assert.equal(ent.attempts, 1);
+    await mat.materialUpdate(mL.id, '', { waitSeconds: 20 });
+    await mat.materialUpdate(mL.id, '', { waitSeconds: 20 });
+    const f4 = await mat.materialUpdate(mL.id, '', { waitSeconds: 20 });
+    ent = store.readJson(path.join(mL.root, '90_转换件', '_清单', '材料索引.json'), {}).files['02_客户提供/说明.docx'];
+    assert.equal(ent.attempts, 3);
+    assert.match(ent.note, /不再自动重试/);
+    assert.equal(f4.job.failed, 0, '失败满 3 次后不再进队列');
+    // 只登记不转换
+    put(mL.root, '02_客户提供/缓办.pdf', 'PAGES=1\nNOTE=缓办\n');
+    const rOnly = await mat.materialUpdate(mL.id, '', { waitSeconds: 20, convert: false });
+    assert.equal(rOnly.job.done, 0);
+    ent = store.readJson(path.join(mL.root, '90_转换件', '_清单', '材料索引.json'), {}).files['02_客户提供/缓办.pdf'];
+    assert.equal(ent.status, 'indexed');
+    // 另一项目同时在跑：全局只跑一个，回「另一项在更新」并带它的进度
+    put(mL.root, '02_客户提供/慢件.pdf', 'PAGES=1\nSLOW\n');
+    mat.materialUpdate(mL.id, '', { waitSeconds: 0 }); // 慢件：假 pdftotext 等 2.5 秒
+    await new Promise((r) => setTimeout(r, 700));
+    const busy = await mat.materialUpdate(mC.id, '', { waitSeconds: 5 });
+    assert.equal(busy.started, false);
+    assert.equal(busy.busy, 'other');
+    assert.equal(busy.job.project_name, mL.name);
+    for (let i = 0; i < 60 && (await mat.materialProgress(mL.id)).running; i++) await new Promise((r) => setTimeout(r, 200));
+    const prog = await call('material_progress', { project: mL.id });
+    assert.equal(prog.running, null, '跑完后不再显示进行中');
+    assert.equal(prog.last.status, 'done');
+    // 顾问事项：事项级更新，转换件落事项自己的 90_转换件，溯源头相对事项目录
+    const mIRel = mI.rel.replace(/\\/g, '/'); // counsel_item_add 回的是系统分隔符；索引里一律正斜杠
+    const ui = await call('material_update', { project: mC.id, item_rel: mI.rel, wait_seconds: 20 });
+    assert.equal(ui.job.converted, 1);
+    const imd = fs.readFileSync(path.join(mI.item_dir, '90_转换件', '01_客户文件', '补充协议.pdf.md'), 'utf8');
+    assert.match(imd.split('\n')[0], /^<!-- source: 01_客户文件\/补充协议\.pdf \| sha256: [0-9a-f]{64} \| method: text-layer \|/);
+    const wsc = await call('project_workspace', { project: mC.id });
+    assert.equal(wsc.materials.counts.converted, 1);
+    assert.equal(wsc.materials.item_totals[mIRel].total, 1);
+    assert.equal(wsc.materials.index_md, path.join(mC.root, '90_转换件', '_清单', '材料索引.md'));
+    assert.equal((await call('material_scan', { project: mC.id, item_rel: mIRel })).counts.todo, 0);
+    // 给模型看的文字结果
+    const txt = (await callTool('material_scan', { project: mL.id })).content[0].text;
+    assert.match(txt, /材料扫描（材料索引测试案）/);
+    assert.match(txt, /已转换|待转换/);
+    assert.match((await callTool('material_update', { project: mL.id, wait_seconds: 20 })).content[0].text, /材料索引已是最新/);
+  } finally {
+    process.env.PATH = path0;
+  }
+
+  // 前置工作：任务书、无头启动参数、护栏环境变量、完成判据、事项归属
+  {
+    const prep = await importAbs(path.join(ROOT, 'mcp', 'lib', 'prep.mjs'));
+    const guard2 = await importAbs(path.join(ROOT, 'hooks', 'draft-guard.mjs'));
+    const mL2 = store.resolveProject('材料索引测试案');
+    const mC2 = store.resolveProject('材料测试集团');
+    const mI2 = store.itemsOf(mC2)[0];
+    const spawned = [];
+    const fakeCli = { cjs: path.join(tmp, 'zc', 'resources', 'glm', 'zcode.cjs'), root: path.join(tmp, 'zc') };
+    const deps3 = { spawnImpl: (exe, args, opts) => { spawned.push({ exe, args, opts }); return { pid: process.pid, unref() {} }; }, cli: fakeCli };
+    const runsFile = path.join(store.HOME, 'prep-runs.json');
+    const runs = () => store.readJson(runsFile, { runs: [] }).runs || [];
+    const killRun = (id) => store.writeJsonAtomic(runsFile, { schema: 1, runs: runs().map((r) => (r.id === id ? { ...r, pid: 4194304 + 4242 } : r)) });
+    // 常法卷必须指定事项
+    assert.match((await callTool('prep_start', { project: mC2.id })).content[0].text, /常法卷/);
+    // 用到的自带技能被停用 → 不开工；force 可跳过
+    const rdir = so.bundledSkills().find((s) => s.name === 'lawdesk-research-analysis').dir;
+    await call('skill_toggle', { dir: rdir, enable: false });
+    const noSkill = await callTool('prep_start', { project: mL2.id });
+    assert.ok(noSkill.isError && /lawdesk-research-analysis[\s\S]*被停用/.test(noSkill.content[0].text), noSkill.content[0].text);
+    const pr0 = prep.prepStart(mL2.id, '', { force: true }, deps3);
+    assert.equal(pr0.status, 'running');
+    killRun(pr0.id);
+    await call('skill_toggle', { dir: rdir, enable: true });
+    // 诉讼项目按项目跑：任务书在工作目录、启动参数、护栏环境变量
+    const pr = prep.prepStart(mL2.id, '', { focus: '违约责任与管辖', force: true }, deps3);
+    assert.equal(pr.status, 'running');
+    assert.equal(pr.started_at && Date.parse(pr.started_at) > 0, true);
+    assert.equal(relDir(pr.out_dir, mL2.root), '03_研究与分析');
+    const brief = fs.readFileSync(pr.brief, 'utf8');
+    assert.match(brief, /# 前置工作任务书 · 材料索引测试案/);
+    assert.match(brief, /重点关注：违约责任与管辖/);
+    assert.match(brief, /workflow_brief/, '先定档与路线');
+    assert.ok(brief.includes(`project=${JSON.stringify(mL2.id)}, wait_seconds=50`), '第一步更新材料索引，带项目 id');
+    assert.match(brief, /材料摘要与核数\.md/);
+    assert.match(brief, /研判底稿\.md/);
+    assert.match(brief, /法院最坏会怎么判/, '风险照实给');
+    assert.match(brief, /前置工作小结\.md/);
+    assert.match(brief, /bench\.py" artifact register/, '登记成果走 lawdesk-casebench');
+    assert.match(brief, /## 纪律/);
+    assert.ok(/(^|\n)\n/.test(brief), '小节之间留空行');
+    assert.match(path.basename(pr.summary_file), /^\d{6}_前置工作小结\.md$/, '视图带预期的小结文件（没写出来时 summary 为空）');
+    assert.equal(pr.summary, '', '还没写小结');
+    const sp = spawned[spawned.length - 1];
+    assert.equal(sp.args[sp.args.indexOf('--cwd') + 1], mL2.root, '会话工作区＝项目根');
+    assert.equal(sp.args[sp.args.indexOf('--mode') + 1], 'yolo');
+    assert.match(sp.args[sp.args.indexOf('--prompt') + 1], /【律所工作台 · 前置工作】[\s\S]*00_前置工作任务书\.md/);
+    assert.equal(sp.opts.env.LAWDESK_DRAFT, 'prep', '护栏钩子据此生效');
+    assert.equal(sp.opts.env.LAWDESK_PREP, '1');
+    assert.equal(sp.opts.env.LAWDESK_DRAFT_ROOT, mL2.root);
+    assert.throws(() => prep.prepStart(mL2.id, '', {}, deps3), /还在跑/);
+    assert.equal((await call('prep_status', { project: mL2.id })).status, 'running');
+    // 进程结束、没写小结＝失败；写出小结＝完成；再跑要 force
+    killRun(pr.id);
+    const st1 = await call('prep_status', { project: mL2.id });
+    assert.equal(st1.status, 'failed');
+    assert.match((await callTool('prep_status', { project: mL2.id })).content[0].text, /前置工作失败/);
+    assert.throws(() => prep.prepStart(mL2.id, '', {}, deps3), /已经跑过一轮/);
+    fs.writeFileSync(pr.summary_file, '# 前置工作小结\n\n一句话现状。\n');
+    assert.equal((await call('prep_status', { project: mL2.id })).status, 'done');
+    assert.equal((await call('prep_status', { project: mL2.id })).summary, pr.summary_file);
+    assert.equal((await call('prep_status', { project: mL2.id })).outputs.includes(path.basename(pr.summary_file)), true);
+    const bd = (await call('board_data', {})).prep.runs.find((x) => x.id === pr.id);
+    assert.equal(bd.status, 'done', '看板带前置工作状态');
+    assert.equal((await call('project_workspace', { project: mL2.id })).prep.status, 'done');
+    // 顾问事项：产出在事项的 02_律师工作，新会话挂到该事项；研究重点随项目类型变
+    const pi = prep.prepStart(mC2.id, mI2.rel, { tier: 'light' }, deps3);
+    assert.equal(pi.status, 'running');
+    assert.match(relDir(pi.out_dir, mC2.root), /^01_合同审核\/\d{6}_材料测试事项\/02_律师工作$/);
+    const briefI = fs.readFileSync(pi.brief, 'utf8');
+    assert.match(briefI, /L1 极速档/);
+    assert.match(briefI, /弄清客户要什么/, '常法事项的研究重点');
+    assert.match(briefI, new RegExp(`item_rel=${JSON.stringify(mI2.rel)}`));
+    assert.ok(store.sessionIntents().some((x) => x.item_rel === mI2.rel), '新会话挂到该事项');
+    assert.equal((await call('prep_status', { project: mC2.id })).status, 'none', '不指定事项＝项目级，没跑过');
+    assert.equal((await call('prep_status', { project: mC2.id, item_rel: mI2.rel })).status, 'running');
+    // 护栏：前置工作会话不能再起一轮；材料工具放行；诉讼项目的原件目录也保护
+    const envP = { LAWDESK_DRAFT: 'prep', LAWDESK_PREP: '1', LAWDESK_DRAFT_ROOT: mL2.root };
+    const dgP = (name, input = {}) => guard2.decide({ tool_name: name, tool_input: input }, envP);
+    assert.match(dgP('mcp__plugin_r-lawdesk_lawdesk__prep_start'), /前置工作会话不允许[\s\S]*待律师确认/);
+    assert.match(dgP('mcp__plugin_r-lawdesk_lawdesk__skill_manage'), /不允许/);
+    assert.equal(dgP('mcp__plugin_r-lawdesk_lawdesk__material_update'), '', '材料工具放行');
+    assert.equal(dgP('Write', { file_path: path.join(mL2.root, '03_研究与分析', '研判底稿.md') }), '');
+    assert.match(dgP('Write', { file_path: path.join(mL2.root, '07_法院文件', 'a.md') }), /原件目录/, '诉讼项目的法院文件目录只读');
+    assert.match(dgP('Write', { file_path: path.join(mL2.root, '02_客户提供', 'a.md') }), /客户原件/);
+    assert.equal(guard2.decide({ tool_name: 'mcp__plugin_r-lawdesk_lawdesk__material_update' }, { LAWDESK_DRAFT: 'mail-x', LAWDESK_DRAFT_ROOT: mL2.root }), '', '首轮初稿会话同样放行材料工具');
+    assert.match(guard2.decide({ tool_name: 'Write', tool_input: { file_path: path.join(mL2.root, 'x', '01_客户文件', 'a.docx') } }, { LAWDESK_DRAFT: 'mail-x', LAWDESK_DRAFT_ROOT: mL2.root }), /首轮初稿会话不允许[\s\S]*客户原件/, '首轮初稿的提示语不变');
+  }
+}
+
+// ---- 省 Token 内化：draft-writer 自带子代理、Token 体检、工作纪律同步、legal-research 精确白名单（2026-12-09）
+{
+  const dwFile = path.join(ROOT, 'agents', 'draft-writer.md');
+  assert.ok(fs.existsSync(dwFile), '插件自带 draft-writer 子代理');
+  const dwText = fs.readFileSync(dwFile, 'utf8');
+  assert.match(dwText, /thoughtLevel:\s*high/);
+  assert.match(dwText, /tools:\s*\["Bash"/, '自带 draft-writer 具备通用内置工具白名单');
+  assert.ok(!/^model:/m.test(dwText), '自带 draft-writer 不写死特定模型名');
+
+  const toTool = TOOLS.find((t) => t.name === 'token_optimize');
+  assert.ok(toTool && toTool._meta?.ui?.visibility?.includes('app'), 'token_optimize 为 APP_ONLY，模型侧 0 Token');
+
+  const prevZ = process.env.ZCODE_DATA_BASE_DIR;
+  const prevA = process.env.LAWDESK_AG_HOME;
+  const fakeHome = path.join(tmp, 'token-opt-home');
+  fs.mkdirSync(path.join(fakeHome, '.zcode', 'cli'), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, '.gemini'), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, '.zcode', 'AGENTS.md'), '# 原有用户规则\n\n保留这一行。\n');
+  fs.writeFileSync(path.join(fakeHome, '.zcode', 'cli', 'config.json'), JSON.stringify({
+    mcpServers: {
+      legal_provider: { command: 'node', args: ['alphalawyer.js'] },
+      riskbird: { command: 'node', args: ['riskbird.js'] },
+      tianyancha: { command: 'node', args: ['tianyancha.js'] },
+    },
+  }));
+  process.env.ZCODE_DATA_BASE_DIR = fakeHome;
+  process.env.LAWDESK_AG_HOME = fakeHome;
+  try {
+    const doc1 = await call('lawdesk_doctor', {});
+    const ta1 = doc1.token_audit;
+    assert.ok(ta1, 'lawdesk_doctor 返回 token_audit');
+    assert.ok(ta1.heavy_mcps.some((x) => /tianyancha/i.test(x.name)), '识别高耗外部插件天眼查');
+    assert.equal(ta1.budget_rules.zcode.synced, false);
+    assert.equal(ta1.research_whitelist.can_generate, true);
+    assert.equal(ta1.research_whitelist.candidate_tool_count, 18, '6 内置 + 7 AlphaLawyer + 5 风鸟 = 18 项');
+
+    const sr = await call('token_optimize', { action: 'sync_rules', target: 'both' });
+    assert.equal(sr.results.filter((x) => !x.skipped).length, 2, '同步写入 AGENTS.md 与 GEMINI.md');
+    const agText = fs.readFileSync(path.join(fakeHome, '.zcode', 'AGENTS.md'), 'utf8');
+    assert.match(agText, /保留这一行/, '不覆盖用户原有规则');
+    assert.match(agText, /lawdesk:token-budget:begin/);
+    assert.ok(fs.existsSync(path.join(fakeHome, '.zcode', 'AGENTS.md.lawdesk.bak')), '自动留备份');
+    // 幂等再跑一次不重复插入
+    await call('token_optimize', { action: 'sync_rules', target: 'both' });
+    assert.equal(fs.readFileSync(path.join(fakeHome, '.zcode', 'AGENTS.md'), 'utf8').match(/lawdesk:token-budget:begin/g).length, 1);
+
+    const wl = await call('token_optimize', { action: 'research_whitelist' });
+    assert.equal(wl.tool_count, 18);
+    const lrText = fs.readFileSync(wl.file, 'utf8');
+    assert.match(lrText, /mcp__legal_provider__search_laws/);
+    assert.match(lrText, /mcp__riskbird__riskbird_search_companies/);
+    assert.equal((await call('lawdesk_doctor', {})).token_audit.research_whitelist.has_tools, true);
+
+    const rs = await call('token_optimize', { action: 'restore_whitelist' });
+    assert.equal(rs.removed, true, '无原文件时还原即移除生成件');
+    assert.ok(!fs.existsSync(wl.file));
+  } finally {
+    if (prevZ === undefined) delete process.env.ZCODE_DATA_BASE_DIR; else process.env.ZCODE_DATA_BASE_DIR = prevZ;
+    if (prevA === undefined) delete process.env.LAWDESK_AG_HOME; else process.env.LAWDESK_AG_HOME = prevA;
+  }
 }
 
 console.log(`selftest ok（${TOOLS.length} 个工具；临时目录 ${tmp}）`);

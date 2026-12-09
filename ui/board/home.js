@@ -9,6 +9,7 @@ import { digestAfterRender, digestStripHtml } from './digest.js';
 import { mailRecs, openDraftModal, openMailModal, openReplyModal } from './mail.js';
 import { modalHead, openModal, setModalBody } from './modal.js';
 import { go, itemLabel, render } from './nav.js';
+import { openPrepRun, prepRecs } from './prep.js';
 import { quotaCardHtml } from './quota.js';
 
 /** 首页「临近」口径（设置 → 期限与提醒，默认 7 天）。 */
@@ -82,11 +83,13 @@ function recommendations(openDeadlines) {
   }
   // 收件待确认（2026-11-27）：邮件任务、没能自动归位的法院送达
   for (const m of mailRecs()) add({ ...m, cat: m.reason.startsWith('法院送达') ? 'litigation' : 'counsel' });
+  // 前置工作（2026-12-09）：跑着的、卡住的、失败的
+  for (const r of prepRecs()) add(r);
   rows.sort((a, b) => b.score - a.score || String(b.at).localeCompare(String(a.at)) || String(a.name).localeCompare(String(b.name), 'zh'));
   const seen = new Set();
   const out = [];
   for (const r of rows) {
-    const key = r.kind === 'intake' ? `cat:${r.cat}` : ['mail', 'reply', 'draft'].includes(r.kind) ? `mail:${r.mail}` : `${r.p.id}|${r.rel || ''}`;
+    const key = r.kind === 'intake' ? `cat:${r.cat}` : r.kind === 'prep' ? `prep:${r.prep}` : ['mail', 'reply', 'draft'].includes(r.kind) ? `mail:${r.mail}` : `${r.p.id}|${r.rel || ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(r);
@@ -337,7 +340,7 @@ export function renderHome() {
     </section>`;
 
   // ── 接下来处理（首行为焦点行：黑主药丸）
-  const KIND_ICON = { intake: CAT_ICON.intake, deadline: CAT_ICON.deadline, mail: ICON.mail, reply: ICON.mail, draft: ICON.mail };
+  const KIND_ICON = { intake: CAT_ICON.intake, deadline: CAT_ICON.deadline, mail: ICON.mail, reply: ICON.mail, draft: ICON.mail, prep: ICON.spark };
   const recHtml = `
     <section class="live recommendations bw-col">
       <div class="card-title bx-head"><div><div class="bh-t">接下来处理${recs.length ? `<span class="cnt">${recs.length}</span>` : ''}</div>
@@ -346,7 +349,7 @@ export function renderHome() {
         const p = r.p;
         const cat = r.cat || catKey(p.category);
         const title = p ? `${p.name}${r.rel ? ` / ${itemLabel(r.rel)}` : ''}` : r.name;
-        return `<button class="live-row rec-row" data-act="rec-open" data-id="${esc(p?.id || '')}" data-rel="${esc(r.rel || '')}" data-cat="${esc(r.cat || '')}" data-kind="${esc(r.kind)}" data-mail="${esc(r.mail || '')}" title="${esc(title)}">
+        return `<button class="live-row rec-row" data-act="rec-open" data-id="${esc(p?.id || '')}" data-rel="${esc(r.rel || '')}" data-cat="${esc(r.cat || '')}" data-kind="${esc(r.kind)}" data-mail="${esc(r.mail || '')}" data-prep="${esc(r.prep || '')}" title="${esc(title)}">
         <span class="m-ico sm" style="--tc:var(--cat-${cat})">${KIND_ICON[r.kind] || CAT_ICON[cat] || CAT_ICON.other}</span>
         <span class="live-name">${esc(r.name)}</span>
         <span class="rec-reason" title="${esc(r.reason)}">${esc(r.reason)}</span>
@@ -541,6 +544,7 @@ on({
     if (el.dataset.kind === 'mail') return openMailModal(el.dataset.mail);
     if (el.dataset.kind === 'reply') return openReplyModal(el.dataset.mail);
     if (el.dataset.kind === 'draft') return openDraftModal(el.dataset.mail);
+    if (el.dataset.kind === 'prep') return openPrepRun(el.dataset.prep);
     const p = findProject(el.dataset.id);
     if (!p) return;
     const rel = el.dataset.rel || '';

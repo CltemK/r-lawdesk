@@ -334,7 +334,8 @@ try {
   await page.waitForFunction(() => document.getElementById('view').dataset.view === 'task:s_new', null, { timeout: 6000 });
   await page.evaluate(() => { const s = SECTIONS.find((x) => x.pid === 'pid-lit'); if (s) { s.tasks[0][2] = false; render(); } });
 
-  // ①′ 面板首取（后续用）：点区块标题＝开抽屉回看板首页
+  // ①′ 面板首取（后续用）：点区块标题＝开抽屉。2026-12-09 起不再强制回看板，而是回到上次停的页面；
+  //    首次打开（没有上次位置）、面板在首页而当前会话属于某个案件 → 直达该案件的项目页（当前停在 lit 的 s_new）
   await page.click('#lawdesk-block .lw-head');
   await page.waitForFunction(() => document.getElementById('lawdesk-drawer').classList.contains('open'), null, { timeout: 5000 });
   let boardFrame = null;
@@ -343,7 +344,18 @@ try {
     boardFrame = page.frames().find((f) => f.url().includes('/board.html'));
   }
   if (!boardFrame) throw new Error('①′ 抽屉面板未加载（无 board.html frame）');
-  await boardFrame.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 20000 });
+  await boardFrame.waitForFunction(() => /买卖合同/.test(document.querySelector('.proj-name')?.textContent || ''), null, { timeout: 20000 });
+  assert.ok(!(await boardFrame.$('.hero')), '①′ 首次打开：面板在首页而当前会话属于某案 → 直达该案项目页，不停在首页');
+  /** 点侧栏标题开抽屉（回到上次停的页面）→ 面板里点「R」回看板首页。后面各步「回看板」都走这里。 */
+  const openBoardHome = async (frame = boardFrame) => {
+    await page.click('#lawdesk-block .lw-head');
+    await page.waitForFunction(() => document.getElementById('lawdesk-drawer').classList.contains('open'), null, { timeout: 5000 });
+    await frame.waitForSelector('.rail-logo[data-act="go-home"]', { timeout: 8000 });
+    if (!(await frame.$('.hero'))) await frame.click('.rail-logo[data-act="go-home"]');
+    await frame.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 8000 });
+  };
+  await boardFrame.click('.rail-logo[data-act="go-home"]');
+  await boardFrame.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 8000 });
 
   // ② 沉浸页会话卡跳会话（lawdesk:open-session → 代理点击原生行）：进对话 + 收抽屉（对话优先）
   //    （0.5.17 起侧栏未读行已直通会话，会话卡路径仍保留——从面板浏览案件的律师用；lit 未读已清，走分类页进）
@@ -352,6 +364,24 @@ try {
   await boardFrame.waitForFunction(() => /诉讼/.test(document.querySelector('#crumb')?.textContent || ''), null, { timeout: 8000 });
   await boardFrame.locator('.item', { hasText: '买卖合同' }).locator('.title[data-act="focus-proj"]').click();
   await boardFrame.waitForFunction(() => /买卖合同/.test(document.querySelector('.proj-name')?.textContent || ''), null, { timeout: 8000 });
+  // ⑩ 材料 / 前置工作卡（2026-12-09）：项目页多出这两张卡；「更新索引」在没有材料时如实回「已是最新」；
+  //    「开始前置工作」弹窗能开、能填，点「开始」会真调服务端（e2e 里没有 ZCode 命令行 → 如实报找不到，不空转）
+  store.setConfig({ draft_guard_ok: 'e2e' });
+  await boardFrame.waitForSelector('#pk-mat', { timeout: 10000 });
+  await boardFrame.waitForSelector('#pk-prep', { timeout: 10000 });
+  assert.match(await boardFrame.$eval('#pk-prep .card-title', (e) => e.textContent), /前置工作/, '⑩ 项目页有前置工作卡');
+  await boardFrame.waitForFunction(() => !/正在读取/.test(document.querySelector('#pk-mat')?.textContent || ''), null, { timeout: 15000 });
+  await boardFrame.locator('#pk-mat [data-act="mat-update"]').click();
+  await boardFrame.waitForFunction(() => /材料索引已是最新/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 20000 });
+  assert.match(await boardFrame.$eval('#pk-mat', (e) => e.textContent), /还没有登记材料/, '⑩ 没有材料时材料卡如实显示');
+  await page.frameLocator('#lawdesk-drawer iframe').frameLocator('#panel').locator('#pk-prep [data-act="prep-start"]').click({ timeout: 10000 });
+  await boardFrame.waitForSelector('#pp-focus', { timeout: 5000 });
+  await boardFrame.fill('#pp-focus', '违约责任');
+  await boardFrame.click('[data-act="pp-tier"][data-v="heavy"]');
+  assert.equal(await boardFrame.$eval('#pp-focus', (e) => e.value), '违约责任', '⑩ 换档位不丢已填的重点关注');
+  await boardFrame.click('[data-act="prep-go"]');
+  await boardFrame.waitForFunction(() => /找不到 ZCode|前置工作已在后台开始/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 15000 });
+  assert.match(await boardFrame.$eval('#toast', (e) => e.textContent), /找不到 ZCode/, '⑩ 开始前置工作真调到服务端（e2e 环境没有 ZCode 命令行，如实报错）');
   await boardFrame.click('.ps-row[data-task="s_old"]');
   await page.waitForFunction(() => document.getElementById('view').dataset.view === 'task:s_old', null, { timeout: 5000 });
   await page.waitForFunction(() => !document.getElementById('lawdesk-drawer').classList.contains('open'), null, { timeout: 4000 });
@@ -366,8 +396,7 @@ try {
 
   // ③′ 看板「正在处理」精确直达当前会话；会话动态不再混入「接下来处理」
   await exitFull();
-  await page.click('#lawdesk-block .lw-head');
-  await boardFrame.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 8000 });
+  await openBoardHome();
   await boardFrame.waitForSelector('.current-work .current-row', { timeout: 8000 });
   assert.match(await boardFrame.$eval('.current-work', (e) => e.textContent), /运行中/, '项目运行标记对应会话不在索引时也保留运行中');
   assert.match(await boardFrame.$eval('.current-work', (e) => e.textContent), /集团/, '正在处理显示所属项目');
@@ -384,8 +413,7 @@ try {
   //    （放在 ④ 之前：此时仿扩展还没向 helper 登记过，offline 是即时返回的）
   const owsBefore = await page.evaluate(() => window.__ows.length);
   await exitFull();
-  await page.click('#lawdesk-block .lw-head');
-  await boardFrame.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 8000 });
+  await openBoardHome();
   await boardFrame.locator('.rail-btn[data-cat="litigation"]').click();
   await boardFrame.waitForFunction(() => /诉讼/.test(document.querySelector('#crumb')?.textContent || ''), null, { timeout: 8000 });
   await boardFrame.locator('.item', { hasText: '劳动争议' }).locator('.title[data-act="focus-proj"]').click();
@@ -411,8 +439,7 @@ try {
   await page.evaluate(() => { window.__cmds.length = 0; window.__nextDraftId = 's_new2'; });
   for (let i = 0; i < 20; i++) { await page.waitForTimeout(150); } // 让仿扩展先心跳登记上（确认「在线也不派 startDraft」）
   await exitFull();
-  await page.click('#lawdesk-block .lw-head');
-  await boardFrame.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 8000 });
+  await openBoardHome();
   await boardFrame.locator('.rail-btn[data-cat="counsel"]').click();
   await boardFrame.waitForFunction(() => /顾问/.test(document.querySelector('#crumb')?.textContent || ''), null, { timeout: 8000 });
   await boardFrame.locator('.item', { hasText: '集团' }).locator('.title[data-act="focus-proj"]').click();
@@ -470,8 +497,7 @@ try {
   assert.equal(store.sessionLinks().s_cou, undefined, '④′ 旧会话 s_cou 始终没被挂');
   fakeExt.stop(); // 后面测的是扩展离线时的备用路径
   await exitFull();
-  await page.click('#lawdesk-block .lw-head');
-  await boardFrame.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 8000 });
+  await openBoardHome();
   await boardFrame.locator('.rail-btn[data-cat="counsel"]').click();
   await boardFrame.waitForFunction(() => /顾问/.test(document.querySelector('#crumb')?.textContent || ''), null, { timeout: 8000 });
   await boardFrame.locator('.item', { hasText: '集团' }).locator('.title[data-act="focus-proj"]').click();
@@ -532,8 +558,7 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-testid="workspace-header"]')?.getAttribute('data-workspace-header-variant') === 'task', null, { timeout: 4000 });
   await page.evaluate(() => { window.__cmds.length = 0; });
   await exitFull();
-  await page.click('#lawdesk-block .lw-head');
-  await boardFrame.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 8000 });
+  await openBoardHome();
   await boardFrame.locator('.rail-btn[data-cat="counsel"]').click();
   await boardFrame.waitForFunction(() => /顾问/.test(document.querySelector('#crumb')?.textContent || ''), null, { timeout: 8000 });
   await boardFrame.locator('.item', { hasText: '集团' }).locator('.title[data-act="focus-proj"]').click();
@@ -552,8 +577,7 @@ try {
 
   // ④⁑ 0.4.45 专项项目页：事项卡（与顾问同构）＋「＋新会话」事项选择器＋事项页往返
   await exitFull();
-  await page.click('#lawdesk-block .lw-head');
-  await boardFrame.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 8000 });
+  await openBoardHome();
   await boardFrame.locator('.rail-btn[data-cat="special"]').click();
   await boardFrame.waitForFunction(() => /专项/.test(document.querySelector('#crumb')?.textContent || ''), null, { timeout: 8000 });
   await boardFrame.locator('.item', { hasText: '股权收购尽调' }).locator('.title[data-act="focus-proj"]').click();
@@ -621,11 +645,16 @@ try {
   // 面板真实命中级点击（曾经被空 #modal-root 全屏遮罩吃掉点击——:empty{display:none} 修复，这里就是回归断言）
   await page.frameLocator('#lawdesk-drawer iframe').frameLocator('#panel').locator('.proj-actions button[data-act="ask"]').first().click({ timeout: 10000 });
   await page.waitForFunction(() => document.querySelector('textarea').value.includes('接下来处理项目'), null, { timeout: 10000 });
-  // ⑧′ 点区块标题「律所工作台」＝开抽屉 + 面板回看板首页（v0.5.12；标题不再兼任抽屉开关）+ 退全屏
+  // ⑧′ 点区块标题「律所工作台」＝开抽屉并回到上次停的页面（2026-12-09 起，用户反馈「切到会话再回来每次都被打回看板、还得重新进项目」）。
+  //     此时抽屉刚被「交给 AI」收起（＝去对话了），面板停在 fresh 沉浸页：点标题回来应还在那一页，而不是首页。回看板走面板里的「R」
   await exitFull();
   await page.click('#lawdesk-block .lw-head');
+  await page.waitForFunction(() => document.getElementById('lawdesk-drawer').classList.contains('open'), null, { timeout: 5000 });
+  await page.waitForTimeout(3200); // 等 resume 的补发（1.2 / 2.6s）发完：面板不在首页，不该被带走
+  assert.match(await boardFrame.$eval('.proj-name', (e) => e.textContent), /劳动争议/, '⑧′ 点标题＝回到上次停的项目页');
+  assert.ok(!(await boardFrame.$('.hero')), '⑧′ 没有被打回看板首页');
+  await boardFrame.click('.rail-logo[data-act="go-home"]');
   await boardFrame.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 8000 });
-  assert.ok(!(await boardFrame.$('.proj-name')), '⑧′ 点标题后面板已回看板首页');
   await page.waitForFunction(() => document.getElementById('lawdesk-drawer')?.dataset.lwFull === '0', null, { timeout: 4000 });
   // ⑧″ 点非案件库项目的原生分区行 → 自动收抽屉；点自己案件的原生分区行 → 不收（v0.5.12）
   //     （pid-lit 的分区在 ⑥ 展开挂着转圈，别动它；收/开用 pid-foreign 与 fresh 行）
@@ -639,9 +668,10 @@ try {
   await page.click('section[data-project-id="pid-empty"] [data-testid="virtual-project-toggle"]');
   await page.waitForTimeout(600);
   assert.ok(await page.$eval('#lawdesk-drawer', (e) => e.classList.contains('open')), '⑧″ 点自己案件的原生分区行不收抽屉');
-  // ⑧‴ 补发竞态回归（v0.5.13 统一序号）：重载面板（清空序号状态）→ 点案件行后立刻点标题回看板——
-  //     迟到的 focus-case 补发（旧号）不得把面板拽回沉浸页
+  // ⑧‴ 位置记忆 + 补发竞态回归（v0.5.13 统一序号）：重载面板 → 回到重载前停的 fresh 沉浸页（不是首页）；
+  //     再点标题（回到上次位置＝还在沉浸页）→ 面板里回看板 → 迟到的 focus-case 补发（旧号）不得把面板拽回沉浸页
   const oldBoard = page.frames().find((x) => x.url().includes('/board.html'));
+  await page.waitForTimeout(4200); // 先让 ⑧″ 那次 focus-case 的补发（最长 3.6s）发完，免得与「重载后自己恢复」混在一起
   await page.evaluate(() => { const f = document.querySelector('#lawdesk-drawer iframe'); f.src = f.src; });
   let b2 = null;
   for (let i = 0; i < 60 && !b2; i++) {
@@ -650,8 +680,9 @@ try {
     b2 = page.frames().find((x) => x.url().includes('/board.html') && x !== oldBoard);
   }
   if (!b2) throw new Error('⑧‴ 面板重载后新 frame 未出现');
-  // 等「任意视图」就绪即可——⑧″ 残留的 focus 补发可能把重载后的面板先进沉浸页，无妨
   await b2.waitForFunction(() => !!document.querySelector('.hero, .proj-name'), null, { timeout: 20000 });
+  await page.waitForTimeout(800);
+  assert.match(await b2.$eval('.proj-name', (e) => e.textContent).catch(() => ''), /劳动争议/, '⑧‴ 重载面板后回到重载前停的项目页（位置记忆），不是首页');
   await exitFull();
   await page.click(row(fresh));
   // 等首次 focus-case 生效 + 全部补发（0.9 / 2 / 3.6s）发完再退全屏——否则迟到的补发会把全屏重新拉满，
@@ -660,14 +691,17 @@ try {
   await page.waitForTimeout(4200);
   await exitFull();
   await page.click('#lawdesk-block .lw-head');
-  await b2.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 15000 });
+  await page.waitForFunction(() => document.getElementById('lawdesk-drawer').classList.contains('open'), null, { timeout: 5000 });
+  await page.waitForTimeout(3200); // 等 resume 补发发完
+  assert.match(await b2.$eval('.proj-name', (e) => e.textContent), /劳动争议/, '⑧‴ 点标题回到上次位置（fresh 沉浸页），不打回看板');
+  await b2.click('.rail-logo[data-act="go-home"]');
+  await b2.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 8000 });
   await page.waitForTimeout(4200); // 等全部补发（0.9 / 2 / 3.6s）发完
   assert.ok(!(await b2.$('.proj-name')), '⑧‴ 迟到的 focus-case 补发没有拽回沉浸页');
-  // ⑧⁗ 用户报障路径回归（0.4.20 setHtml 缓存脱节）：点标题（看板）→ 点案件行（沉浸页）→
+  // ⑧⁗ 用户报障路径回归（0.4.20 setHtml 缓存脱节）：看板 → 点案件行（沉浸页）→
   //     点面板「‹ 看板」必须真的回首页——0.4.19 曾因直写绕过缓存，同内容渲染被跳过、视图卡死
   await exitFull();
-  await page.click('#lawdesk-block .lw-head');
-  await b2.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 8000 });
+  await openBoardHome(b2);
   await exitFull();
   await page.click(row(fresh));
   await b2.waitForFunction(() => !!document.querySelector('.proj-name'), null, { timeout: 8000 });

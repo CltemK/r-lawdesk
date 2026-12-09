@@ -8,10 +8,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { PRESETS, STAGING_DIR } from './presets.mjs';
 import { getConfig, readJson } from './store.mjs';
+import { BUNDLED_DEPS, BUNDLED_SKILLS, bundledSkills, isBundledDir, setBundledDisabled, syncBundledOverrides } from './skill-overrides.mjs';
 
 const MAX_FILE = 400 * 1024;
 const OUR_COMMANDS = ['lawdesk', 'new-matter', 'intake'];
@@ -237,10 +237,9 @@ function checkCommands() {
 
 // ---------------------------------------------------------------- 技能清单 / MinerU / MCP（设置页「技能」「MCP 服务」「文档识别」）
 
-const BUNDLED_SKILLS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills');
 const LEGAL_RE = /法律|律师|律所|案件|案卷|诉讼|仲裁|合同|证据|判决|裁判|裁定|检索|尽调|合规|文书|起诉|答辩|法规|类案|执行|工商|企业信息|legal|lawyer|\blaw\b|contract|litigation|court|casebench/i;
 const DOC_RE = /mineru|\bocr\b|pdf|docx|xlsx|pptx|word|excel|文档|扫描|表格|图表|可视化/i;
-/** 用户可停用的技能根：只限用户级与工作区的 .zcode/skills、.agents/skills（插件技能由插件管理，不动）。 */
+/** 用户可停用的技能根：只限用户级与工作区的 .zcode/skills、.agents/skills（其他插件的技能由各自插件管理，不动）。 */
 const TOGGLE_SCOPES = new Set(['用户', '工作区']);
 const disabledRootOf = (skillsRoot) => path.join(path.dirname(skillsRoot), 'skills-disabled');
 
@@ -251,7 +250,9 @@ function topicOf(name, desc) {
   return 'other';
 }
 
-/** 全部技能（含工作台自带、已停用的），供设置页列表：{name, desc, scope, dir, topic, bundled, disabled, togglable}。 */
+/** 全部技能（含工作台自带、已停用的），供设置页列表：{name, desc, scope, dir, topic, bundled, disabled, togglable}。
+ *  自带技能另带：skill_md（ZCode 停用用的路径）、required_by（停用后受影响的功能）、shadowed_by（接管了它的用户级/工作区同名技能）、
+ *  custom（工作台复制出去的那份的记录）。进设置页顺手把停用状态与 ZCode 配置对齐（插件升级后路径变了要重新同步）。 */
 export function skillInventory(libraryRoot) {
   const out = [];
   const push = (dir, scope, extra = {}) => {
@@ -261,10 +262,26 @@ export function skillInventory(libraryRoot) {
     const desc = frontmatterDesc(text);
     out.push({ name, desc, scope, dir, topic: topicOf(name, desc), bundled: false, disabled: false, togglable: false, ...extra });
   };
-  for (const s of safeDirs(BUNDLED_SKILLS)) push(s, '工作台自带', { bundled: true });
-  for (const s of findSkills(libraryRoot)) {
-    push(s.dir, s.scope, { togglable: TOGGLE_SCOPES.has(s.scope) });
+  const cfg = getConfig();
+  let disabled = cfg.bundled_skills_disabled || [];
+  try {
+    disabled = syncBundledOverrides().disabled; // 对不上（如刚升级完）就先对齐；失败不影响列清单
+  } catch { /* 配置文件被占用等：按工作台记着的意图显示 */ }
+  const custom = cfg.bundled_skills_custom || {};
+  const discovered = findSkills(libraryRoot);
+  const bundled = bundledSkills();
+  for (const s of bundled) {
+    const hard = BUNDLED_DEPS[s.name]?.hard === true;
+    const forks = discovered.filter((x) => x.name === s.name);
+    push(s.dir, '工作台自带', {
+      bundled: true, skill_md: s.skillMd, disabled: disabled.includes(s.name), togglable: !hard, hard,
+      required_by: BUNDLED_DEPS[s.name]?.features || [],
+      shadowed_by: forks.map((f) => ({ dir: f.dir, scope: f.scope })),
+      custom: custom[s.name] || null,
+    });
   }
+  const bundledNames = new Set(bundled.map((s) => s.name));
+  for (const s of discovered) push(s.dir, s.scope, { togglable: TOGGLE_SCOPES.has(s.scope), ...(bundledNames.has(s.name) ? { shadows: s.name } : {}) });
   // 已停用（本工作台停用＝把技能目录挪到同级 skills-disabled/，ZCode 不再发现；启用再挪回）
   const seenRoots = new Set();
   for (const { dir, scope } of skillRoots(libraryRoot)) {
@@ -277,8 +294,13 @@ export function skillInventory(libraryRoot) {
   return out;
 }
 
-/** 停用 / 启用一个用户级或工作区技能（目录在 skills ↔ skills-disabled 之间平移，可逆）。 */
+/** 停用 / 启用一个技能（可逆）。用户级与工作区技能：目录在 skills ↔ skills-disabled 之间平移；
+ *  工作台自带技能：插件目录只读、升级还会被覆盖，不动目录——记下意图并同步到 ZCode 的技能开关（skill-overrides.mjs）。 */
 export function toggleSkill(dir, enable) {
+  if (isBundledDir(dir)) {
+    const r = setBundledDisabled(path.basename(path.resolve(dir)), !enable);
+    return { bundled: true, name: r.name, from: dir, to: dir, enabled: !!enable, applied: r.applied, config_file: r.file };
+  }
   const { library_root: libraryRoot } = getConfig();
   const target = path.resolve(String(dir || ''));
   const roots = skillRoots(libraryRoot).filter((r) => TOGGLE_SCOPES.has(r.scope));
@@ -292,7 +314,7 @@ export function toggleSkill(dir, enable) {
     to = path.join(r.dir, path.basename(target));
   } else {
     const r = roots.find((x) => inRoot(x.dir));
-    if (!r) throw new Error('只能停用用户级或工作区技能；插件自带的技能请在 ZCode 插件管理里处理');
+    if (!r) throw new Error('只能停用用户级或工作区技能；其他插件带的技能请到 ZCode 插件管理里处理');
     from = target;
     to = path.join(disabledRootOf(r.dir), path.basename(target));
   }
@@ -302,6 +324,16 @@ export function toggleSkill(dir, enable) {
   fs.renameSync(from, to);
   cache = { at: 0, key: '', data: null };
   return { from, to, enabled: !!enable };
+}
+
+/** 某个技能现在 AI 能不能用（后台开工前检查用）：用户级/工作区有一份同名的就算能（同名技能用户级优先，接管自带版本）；
+ *  否则看自带的那份有没有被停用。返回 {ok, via: user|bundled|disabled|missing, dir}。 */
+export function skillUsable(name, libraryRoot = getConfig().library_root) {
+  const fork = findSkills(libraryRoot).find((s) => s.name === name) || null;
+  if (fork) return { ok: true, via: 'user', dir: fork.dir };
+  const bundled = bundledSkills().find((s) => s.name === name) || null;
+  if (bundled && !(getConfig().bundled_skills_disabled || []).includes(name)) return { ok: true, via: 'bundled', dir: bundled.dir };
+  return { ok: false, via: bundled ? 'disabled' : 'missing', dir: '' };
 }
 
 /** PATH 上找可执行文件（不起子进程）；另补几处常见的全局安装目录（ZCode 拉起的进程 PATH 可能比终端短）。 */

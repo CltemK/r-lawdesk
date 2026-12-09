@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // r-lawdesk · RSY
-// 首轮初稿会话的护栏（PreToolUse）：只管带 LAWDESK_DRAFT 环境变量的无头会话（工作台起的邮件首轮初稿），
-// 普通会话由启动器 guard.sh / guard-win.cmd 在起 node 之前就放行。
+// 后台无人值守会话的护栏（PreToolUse）：只管带 LAWDESK_DRAFT 环境变量的无头会话——工作台起的邮件首轮初稿（draft.mjs）
+// 与前置工作（prep.mjs，2026-12-09），普通会话由启动器 guard.sh / guard-win.cmd 在起 node 之前就放行。
 // 联网与外部检索放行（用户 2026-11-27 定：起草要能查法条类案）。
-// 拦：收发邮件、把材料往外发（上传/推送类命令）、未授权的云端 OCR、工作台里改收件箱/发信/设置的工具、写出项目目录、改客户原件目录、
+// 拦：收发邮件、把材料往外发（上传/推送类命令）、未授权的云端 OCR、工作台里改收件箱/发信/设置/再起一轮的工具、写出项目目录、改原件目录、
 // 弹登录窗的工具与打开浏览器的命令（2026-11-28：后台会话不往律师屏幕上弹窗）。
 // 拦截方式：退出码 2 + stderr 说明原因（与 Claude Code 钩子同约定）；其余一律退出 0 放行，不输出任何内容。
 // 本文件导出 decide() 供自检直接调用。
@@ -19,8 +19,8 @@ const UPLOAD_CMD = /(^|[\s;&|(`"'])(scp|sftp|ftp|rsync|ssh)(\.exe)?(?=$|[\s;&|)`
 const CLOUD_OCR_CMD = /(^|[\s;&|(`"'])mineru-open-api(\.cmd|\.exe)?(?=$|[\s;&|)`"'])|\bmineru\b[^|;&]*--remote\b/i;
 const SHELL_TOOL = /bash|shell|terminal|powershell|command|exec/i;
 const WRITE_TOOL = /write|edit|create|delete|remove|move|rename|notebook/i;
-// 工作台自己的工具里会收发邮件、动收件箱、删项目或改设置的
-const LAWDESK_DENY = /mail_fetch|court_fetch|court_place|inbox_accept|inbox_dismiss|draft_start|reply_preview|reply_send|project_delete|update_check|skill_toggle|lawdesk_settings/i;
+// 工作台自己的工具里会收发邮件、动收件箱、删项目或改设置的；draft_start / prep_start 也不许在后台会话里再起一轮
+const LAWDESK_DENY = /mail_fetch|court_fetch|court_place|inbox_accept|inbox_dismiss|draft_start|prep_start|reply_preview|reply_send|project_delete|update_check|skill_toggle|skill_manage|lawdesk_settings/i;
 // 外部 MCP 里明显是发消息/发邮件的工具
 const SEND_TOOL = /send|mail|email|smtp|message_create|post_message|reply/i;
 // 登录/授权类工具（风鸟 riskbird_open_login、LawMCP login_panel 等）：会在用户屏幕上弹登录窗，无人值守没人扫码，
@@ -37,13 +37,17 @@ const within = (root, p) => {
   return b === a || b.startsWith(a + path.sep);
 };
 
+/** 原件目录（各目录预设里标只读的，加上事项的客户文件）：后台会话一律不写。 */
+const READONLY_DIR = /[\\/](01_客户文件|02_客户提供|06_对方提交|07_法院文件)[\\/]/;
+
 /** 判定：返回 '' 放行，否则返回拦截原因。 */
 export function decide(payload, env = process.env, { cloudOcr = false } = {}) {
   if (!env.LAWDESK_DRAFT) return '';
   const name = String(payload?.tool_name || payload?.toolName || payload?.tool?.name || payload?.name || '');
   const input = payload?.tool_input || payload?.toolInput || payload?.input || payload?.arguments || {};
   const root = env.LAWDESK_DRAFT_ROOT || payload?.cwd || '';
-  const why = (s) => `【律所工作台】首轮初稿会话不允许${s}。需要的内容请写进初稿末尾「待确认事项」，由律师处理。`;
+  const prep = !!env.LAWDESK_PREP; // 前置工作会话：提示语里指向小结的「待律师确认或决策的事项」
+  const why = (s) => `【律所工作台】${prep ? '前置工作' : '首轮初稿'}会话不允许${s}。需要的内容请写进${prep ? '小结末尾「待律师确认或决策的事项」' : '初稿末尾「待确认事项」'}，由律师处理。`;
 
   if (/^mcp__/i.test(name) || name.includes('__')) {
     if (/lawdesk/i.test(name)) return LAWDESK_DENY.test(name) ? why(`调用 ${name}（收发邮件、改收件箱或改设置）`) : '';
@@ -62,7 +66,7 @@ export function decide(payload, env = process.env, { cloudOcr = false } = {}) {
     const targets = [input.file_path, input.path, input.notebook_path, input.filePath, input.target, input.destination].filter((x) => typeof x === 'string' && x);
     for (const t of targets) {
       if (root && !within(root, t)) return why(`写项目目录以外的文件（${t}）`);
-      if (/[\\/]01_客户文件[\\/]/.test(path.resolve(root || '.', t))) return why('改动客户原件目录 01_客户文件');
+      if (READONLY_DIR.test(path.resolve(root || '.', t))) return why('改动原件目录（客户原件、对方提交、法院文件等只读）');
     }
   }
   return '';

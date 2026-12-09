@@ -16,15 +16,16 @@ import { getConfig, HOME } from './store.mjs';
 const WIN = process.platform === 'win32';
 const isCmd = (f) => /\.(cmd|bat)$/i.test(f);
 
-/** 找可执行文件：PATH + npm/pip 常见全局目录。Windows 先认 .exe，npm 装的命令行多为 .cmd 垫片，也认（经 shell 起）。 */
+/** 找可执行文件：PATH + npm/pip 常见全局目录。按目录先后找（PATH 语义：排在前面的目录优先），同一目录内 Windows 先认 .exe，
+ *  npm 装的命令行多为 .cmd 垫片也认（经 shell 起），LibreOffice 的 soffice 是 .com。 */
 export function findBin(bin) {
   const extra = WIN
-    ? [process.env.APPDATA && path.join(process.env.APPDATA, 'npm'), process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Python')]
+    ? [process.env.APPDATA && path.join(process.env.APPDATA, 'npm'), process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Python'), 'C:\\Program Files\\LibreOffice\\program']
     : ['/usr/local/bin', '/opt/homebrew/bin', path.join(os.homedir(), '.local', 'bin'), path.join(os.homedir(), '.npm-global', 'bin')];
-  const exts = WIN ? ['.exe', '.cmd'] : [''];
+  const exts = WIN ? ['.exe', '.cmd', '.com'] : [''];
   const dirs = [...String(process.env.PATH || '').split(path.delimiter), ...extra].filter(Boolean);
-  for (const e of exts) {
-    for (const d of dirs) {
+  for (const d of dirs) {
+    for (const e of exts) {
       const f = path.join(d, bin + e);
       try { if (fs.statSync(f).isFile()) return f; } catch { /* 下一个 */ }
     }
@@ -156,4 +157,63 @@ export async function ocrPdf(file, { pages = 2, tools } = {}) {
   } finally {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* 临时目录删不掉就留给系统清 */ }
   }
+}
+
+const PAGE_MARK = /<!--\s*page\s+(\d+)\s+of\s+(\d+)\s*-->/gi;
+
+/**
+ * 本机 MinerU 解析一份文件或 PDF 的一段页范围 → Markdown（材料索引用；不上传，绝不加 --remote）。
+ * file 建议是英文文件名的临时副本（Windows 上中文路径常因编码转换出错）。
+ * 4.x 输出自带页标记 `<!-- page N of M -->`（N 为文档绝对页码，2026-12-09 实测），原样返回由调用方切页；
+ * 2.x 输出没有页标记，逐页调用、按 pages 返回。
+ * 返回 {ok, markdown, pages:[{page, markdown}], engine, error}。tools 可注入（自检用）。
+ */
+export async function mineruMarkdown(file, { pages, tools, waitRetry = null } = {}) {
+  const t = tools || ocrTools();
+  if (!t.mineru) return { ok: false, error: '本机没有 MinerU' };
+  const work = path.join(HOME, 'mineru');
+  fs.mkdirSync(work, { recursive: true });
+  const major = await mineruMajor(t.mineru);
+  const gone = (p, dir = false) => { try { fs.rmSync(p, dir ? { recursive: true, force: true } : { force: true }); } catch { /* */ } };
+  if (major >= 4) {
+    await run(t.mineru, ['server', 'start'], { timeout: 60000, cwd: work });
+    // 输出路径必须是还不存在的（已存在的目录会报 Permission denied）；不给 -p ＝整份（图片不能带页码）
+    const out = path.join(path.dirname(file), `mm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.md`);
+    const args = ['parse', file, ...(pages ? ['-p', `${pages[0]}-${pages[1]}`] : []), '-o', out, '--wait', '540'];
+    let r = await run(t.mineru, args, { timeout: 620000, cwd: work });
+    for (let i = 0; i < 4 && /engine available|parse-server/i.test(`${r.stdout}\n${r.stderr}`); i++) { // 冷启动竞态，同 ocrPdf
+      if (waitRetry) waitRetry(i + 1);
+      await new Promise((res) => setTimeout(res, 20000));
+      r = await run(t.mineru, args, { timeout: 620000, cwd: work });
+    }
+    let md = '';
+    try { md = fs.readFileSync(out, 'utf8'); } catch { /* 没产出 */ }
+    gone(out);
+    return md.trim() ? { ok: true, markdown: tidyCjk(md), pages: null, engine: 'mineru', error: '' } : { ok: false, error: `MinerU 没有产出（${lastLines(r)}）`, engine: '', pages: null };
+  }
+  const outs = [];
+  for (const pg of pages ? Array.from({ length: pages[1] - pages[0] + 1 }, (_, i) => pages[0] + i) : [null]) {
+    const out = path.join(path.dirname(file), `mm-${Date.now().toString(36)}-${outs.length}`);
+    const r = await run(t.mineru, ['-p', file, '-o', out, '-m', 'ocr', '-l', 'ch', ...(pg ? ['-s', String(pg - 1), '-e', String(pg - 1)] : [])], { timeout: 600000, cwd: work });
+    const mds = fs.existsSync(out) ? (fs.statSync(out).isFile() ? [out] : walkFiles(out, (n) => n.endsWith('.md'))) : [];
+    const md = tidyCjk(mds.map((f) => fs.readFileSync(f, 'utf8')).join('\n'));
+    gone(out, true);
+    if (!md.trim()) return { ok: false, error: `MinerU 没有产出（${lastLines(r)}）`, engine: '', pages: null };
+    outs.push({ page: pg, markdown: md });
+  }
+  return { ok: true, markdown: '', pages: outs, engine: 'mineru', error: '' };
+}
+
+/** 把 4.x 带页标记的 Markdown 切成 {页码: 内容}；标记之前的引言并到第一页，没标记的段落接在上一页后面。 */
+export function splitPageMarkers(md) {
+  const out = {};
+  const text = String(md || '');
+  const marks = [...text.matchAll(PAGE_MARK)];
+  if (!marks.length) return null;
+  const lead = text.slice(0, marks[0].index).trim();
+  marks.forEach((m, i) => {
+    const end = i + 1 < marks.length ? marks[i + 1].index : text.length;
+    out[Number(m[1])] = `${i === 0 && lead ? `${lead}\n\n` : ''}${text.slice(m.index + m[0].length, end).trim()}`;
+  });
+  return out;
 }

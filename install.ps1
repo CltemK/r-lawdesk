@@ -97,13 +97,44 @@ function Install-AntigravityPlugin {
   Write-Utf8NoBom (Join-Path $agPluginDir 'plugin.json') ($pluginMeta | ConvertTo-Json -Depth 10)
   Write-Utf8NoBom (Join-Path $agPluginDir 'mcp_config.json') ($mcpCfg | ConvertTo-Json -Depth 10)
   Write-Utf8NoBom (Join-Path $agPluginDir 'hooks.json') ($hooksCfg | ConvertTo-Json -Depth 10)
-  Write-Host "已部署 Antigravity 插件：$agPluginDir" -ForegroundColor Green
+  # 挂载插件自带技能（skills/）到 Antigravity 插件目录，让纯 Antigravity 用户也能直接使用瘦身后的办案技能
+  $srcSkills = Join-Path $here "$pluginDirName\skills"
+  $dstSkills = Join-Path $agPluginDir 'skills'
+  if (Test-Path $srcSkills) {
+    if (Test-Path $dstSkills) {
+      $item = Get-Item $dstSkills -Force
+      if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        cmd /c rmdir "$dstSkills" | Out-Null
+      } else {
+        Remove-Item $dstSkills -Recurse -Force
+      }
+    }
+    try {
+      New-Item -ItemType Junction -Path $dstSkills -Target $srcSkills | Out-Null
+    } catch {
+      Copy-Item -Path $srcSkills -Destination $dstSkills -Recurse -Force
+    }
+  }
+  Write-Host "已部署 Antigravity 插件：$agPluginDir（含自带办案技能）" -ForegroundColor Green
   Write-Host '  重启 Antigravity（或刷新 MCP 服务）后，可在左侧栏或右侧辅助窗「+」菜单打开「律所工作台」。'
+}
+
+function Remove-AntigravityPlugin {
+  if (-not (Test-Path $agPluginDir)) { return $false }
+  $dstSkills = Join-Path $agPluginDir 'skills'
+  if (Test-Path $dstSkills) {
+    $item = Get-Item $dstSkills -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      cmd /c rmdir "$dstSkills" | Out-Null
+    }
+  }
+  Remove-Item $agPluginDir -Recurse -Force
+  return $true
 }
 
 if ($AntigravityOnly) {
   if ($Uninstall) {
-    if (Test-Path $agPluginDir) { Remove-Item $agPluginDir -Recurse -Force; Write-Host "已移除 Antigravity 插件：$agPluginDir" -ForegroundColor Green }
+    if (Remove-AntigravityPlugin) { Write-Host "已移除 Antigravity 插件：$agPluginDir" -ForegroundColor Green }
     else { Write-Host "未发现已安装的 Antigravity 插件：$agPluginDir" }
     exit 0
   }
@@ -152,9 +183,8 @@ if ($Uninstall) {
   Invoke-ZCli plugins marketplace remove $marketplaceId
 foreach ($l in @($startMenu, $desktopLnk)) { if (Test-Path $l) { Remove-Item $l -Force; Write-Host "已删除快捷方式：$l" } }
 [Environment]::SetEnvironmentVariable('LAWDESK_ZCODE_PATH', $null, 'User')
-  if (Test-Path $agPluginDir) {
-    Remove-Item $agPluginDir -Recurse -Force
-    Write-Host "已移除 Antigravity 插件：$agPluginDir"
+  if (Remove-AntigravityPlugin) {
+    Write-Host "已移除 Antigravity 插件：$agPluginDir" -ForegroundColor Green
   }
   Write-Host '卸载完成（案件库数据与 ~\.zcode\r-lawdesk 配置未动）。' -ForegroundColor Green
   exit 0

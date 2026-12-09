@@ -273,6 +273,11 @@ export function getConfig() {
     },
     // 首轮初稿护栏本机实测通过的时间（scripts/draft-try.mjs 写入）；''＝没验证过，draft_start 拒绝运行
     draft_guard_ok: typeof cfg.draft_guard_ok === 'string' ? cfg.draft_guard_ok : '',
+    // 工作台自带技能的停用与自定义（skill-overrides.mjs）：停用的技能名；自定义＝复制到用户级的那份技能的记录
+    bundled_skills_disabled: Array.isArray(cfg.bundled_skills_disabled) ? cfg.bundled_skills_disabled.filter((n) => typeof n === 'string' && n) : [],
+    bundled_skills_custom: cfg.bundled_skills_custom && typeof cfg.bundled_skills_custom === 'object' ? cfg.bundled_skills_custom : {},
+    // 是否已经首次接管过自带技能的停用状态（首次会把 ZCode 设置里已关的一并导入）
+    bundled_skills_synced: cfg.bundled_skills_synced === true,
     suggested_root: defaultLibraryRoot(),
     item_types: allItemTypes(envRoot || cfg.library_root || ''),
     ...effectiveToolProfile(envRoot || cfg.library_root || ''),
@@ -503,6 +508,21 @@ export function setConfig(patch) {
       cur.wechat = next;
     }
     if (patch.draft_guard_ok !== undefined) cur.draft_guard_ok = String(patch.draft_guard_ok || '');
+    // 自带技能停用清单：整表替换，去重去空
+    if (patch.bundled_skills_disabled !== undefined) {
+      cur.bundled_skills_disabled = [...new Set((Array.isArray(patch.bundled_skills_disabled) ? patch.bundled_skills_disabled : []).map((x) => String(x || '').trim()).filter(Boolean))];
+    }
+    if (patch.bundled_skills_synced !== undefined) cur.bundled_skills_synced = patch.bundled_skills_synced === true;
+    // 自带技能的自定义记录：逐技能合并，值为 null＝清掉这条记录
+    if (patch.bundled_skills_custom !== undefined && patch.bundled_skills_custom && typeof patch.bundled_skills_custom === 'object') {
+      const next = { ...(cur.bundled_skills_custom || {}) };
+      for (const [k, v] of Object.entries(patch.bundled_skills_custom)) {
+        if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(k)) continue;
+        if (v === null || v === undefined) delete next[k];
+        else if (v && typeof v === 'object') next[k] = { dir: String(v.dir || ''), at: String(v.at || ''), from_version: String(v.from_version || '') };
+      }
+      cur.bundled_skills_custom = next;
+    }
     if (patch.digest_dir !== undefined) {
       // 简报目录只登记不创建（归自动化任务所有）；''＝显式关闭
       const p = String(patch.digest_dir || '').trim();
@@ -1036,6 +1056,57 @@ function readCaseStateForWrite(root) {
 function writeCaseState(root, state) {
   state.last_writer = { actor: 'r-lawdesk', at: nowIso() };
   writeJsonAtomic(caseStatePath(root), state, { backup: true });
+}
+
+// 成果编号前缀，与 lawdesk-casebench 的 ARTIFACT_KINDS 一致
+const ARTIFACT_PREFIX = { research: 'RA', analysis: 'AA', draft: 'DR', final: 'FN', prep: 'PR' };
+
+function fileSha256(file) {
+  const h = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(1 << 20);
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (!n) break;
+      h.update(buf.subarray(0, n));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return h.digest('hex');
+}
+
+/** 登记一件成果到 _case_state.json.artifacts[]，与 lawdesk-casebench 的 `artifact register` 同形
+ *  （编号 PR-/RA-/… 经 sequences 高水位分配，不回收）。同类型同路径已登记过＝刷新哈希与日期，不重复编号——
+ *  工作台自己维护的成果（材料索引等）每次更新都走这里，不刷流水账。返回 {artifact_id, path, updated}。 */
+export function registerArtifact(root, { kind, file, title, harness = 'r-lawdesk' }) {
+  const prefix = ARTIFACT_PREFIX[kind];
+  if (!prefix) throw new UserError(`成果类型只能是 ${Object.keys(ARTIFACT_PREFIX).join(' / ')}`);
+  if (!fs.existsSync(file)) throw new UserError(`成果文件不存在：${file}`);
+  return withFileLock(caseStatePath(root), () => {
+    const st = readCaseStateForWrite(root);
+    if (!Array.isArray(st.artifacts)) st.artifacts = [];
+    if (!st.sequences || typeof st.sequences !== 'object') st.sequences = {};
+    const norm = (p) => String(p || '').replace(/\\/g, '/');
+    const rel = norm(path.relative(root, file));
+    const sha = fileSha256(file);
+    const key = `artifact_${prefix}`;
+    const exist = st.artifacts.find((a) => a && a.kind === kind && norm(a.path) === rel);
+    let id;
+    if (exist) {
+      id = exist.artifact_id;
+      Object.assign(exist, { title, sha256: sha, status: 'current', applicable_date: today(), updated_at: nowIso() });
+    } else {
+      const re = new RegExp(`^${prefix}-(\\d+)$`);
+      const mx = st.artifacts.reduce((m, a) => Math.max(m, Number((re.exec(String(a?.artifact_id || '')) || [])[1]) || 0), Number(st.sequences[key]) || 0);
+      id = `${prefix}-${String(mx + 1).padStart(4, '0')}`;
+      st.sequences[key] = mx + 1;
+      st.artifacts.push({ artifact_id: id, kind, title, path: rel, sha256: sha, inputs: [], applicable_date: today(), status: 'current', created_at: nowIso(), harness });
+    }
+    writeCaseState(root, st);
+    return { artifact_id: id, path: rel, updated: !!exist };
+  });
 }
 
 /** 真实日历日期校验（审计 A6：2026-02-31 / 2027-02-29 这类不存在的日期此前被原样收下；
