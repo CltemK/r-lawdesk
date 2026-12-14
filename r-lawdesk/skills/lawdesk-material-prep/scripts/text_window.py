@@ -7,8 +7,8 @@
     window 模式按字符窗口截取，并给出行号，便于回原件定位。
 
 用法：
-  python text_window.py count "D:/项目/**/MinerU_markdown_*.md" -k 质保金 -k 违约金
-  python text_window.py window 底稿/尽调文档-*.md -k 控制权 -k 提前归还 --width 300
+  python text_window.py count "D:/proj/**/MinerU_markdown_300878*.md" -k 反商业贿赂 -k 推广费
+  python text_window.py window raw/tongji-dd/004309-*.md -k 控制权 -k 提前归还 --width 300
   python text_window.py window 年报.md -k 在建工程 --strip-html --max 30
 """
 import argparse

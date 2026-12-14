@@ -14,28 +14,58 @@ import { draftLabel, draftsOfItem } from './mail.js';
 import { ensureWatchMaterials, materialsCard } from './materials.js';
 import { prepCard } from './prep.js';
 
-/** 沉浸页/事项页的工作区数据（事项清单 + 成果）：按 pid+rel 拉取，命中缓存直接用；
- *  未命中先渲染占位再异步补（renderSafe 重绘），刷新按钮/6 秒轮询不重拉（stale 由手动刷新清）。 */
+/** 沉浸页/事项页的工作区数据（事项清单 + 会话 + 材料 + 成果）：按 pid+rel 拉取，命中缓存直接用；
+ *  未命中先渲染占位再异步补（renderSafe 重绘）。
+ *  缓存超过 WS_STALE_MS 后，下一次渲染（6 秒轮询）在后台重取一次：取到之前照常显示旧数据，不闪「正在读取」。 */
+const WS_STALE_MS = 5000;
+// sessions：该项目全部会话（2026-12-09 起一并带回，找「前置工作」那条会话要用全量）；materials / prep：材料卡与前置工作卡的数据
+const wsOf = (pid, rel, r) => ({
+  pid, rel, kind: 'ok', items: r.items || [], outputs: r.outputs || [], at: Date.now(),
+  ...(Array.isArray(r.sessions) ? { sessions: r.sessions } : {}),
+  materials: r.materials || null, prep: r.prep || null,
+});
+let wsPending = null; // 在途的一次取数（首次加载或后台重取）；落地即清空——workspaceSettled 靠它判「取完没有」
+/** 记一笔在途取数（job 自身不拒绝）；落地后若是当前这一笔就把在途标记清掉。 */
+function trackWs(job) {
+  const p = job.finally(() => { if (wsPending === p) wsPending = null; });
+  wsPending = p;
+  return p;
+}
 async function loadWorkspace(pid, rel = '') {
   const ws = state.ws;
-  // 同一 pid+rel 已拿到或正在拿：直接复用（error 态不复用——下次渲染重试）
-  if (ws && ws.pid === pid && (ws.rel || '') === rel && (ws.kind === 'ok' || ws.kind === 'busy')) return ws;
   const rerender = () => renderSafe(() => { if (state.view === 'item') renderItemPage(); else if (state.view === 'proj') renderProjectPage(); });
+  if (ws && ws.pid === pid && (ws.rel || '') === rel) {
+    if (ws.kind === 'busy') return ws; // 正在拿：直接复用（error 态不复用——下面重试）
+    if (ws.kind === 'ok') {
+      // 会话清单从 2026-12-09 起只在这份数据里（不再看轮询的看板数据）：新开的、刚挂到事项的会话要跟着轮询及时出现，
+      // 项目页的会话卡、事项分组才不会停在上次进入时的样子（2026-12-10 修：此前一直复用到手动清缓存为止）
+      if (Date.now() - (ws.at || 0) < WS_STALE_MS || ws.refetching) return ws;
+      ws.refetching = true;
+      trackWs(call('project_workspace', { project: pid, item_rel: rel || undefined })
+        .then((r) => { if (state.ws !== ws) return; state.ws = wsOf(pid, rel, r); rerender(); }) // 期间已切走/被重拉：不覆盖
+        .catch(() => { ws.at = Date.now(); }) // 取不到：旧数据照常显示，过一阵再试
+        .finally(() => { ws.refetching = false; }));
+      return ws;
+    }
+  }
   state.ws = { pid, rel, kind: 'busy' };
   rerender();
-  try {
-    const r = await call('project_workspace', { project: pid, item_rel: rel || undefined });
-    // sessions：该项目全部会话（2026-12-09 起一并缓存，找「前置工作」那条会话要用全量）；materials / prep：材料卡与前置工作卡的数据
-    state.ws = {
-      pid, rel, kind: 'ok', items: r.items || [], outputs: r.outputs || [], at: Date.now(),
-      ...(Array.isArray(r.sessions) ? { sessions: r.sessions } : {}),
-      materials: r.materials || null, prep: r.prep || null,
-    };
-  } catch (e) {
-    state.ws = { pid, rel, kind: 'error', error: e.message };
-  }
-  rerender();
+  await trackWs((async () => {
+    try {
+      const r = await call('project_workspace', { project: pid, item_rel: rel || undefined });
+      state.ws = wsOf(pid, rel, r);
+    } catch (e) {
+      state.ws = { pid, rel, kind: 'error', error: e.message };
+    }
+    rerender();
+  })());
   return state.ws;
+}
+
+/** 等在途的工作区取数落地并重绘完（刚清过缓存、卡上还写着「正在读取…」就接着提示或断言时用）。
+ *  每轮等的是一个还没完成的 promise（wsPending 落地即清空）——对着已完成的 promise 空转会占死页面主线程。 */
+export async function workspaceSettled() {
+  while (wsPending) await wsPending;
 }
 
 /** 会话清单的全量来源：project_workspace 带回该项目全部会话（看板数据里每个项目只带最近 6 条）。 */

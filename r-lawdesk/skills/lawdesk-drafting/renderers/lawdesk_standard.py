@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Renderer：lawdesk_standard v2.0 —— 通用三轨专业法律文书排版引擎
+"""Renderer：lawdesk_standard v2.0 —— 三轨专业法律文书排版引擎
 
 支持三套轨道令牌（tokens/yc-{profile}.json）：
   - client     ：商业常法与高端客户交付体（思源黑体标题 + 仿宋正文 + 绛红/暗金 VI + 无竖线极简表 + Callout 重点框）
@@ -848,7 +848,7 @@ class Renderer:
         for k in meta_keys:
             self.para(f"{k}：{info[k]}", jc="center", no_indent=True, color=self._color("text", "222222"), sz=22, font_role="ui",
                       extra_ppr='<w:spacing w:before="0" w:after="100" w:line="300" w:lineRule="auto"/>')
-        self.para(self.t.get("signature", {}).get("default", ["〔律所名称〕"])[0], jc="center", no_indent=True, bold=True, color=self._color("primary", "8C3A32"), sz=24, font_role="heading",
+        self.para("〔律所名称〕", jc="center", no_indent=True, bold=True, color=self._color("primary", "8C3A32"), sz=24, font_role="heading",
                   extra_ppr='<w:spacing w:before="360" w:after="0" w:line="280" w:lineRule="auto"/>')
         self.pagebreak()
 
@@ -1200,7 +1200,7 @@ class Renderer:
                 body.remove(first)
 
         cp = self.doc.core_properties
-        cp.author = cp.last_modified_by = self.t.get("author", "")
+        cp.author = cp.last_modified_by = self.t.get("author", "Lawyer")
         cp.title = self.title
         cp.comments = cp.subject = cp.keywords = cp.category = ""
         now = dt.datetime.now()

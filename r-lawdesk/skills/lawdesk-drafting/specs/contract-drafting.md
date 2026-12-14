@@ -44,7 +44,7 @@ file_name: "{合同名称}_{我方或交易简称}_v{n}.docx"
 ## 5 渲染说明
 - 走 **`yc-contract` 合同交易轨**（`@profile contract`，黑体条标题 + 仿宋正文 + Times New Roman，跨机零崩版，无律所红头、无彩色框、无律所落款）；出厂跑 `verify.py --spec yc-contract --render 3`。
 - `# 合同名称`；当事人信息用 `@meta`（自动加粗甲方/乙方标签、保持原序并**首行缩进 2 字符**与正文对齐）；条用 `## 第一条 标的`，款用 `1.1 ` / `1.1.1 `（渲染器自动应用悬挂缩进垂直对齐）；价款/进度明细用细灰线规范商事表格；签署页用 `@pagebreak` + `@center （以下无正文，为《……》之签署页）` + **`@sign-party` 双栏无框签章网格**（左右栏以 `|` 分隔）。
-- 需要交付修订版时（修改对方稿），改用 contract-review 的修订模式，作者 `〔批注作者〕`。
+- 需要交付修订版时（修改对方稿），改用 contract-review 的修订模式，作者 `Lawyer`。
 
 ## 来源与变更
 - 原文：`legacy/ying-chu-legal-doc/SKILL.md` 适用范围与 6.6 合同类。

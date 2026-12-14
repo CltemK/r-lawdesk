@@ -223,31 +223,19 @@
     "width_cm": 8.2,
     "image_space_after_pt": 5,
     "lines": [
-      "地址 Add: 〔律所地址〕",
-      "〔Firm address in English〕"
+      "地址 Add: 武汉市武昌区中北路217号天风大厦二号楼6楼",
+      "6F, Tower 2, Tianfeng Building, No. 217 Zhongbei Road, Wuchang District, Wuhan, Hubei, P.R. China"
     ],
     "line_sz": 16,
     "line_color": "595959",
     "line_space_after_pt": 1.5,
-    "rule_primary": {
-      "color": "1A1A1A",
-      "sz": 12,
-      "space": 3
-    },
-    "rule_accent": {
-      "color": "8C8C8C",
-      "sz": 4,
-      "space": 1
-    }
+    "rule_primary": { "color": "1A1A1A", "sz": 12, "space": 3 },
+    "rule_accent": { "color": "8C8C8C", "sz": 4, "space": 1 }
   },
   "running_head": {
-    "image": "assets/firm-logo-wide.png",
+    "image": "assets/yingchu-logo-wide.png",
     "width_cm": 2.4,
-    "rule": {
-      "color": "595959",
-      "sz": 4,
-      "space": 1
-    },
+    "rule": { "color": "595959", "sz": 4, "space": 1 },
     "label_color": "1A1A1A",
     "label_sz": 18,
     "en_color": "666666",

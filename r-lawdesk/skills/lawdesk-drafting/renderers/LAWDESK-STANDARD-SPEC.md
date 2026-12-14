@@ -1,4 +1,4 @@
-# 通用专业法律文书视觉与版式规范 v2.1（三轨极简黑白灰）
+# 专业法律文书视觉与版式规范 v2.1（三轨极简黑白灰）
 
 本规范由 `renderers/lawdesk_standard.py` v2.0 执行，由 `renderers/verify.py --spec yc-client|yc-litigation|yc-contract` 逐项审计。三套令牌分别沉淀于 `renderers/tokens/`。
 

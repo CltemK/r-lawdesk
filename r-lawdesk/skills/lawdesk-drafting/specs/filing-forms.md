@@ -40,5 +40,5 @@ file_name: "{文书名}_{委托人简称}.docx"
 - 《盖章签字及补充材料清单》：逐份列明需盖章、签字的文书及位置；需客户补充的证据与身份材料（营业执照复印件、法定代表人身份证复印件、律师执业证及所函等）；用 lawdesk_standard 生成，表格列“材料 ｜ 需要的动作 ｜ 份数 ｜ 责任方 ｜ 状态”。
 
 ## 来源与变更
-- 0.1.0：由一套民事立案材料技能的 Filing Instrument Templates 迁入。
-- 通用版：授权委托书与证据目录模板已作素版化处理（去律所页眉图与律所名文字，律所名以〔律所名称〕占位符呈现）；送达地址确认书无模板时按第 2 节结构用 lawdesk_standard 排版。
+- 完整原文：`legacy/china-civil-filing-materials/SKILL.md`（Core Workflow、Litigation/Enforcement Filing Package、Final Checks）。
+- 0.1.0：由 china-civil-filing-materials 的 Filing Instrument Templates 迁入。

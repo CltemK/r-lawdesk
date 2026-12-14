@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""style_guard v2.0 —— 中文法律写作去 AI 味与体例统一检测引擎。
+"""style_guard v2.5 —— 中文法律写作去 AI 味与体例统一检测引擎。
 
 架构：单一检测引擎（无外部依赖，纯 Python 标准库，不联网、不上传文本）。
 四档 profile，与 style/00-目标识别.md 与 style/03-去AI味守则.md 一一对应：
@@ -20,8 +20,13 @@
   python style_guard.py <文件> --quiet          # 精简输出
   python style_guard.py <文件> --gate 40        # 指定分数闸门（默认 40）
   python style_guard.py <文件> --score-only     # 退出码仅判分数，不判纪律项
+  python style_guard.py <文件> --rename-candidates  # 只输出称谓/同义重命名候选 JSON
+  python style_guard.py <文件> --review review.json --json  # 并入模型复核结果
 
-退出码：0 = 通过；1 = 分数超过闸门 或 纪律项存在超限（--score-only 时仅判分数）；2 = 读取失败。
+X = 非 AI 判据（不据此改稿）；F = 模型指纹（仅参照）。二者均不计分，
+也不改变 dna_check 的 hard/ref 纪律。语义候选只供模型复核，不自动统一称谓。
+
+退出码：0 = 通过；1 = 分数超过闸门 或 纪律项存在超限（--score-only 时仅判分数）；2 = 读取/复核文件失败。
 """
 
 from __future__ import annotations
@@ -53,6 +58,15 @@ _RHYTHM_CAP = 24.0
 _VOCAB_CAP = 18.0
 _VOCAB_FLOOR = 3.0
 _VOCAB_SLOPE = 0.6
+
+_RENAME_SCHEMA = "style-guard-rename-candidates/v1"
+_REVIEW_SCHEMA = "style-guard-review/v1"
+_MAX_RENAME_CANDIDATES = 50
+_MAX_RENAME_OCCURRENCES = 5
+_RENAME_VERDICTS = {"same_entity", "same_concept", "distinct", "uncertain"}
+_RENAME_ACTIONS = {"keep", "align", "manual"}
+_MODEL_FINGERPRINT_KEYS = {"model_dialect"}
+_X_REVIEWABLE_KEYS = {"rule_of_three", "self_qa", "formulaic_headings", "transition_cluster"}
 
 _HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z'\-]*")
@@ -241,6 +255,248 @@ def paragraphs(text: str) -> list[str]:
         b = block.strip()
         if b and char_count(b) >= 8:
             out.append(b)
+    return out
+
+
+# ============================================================================
+# 称谓变化候选与人工/模型复核（只提候选，不在本地作语义归并）
+# ============================================================================
+
+_ALIAS_DEF_RE = re.compile(
+    r"(?P<full>[\u3400-\u9fffA-Za-z0-9·\-]{2,50}?"
+    r"(?:有限责任公司|股份有限公司|有限公司|公司|集团|人民法院|仲裁委员会|律师事务所|合同|协议|项目))"
+    r"[（(]\s*(?:以下简称|下称|简称|以下称)\s*[“\"「]?"
+    r"(?P<alias>[\u3400-\u9fffA-Za-z0-9·\-]{1,30}?)[”\"」]?\s*[）)]"
+)
+_TITLE_ALIAS_RE = re.compile(
+    r"《(?P<full>[^》\n]{2,60})》\s*[（(]\s*(?:以下简称|下称|简称|以下称)\s*"
+    r"[“\"「]?(?P<alias>[\u3400-\u9fffA-Za-z0-9·\-]{1,30}?)[”\"」]?\s*[）)]"
+)
+_RENAME_RE = re.compile(
+    r"(?P<old>[^，。；：\n（）()“”\"]{2,40}?)(?:更名为|改称|现名为|现称为)"
+    r"[“\"「]?(?P<new>[\u3400-\u9fffA-Za-z0-9·\-]{1,40}?)[”\"」]?(?=[，。；：\n]|$)"
+)
+_ENTITY_RE = re.compile(
+    r"[\u3400-\u9fffA-Za-z0-9·\-]{2,40}?"
+    r"(?:有限责任公司|股份有限公司|有限公司|公司|集团|人民法院|仲裁委员会|律师事务所)"
+)
+_ENTITY_SUFFIX_RE = re.compile(
+    r"(?:有限责任公司|股份有限公司|有限公司|公司|集团|人民法院|仲裁委员会|律师事务所)$"
+)
+_PARTY_PREFIX_RE = re.compile(
+    r"^(?:原告|被告|第三人|申请人|被申请人|上诉人|被上诉人|答辩人|委托人|受托人)[与和及]?"
+)
+
+
+def _clean_candidate_term(term: str) -> str:
+    term = term.strip(" \t，。；：、（）()《》“”\"'")
+    term = _PARTY_PREFIX_RE.sub("", term)
+    term = re.sub(r"(?:随后|后来|嗣后)$", "", term)
+    for sep in ("依据", "根据", "由"):
+        if sep in term:
+            term = term.rsplit(sep, 1)[-1]
+    return term.strip(" \t，。；：、（）()《》“”\"'")
+
+
+def _entity_core(term: str) -> str:
+    return _ENTITY_SUFFIX_RE.sub("", term).strip()
+
+
+def _rename_occurrences(paras: list[str], term_a: str, term_b: str) -> list[dict]:
+    occurrences: list[dict] = []
+    for p_no, para in enumerate(paras, 1):
+        if term_a not in para and term_b not in para:
+            continue
+        sentence_no = 0
+        for s_no, sent in enumerate(split_sentences(para), 1):
+            if term_a in sent or term_b in sent:
+                sentence_no = s_no
+                break
+        occurrences.append({
+            "paragraph": p_no,
+            "sentence": sentence_no or None,
+            "context": para[:260],
+        })
+        if len(occurrences) >= _MAX_RENAME_OCCURRENCES:
+            break
+    return occurrences
+
+
+def extract_rename_candidates(text: str, fmt: str = "text") -> dict:
+    """抽取可能的同义重命名/称谓变化，不断言候选双方指向同一对象。"""
+    raw = strip_page_furniture(text[:_SCAN_CAP])
+    prose = strip_markup(protect_spans(raw))
+    paras = paragraphs(prose)
+    pairs: list[tuple[str, str, str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(a: str, b: str, rule: str, direction: str = "undetermined") -> None:
+        a, b = _clean_candidate_term(a), _clean_candidate_term(b)
+        if not (2 <= len(a) <= 60 and 1 <= len(b) <= 40) or a == b:
+            return
+        key = (a, b)
+        if key in seen or (b, a) in seen:
+            return
+        seen.add(key)
+        pairs.append((a, b, rule, direction))
+
+    for match in _ALIAS_DEF_RE.finditer(prose):
+        add(match.group("full"), match.group("alias"), "explicit_defined_alias", "a_to_b")
+    for match in _TITLE_ALIAS_RE.finditer(prose):
+        add(match.group("full"), match.group("alias"), "explicit_defined_alias", "a_to_b")
+    for match in _RENAME_RE.finditer(prose):
+        add(match.group("old"), match.group("new"), "explicit_rename", "a_to_b")
+
+    # 未明示定义的全称变体只作为候选。核心名称过短或互相不包含时不配对。
+    entities = list(dict.fromkeys(_clean_candidate_term(m.group(0)) for m in _ENTITY_RE.finditer(prose)))
+    entities = [e for e in entities if len(e) >= 4]
+    for i, a in enumerate(entities):
+        core_a = _entity_core(a)
+        for b in entities[i + 1:]:
+            core_b = _entity_core(b)
+            if min(len(core_a), len(core_b)) < 2 or core_a == core_b:
+                continue
+            if core_a in core_b or core_b in core_a:
+                add(a, b, "possible_entity_name_variant")
+
+    candidates: list[dict] = []
+    for a, b, rule, direction in pairs[:_MAX_RENAME_CANDIDATES]:
+        candidates.append({
+            "candidate_id": "RC%04d" % (len(candidates) + 1),
+            "candidate_type": "unknown",
+            "term_a": a,
+            "term_b": b,
+            "detection_rule": rule,
+            "direction": direction,
+            "occurrences": _rename_occurrences(paras, a, b),
+            "needs_model_review": True,
+        })
+    return {
+        "schema_version": _RENAME_SCHEMA,
+        "format": fmt,
+        "candidates": candidates,
+        "truncated": len(pairs) > _MAX_RENAME_CANDIDATES,
+        "review_protocol": {
+            "verdict": sorted(_RENAME_VERDICTS),
+            "action": sorted(_RENAME_ACTIONS),
+            "rule": "只按上下文判断；distinct=keep，uncertain=manual；align 时 canonical 只能是原候选词。",
+        },
+    }
+
+
+def load_review(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("无法读取复核文件：%s" % exc) from exc
+    if not isinstance(data, dict):
+        raise ValueError("复核文件必须是 JSON 对象")
+    schema = data.get("schema_version")
+    if schema is not None and schema != _REVIEW_SCHEMA:
+        raise ValueError("不支持的复核文件 schema_version：%s" % schema)
+    for key in ("rename_reviews", "pattern_reviews"):
+        if key in data and not isinstance(data[key], list):
+            raise ValueError("%s 必须是数组" % key)
+    return data
+
+
+def apply_rename_review(candidates: dict, review: dict) -> dict:
+    """校验并合并模型复核；不改写正文，也不接受候选词之外的新规范称谓。"""
+    if candidates.get("schema_version") != _RENAME_SCHEMA:
+        raise ValueError("候选文件 schema_version 不正确")
+    entries = (review or {}).get("rename_reviews", [])
+    by_id = {c["candidate_id"]: c for c in candidates.get("candidates", [])}
+    if len(by_id) != len(candidates.get("candidates", [])):
+        raise ValueError("候选 ID 重复")
+    out = json.loads(json.dumps(candidates, ensure_ascii=False))
+    out_by_id = {c["candidate_id"]: c for c in out["candidates"]}
+    seen: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("rename_reviews 的每一项必须是对象")
+        cid = entry.get("candidate_id")
+        if cid not in by_id or cid in seen:
+            raise ValueError("未知或重复的候选 ID：%s" % cid)
+        seen.add(cid)
+        verdict, action = entry.get("verdict"), entry.get("action")
+        reason = str(entry.get("reason") or "").strip()
+        if verdict not in _RENAME_VERDICTS or action not in _RENAME_ACTIONS:
+            raise ValueError("候选 %s 的 verdict/action 不合法" % cid)
+        if not reason:
+            raise ValueError("候选 %s 缺少复核理由" % cid)
+        if verdict == "distinct" and action != "keep":
+            raise ValueError("候选 %s 判为 distinct 时只能 keep" % cid)
+        if verdict == "uncertain" and action != "manual":
+            raise ValueError("候选 %s 判为 uncertain 时必须 manual" % cid)
+        if action == "align" and verdict not in ("same_entity", "same_concept"):
+            raise ValueError("候选 %s 只有同一对象/概念才可 align" % cid)
+        canonical = entry.get("canonical")
+        candidate = by_id[cid]
+        if action == "align" and canonical not in (candidate["term_a"], candidate["term_b"]):
+            raise ValueError("候选 %s 的 canonical 必须取自原候选词" % cid)
+        out_by_id[cid]["review"] = {
+            "verdict": verdict,
+            "action": action,
+            "canonical": canonical if action == "align" else None,
+            "reason": reason,
+        }
+    findings: list[dict] = []
+    for candidate in out["candidates"]:
+        result = candidate.get("review")
+        if not result or result["action"] == "keep":
+            continue
+        findings.append({
+            "candidate_id": candidate["candidate_id"],
+            "grade": "B" if result["action"] == "align" else "H",
+            "term_a": candidate["term_a"],
+            "term_b": candidate["term_b"],
+            "occurrences": candidate["occurrences"],
+            **result,
+        })
+    out["findings"] = findings
+    out["reviewed_count"] = len(seen)
+    return out
+
+
+def apply_pattern_grades(patterns: dict, review_entries: list[dict]) -> dict:
+    """X/F 只改变 AI 味评分证据属性，不触碰 DNA hard/ref。"""
+    seen: set[str] = set()
+    for entry in review_entries:
+        if not isinstance(entry, dict):
+            raise ValueError("pattern_reviews 的每一项必须是对象")
+        key, grade = entry.get("key"), entry.get("grade")
+        reason = str(entry.get("reason") or "").strip()
+        if key in seen or key not in patterns:
+            raise ValueError("未知或重复的模式键：%s" % key)
+        seen.add(key)
+        if not reason:
+            raise ValueError("模式 %s 缺少分级理由" % key)
+        if grade == "F" and key not in _MODEL_FINGERPRINT_KEYS:
+            raise ValueError("模式 %s 不属于可标 F 的模型指纹" % key)
+        if grade == "X" and key not in _X_REVIEWABLE_KEYS:
+            raise ValueError("模式 %s 不允许以 X 排除；请逐条修改规则而非绕过" % key)
+        if grade not in ("X", "F"):
+            raise ValueError("模式 %s 的 grade 只能为 X 或 F" % key)
+        patterns[key]["grade"] = grade
+        patterns[key]["review_reason"] = reason
+    return patterns
+
+
+def detect_non_signals(raw: str) -> dict:
+    """X：这些表面形式自身不是 AI 证据，且不进入 patterns/评分。"""
+    ordinal = len(re.findall(r"(?m)^\s*(?:#{1,6}\s*)?(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）)", raw))
+    questions = len(re.findall(r"[^。！？\n]{2,80}？", raw))
+    out: dict[str, dict] = {}
+    if ordinal:
+        out["ordinal_headings"] = {
+            "label": "序数标题（X：非 AI 判据）", "grade": "X", "count": ordinal,
+            "reason": "标题编号只受体例和清晰度约束，不据此判断作者或改稿。",
+        }
+    if questions:
+        out["question_sentences"] = {
+            "label": "设问/疑问句（X：非 AI 判据）", "grade": "X", "count": questions,
+            "reason": "问句本身不计分；只有另命中具体机械模式时才按该模式评价。",
+        }
     return out
 
 
@@ -1386,7 +1642,7 @@ _DECISIVE = {
 _STRONG = {
     "significance", "hollow_nouns", "formulaic_tail", "signpost",
     "opener_cliche", "forbidden", "sycophantic", "degenerate_repetition",
-    "vague_attribution", "model_dialect", "ai_vocab",
+    "vague_attribution", "ai_vocab",
     "consult_jargon", "colon_label_abuse", "robotic_cadence",
     "cross_section_repetition", "template_echo", "minimalist_aphorism",
     "colloquial_register", "net_risk_jargon", "imperative_tone",
@@ -1452,7 +1708,7 @@ def score(result: dict, chars: int, burst: dict, promono: dict) -> dict:
     for key, val in result.items():
         if key.startswith("_") or not isinstance(val, dict):
             continue
-        if key in _STYLE_ONLY:
+        if key in _STYLE_ONLY or val.get("grade") in ("X", "F"):
             continue
         if key in _RHYTHM:
             rhythm_flags += 1
@@ -1591,7 +1847,7 @@ def _split_forbidden_buckets(
 
 
 def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
-            fmt: str = "text", meta: dict | None = None) -> dict:
+            fmt: str = "text", meta: dict | None = None, review: dict | None = None) -> dict:
     raw = strip_page_furniture(text[:_SCAN_CAP])
     prose = strip_markup(protect_spans(raw))
     sents = split_sentences(prose)
@@ -1670,6 +1926,9 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
     put("ai_vocab", detect_ai_vocab(prose), "AI 空心大词")
     put("formal_register", detect_formal_register(prose), "正式语域词（仅报告）")
     put("model_dialect", detect_model_dialect(prose), "模型方言词聚类")
+    if "model_dialect" in result:
+        result["model_dialect"]["grade"] = "F"
+        result["model_dialect"]["review_reason"] = "只作模型语言指纹参照，不据此反推作者或模型，不计入 AI 味评分。"
     put("promotional", detect_promotional(prose), "宣传腔/营销词")
     put("significance", detect_significance(prose), "意义夸大")
     put("vague_attribution", detect_vague_attribution(prose), "模糊归因")
@@ -1689,6 +1948,9 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
     put("degenerate_repetition", detect_degenerate_repetition(prose, raw), "退化重复")
     put("bullet_abuse", detect_bullet_abuse(raw, len(paras)), "清单滥用")
     put("forbidden", detect_forbidden(prose, general_forbidden), "禁用/高风险表达")
+
+    if review and review.get("pattern_reviews"):
+        apply_pattern_grades(result, review["pattern_reviews"])
 
     # 应用豁免额
     for key, allowance in _EXEMPT.items():
@@ -1761,17 +2023,31 @@ def analyse(text: str, profile_key: str, forbidden: list[tuple[str, str, str]],
                              "samples": [f"Markdown 构件残留 {md['count']} 处"]}
 
     sc = score(result, chars, burst, promono)
+    sc["excluded"] = {
+        grade: sorted(k for k, v in result.items() if isinstance(v, dict) and v.get("grade") == grade)
+        for grade in ("X", "F")
+    }
     metrics["ai_tell_score"] = sc["score"]
     metrics["ai_tell_band"] = sc["band"]
     metrics["patterns_flagged"] = len([k for k in result if not k.startswith("_")])
     metrics.update(confidence(chars, sc["families"]))
 
-    return {
+    output = {
         "patterns": result,
         "metrics": metrics,
         "_dna": dna_check(prose, metrics, profile_key),
         "_score": sc,
+        "non_signals": detect_non_signals(raw),
     }
+    if review and review.get("rename_reviews"):
+        reviewed = apply_rename_review(extract_rename_candidates(text, fmt), review)
+        output["semantic_findings"] = reviewed["findings"]
+        output["rename_review_summary"] = {
+            "reviewed": reviewed["reviewed_count"],
+            "findings": len(reviewed["findings"]),
+            "candidates": len(reviewed["candidates"]),
+        }
+    return output
 
 
 def render(result: dict, quiet: bool = False) -> str:
@@ -1790,14 +2066,35 @@ def render(result: dict, quiet: bool = False) -> str:
         lines.append("命中模式（%d）：" % len(pats))
         for k, v in sorted(pats.items(),
                            key=lambda x: -(x[1].get("count") or 0)):
-            tag = " [仅报告]" if k in _STYLE_ONLY else ""
+            grade = v.get("grade")
+            tag = " [X 非AI判据]" if grade == "X" else (" [F 模型指纹仅参照]" if grade == "F" else (" [仅报告]" if k in _STYLE_ONLY else ""))
             lines.append("  · %s%s｜%s 处" % (v.get("label", k), tag, v.get("count")))
+            if not quiet and v.get("review_reason"):
+                lines.append("      %s" % v["review_reason"])
             if not quiet:
                 for s in (v.get("samples") or [])[:3]:
                     lines.append("      %s" % s)
     else:
         lines.append("命中模式：无")
     lines.append("")
+
+    non_signals = result.get("non_signals", {})
+    if non_signals:
+        summary = "；".join("%s %d 处" % (v["label"], v["count"]) for v in non_signals.values())
+        lines.append("X 非 AI 判据（不计分、不单独作为改稿依据）：%s" % summary)
+        lines.append("")
+
+    findings = result.get("semantic_findings", [])
+    if findings:
+        lines.append("称谓/同义重命名语义复核（%d 项，不自动改正文）：" % len(findings))
+        for item in findings[:5]:
+            lines.append("  · [%s] %s ↔ %s：%s" % (
+                item["grade"], item["term_a"], item["term_b"], item["reason"]))
+            if not quiet and item.get("canonical"):
+                lines.append("      建议统一为：%s（须经律师确认）" % item["canonical"])
+        if len(findings) > 5:
+            lines.append("  · 其余 %d 项见 JSON" % (len(findings) - 5))
+        lines.append("")
 
     dna = result["_dna"]
     hard, ref = dna["hard_failures"], dna["ref_deviations"]
@@ -1821,13 +2118,13 @@ def render(result: dict, quiet: bool = False) -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:  # noqa: BLE001
         pass
 
-    ap = argparse.ArgumentParser(description="中文法律写作去 AI 味与体例统一检测引擎 v2.0")
+    ap = argparse.ArgumentParser(description="中文法律写作去 AI 味与体例统一检测引擎 v2.5")
     ap.add_argument("path", help="待检文件（.md/.txt/.docx/.html）")
     ap.add_argument("--profile", default="client",
                     choices=sorted(PROFILES),
@@ -1841,7 +2138,11 @@ def main() -> int:
                     help="分数闸门：超过此值返回 1（默认 40）")
     ap.add_argument("--score-only", action="store_true",
                     help="退出码仅判分数，不因体例纪律项超限返回 1")
-    args = ap.parse_args()
+    ap.add_argument("--rename-candidates", action="store_true",
+                    help="只输出称谓/同义重命名候选 JSON，不执行评分")
+    ap.add_argument("--review", metavar="FILE",
+                    help="读取模型复核 JSON（rename_reviews / pattern_reviews）")
+    args = ap.parse_args(argv)
 
     path = Path(args.path)
     if not path.exists():
@@ -1856,11 +2157,23 @@ def main() -> int:
         sys.stdout.write(clean_text(text))
         return 0
 
-    fmt = {"md": "markdown", "markdown": "markdown",
-           "txt": "text", "docx": "docx", "docm": "docx",
-           "html": "html", "htm": "html"}.get(path.suffix.lower().lstrip("."), "text")
-    forbidden = [] if args.no_forbidden else load_forbidden(Path(args.forbidden))
-    result = analyse(text, args.profile, forbidden, fmt, meta=meta)
+    try:
+        review = load_review(Path(args.review)) if args.review else None
+        fmt = {"md": "markdown", "markdown": "markdown",
+               "txt": "text", "docx": "docx", "docm": "docx",
+               "html": "html", "htm": "html"}.get(path.suffix.lower().lstrip("."), "text")
+        if args.rename_candidates:
+            candidates = extract_rename_candidates(text, fmt=fmt)
+            if review:
+                candidates = apply_rename_review(candidates, review)
+            print(json.dumps(candidates, ensure_ascii=False, indent=2))
+            return 0
+
+        forbidden = [] if args.no_forbidden else load_forbidden(Path(args.forbidden))
+        result = analyse(text, args.profile, forbidden, fmt, meta=meta, review=review)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:

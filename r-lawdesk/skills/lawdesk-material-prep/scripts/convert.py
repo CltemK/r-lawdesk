@@ -15,7 +15,7 @@
 
 用法：
   python3 convert.py <案件根或目录> [--csv 材料清单.csv] [--only 相对路径关键字] [--dpi 150]
-  输出：<案件根>/90_转换件/<原件相对路径>.md（常法：root 传事项文件夹，转换件落事项内 90_转换件）（镜像目录结构）
+  输出：<案件根>/90 - ⚙️ 转换件/<原件相对路径>.md（镜像目录结构）
 """
 from __future__ import annotations
 
@@ -137,7 +137,7 @@ def main():
     ap.add_argument("--dpi", type=int, default=150)
     a = ap.parse_args()
     root = Path(a.root).expanduser().resolve()
-    conv_name = "90_转换件"
+    conv_name = "90 - ⚙️ 转换件"
     mj = root / "matter.json"
     if mj.exists():
         conv_name = json.loads(mj.read_text(encoding="utf-8")).get("layout", {}).get("dirs", {}).get("converted", conv_name)

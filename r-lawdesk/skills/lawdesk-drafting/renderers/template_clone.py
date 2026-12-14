@@ -91,7 +91,7 @@ def replace_in_paragraph(p, mapping):
 
 
 def make_table(rows, width, rpr):
-    """升级为通用无竖线极简商业表：语义列宽 + cantSplit 防腰斩 + 暗金表头底线 + 斑马纹。"""
+    """升级为律所 VI 无竖线极简商业表：语义列宽 + cantSplit 防腰斩 + 暗金表头底线 + 斑马纹。"""
     import math
     from docx.oxml import parse_xml
     from docx.oxml.ns import nsdecls

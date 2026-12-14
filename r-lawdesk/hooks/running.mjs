@@ -51,7 +51,7 @@ try {
   const cwd = pickCwd(payload);
   const preview = typeof payload.prompt === 'string' ? payload.prompt
     : typeof payload.lastUserInput === 'string' ? payload.lastUserInput : '';
-  if (sid) {
+  if (sid && process.env.LAWDESK_HEADLESS !== '1') {
     if (mode === 'start') markRunning(sid, cwd, preview);
     else if (mode === 'stop') markFinished(sid, cwd); // 跑完 → 运行完未读，打开对应会话后清除
   }
