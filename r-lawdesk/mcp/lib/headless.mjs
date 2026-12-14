@@ -51,16 +51,111 @@ function builtinProviderConfig(root) {
   return '';
 }
 
-/** 个人 provider 配置的原样副本（CLI 取「排第一」的模型＝桌面端当前默认）。读不到写空壳，CLI 走默认模型。 */
-function personalProviderConfig(dataDir) {
+/** 解析模型引用：支持 "providerId/modelId" 或 { providerId, modelId }。 */
+export function parseModelRef(model) {
+  if (!model) return null;
+  if (typeof model === 'object') {
+    const providerId = String(model.providerId || '').trim();
+    const modelId = String(model.modelId || '').trim();
+    return providerId && modelId ? { providerId, modelId } : null;
+  }
+  const s = String(model).trim();
+  const i = s.indexOf('/');
+  if (i <= 0 || i === s.length - 1) return null;
+  const providerId = s.slice(0, i).trim();
+  const modelId = s.slice(i + 1).trim();
+  return providerId && modelId ? { providerId, modelId } : null;
+}
+
+/**
+ * 列出无头 CLI 可用的模型（来自 ZCode 的 v2/provider_config.json，仅含已配置 API Key 且未停用的模型；
+ * 跳过 account:* 登录态提供商——无头 CLI 的 Provider Registry 里没有它）。绝不返回任何 API Key。
+ */
+const zcodeDataDir = (override) => override || (process.env.LAWDESK_ZCODE_DATA_DIR || '').trim() || path.dirname(path.dirname(tasksDbFile()));
+
+const PLAN_LABELS = {
+  'builtin:bigmodel-coding-plan': '智谱 GLM 个人套餐',
+  'builtin:zai-coding-plan': 'Z.AI 个人套餐',
+  'builtin:bigmodel-start-plan': '智谱 Start 套餐',
+  'builtin:zai-start-plan': 'Z.AI Start 套餐',
+};
+
+function detectAccountPlans(dir) {
+  try {
+    const cpc = JSON.parse(fs.readFileSync(path.join(dir, 'v2', 'coding-plan-cache.json'), 'utf8'));
+    const items = cpc?.entryStatus?.items || {};
+    return Object.entries(items)
+      .filter(([, v]) => v?.status === 'available')
+      .map(([k]) => PLAN_LABELS[k] || k);
+  } catch {
+    return [];
+  }
+}
+
+export function listHeadlessModels(dataDir) {
+  try {
+    const dir = zcodeDataDir(dataDir);
+    const account_plans = detectAccountPlans(dir);
+    const cfg = JSON.parse(fs.readFileSync(path.join(dir, 'v2', 'provider_config.json'), 'utf8'));
+    const c = cfg?.config || {};
+    const rules = Array.isArray(c.providerConfigRules?.providerRules) ? c.providerConfigRules.providerRules : [];
+    const byId = new Map(rules.map((r) => [r.providerId, r]));
+    const order = [...(Array.isArray(c.providerOrder) ? c.providerOrder : []), ...rules.map((r) => r.providerId)];
+    const seenProv = new Set();
+    const disabled = new Set();
+    for (const k of ['providerModelRules', 'manualProviderModelRules']) {
+      for (const mr of c.modelConfigRules?.[k] || []) {
+        if (mr?.config?.enabled === false && mr.providerId && mr.modelId) disabled.add(`${mr.providerId}\0${mr.modelId}`);
+      }
+    }
+    const models = [];
+    for (const pid of order) {
+      if (!pid || seenProv.has(pid) || String(pid).startsWith('account:')) continue;
+      seenProv.add(pid);
+      const r = byId.get(pid);
+      if (!r || !String(r.config?.access?.apiKey || '').trim()) continue;
+      const pName = String(r.providerName || pid).trim();
+      const rawModels = [...(Array.isArray(r.config?.modelOrder) ? r.config.modelOrder : []), ...(Array.isArray(r.config?.personalModelIds) ? r.config.personalModelIds : [])];
+      const seenMod = new Set();
+      for (const mid of rawModels) {
+        const m = String(mid || '').trim();
+        if (!m || seenMod.has(m) || disabled.has(`${pid}\0${m}`)) continue;
+        seenMod.add(m);
+        models.push({ id: `${pid}/${m}`, providerId: pid, providerName: pName, modelId: m, label: `${pName} / ${m}`, isDefault: models.length === 0 });
+      }
+    }
+    return { default: models[0] || null, models, account_plans };
+  } catch {
+    return { default: null, models: [], account_plans: [] };
+  }
+}
+
+/** 个人 provider 配置副本（CLI 取「排第一」的模型＝桌面端当前默认；传 model 时把所选模型排到首位）。读不到写空壳，CLI 走默认模型。 */
+function personalProviderConfig(dataDir, model = null) {
   const out = path.join(HOME, 'headless-model.json');
   fs.mkdirSync(HOME, { recursive: true });
+  const sel = parseModelRef(model);
   try {
-    fs.writeFileSync(out, fs.readFileSync(path.join(dataDir, 'v2', 'provider_config.json')));
+    const raw = fs.readFileSync(path.join(dataDir, 'v2', 'provider_config.json'), 'utf8');
+    if (sel) {
+      const cfg = JSON.parse(raw);
+      const c = cfg.config || (cfg.config = {});
+      const rules = Array.isArray(c.providerConfigRules?.providerRules) ? c.providerConfigRules.providerRules : [];
+      const rule = rules.find((r) => r.providerId === sel.providerId);
+      if (rule) {
+        rule.config = { ...(rule.config || {}) };
+        rule.config.modelOrder = [sel.modelId, ...(Array.isArray(rule.config.modelOrder) ? rule.config.modelOrder : []).filter((m) => m !== sel.modelId)];
+        c.providerOrder = [sel.providerId, ...(Array.isArray(c.providerOrder) ? c.providerOrder : []).filter((p) => p !== sel.providerId)];
+        fs.writeFileSync(out, JSON.stringify(cfg), 'utf8');
+        return { file: out, applied: { providerId: sel.providerId, providerName: rule.providerName || sel.providerId, modelId: sel.modelId } };
+      }
+    }
+    fs.writeFileSync(out, raw, 'utf8');
+    return { file: out, applied: null };
   } catch {
     fs.writeFileSync(out, JSON.stringify({ schemaVersion: 1, config: {} }), 'utf8');
+    return { file: out, applied: null };
   }
-  return out;
 }
 
 /** 进程还活着吗（detached 子进程退出后 pid 不再可探）。 */
@@ -70,29 +165,31 @@ export function pidAlive(pid) {
 }
 
 /**
- * 后台起一轮无头会话。返回 {ok, pid, log, error}。
+ * 后台起一轮无头会话。返回 {ok, pid, log, model?, error}。
+ * model：可选，"providerId/modelId" 或 { providerId, modelId }；留空用桌面端默认模型。
  * extraEnv：调用方的标记（如 LAWDESK_DRAFT），钩子据此限制本会话。omitEnv：排查用，去掉指定变量。spawnImpl 可注入（自检）。
  */
-export function startHeadless({ prompt, cwd, extraEnv = {}, logName = 'headless-run.log', omitEnv = [] }, { spawnImpl = spawn, cli = findCli() } = {}) {
+export function startHeadless({ prompt, cwd, model = null, extraEnv = {}, logName = 'headless-run.log', omitEnv = [] }, { spawnImpl = spawn, cli = findCli() } = {}) {
   if (cli.error) return { ok: false, error: cli.error };
-  const dbFile = tasksDbFile();
-  const dataDir = path.dirname(path.dirname(dbFile)); // <数据目录>/.zcode
+  const dataDir = zcodeDataDir(); // <数据目录>/.zcode
   const builtin = builtinProviderConfig(cli.root);
-  const env = { ...process.env, ...extraEnv };
+  const pCfg = personalProviderConfig(dataDir, model);
+  const env = { ...process.env, LAWDESK_HEADLESS: '1', ...extraEnv };
   if (/electron|zcode(\.exe)?$/i.test(process.execPath)) env.ELECTRON_RUN_AS_NODE = '1';
   else delete env.ELECTRON_RUN_AS_NODE;
   if (builtin) env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = builtin;
-  env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = personalProviderConfig(dataDir);
+  env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE = pCfg.file;
   env.ZCODE_DATA_BASE_DIR = dataDir; // 与简报触发器同一写法（真机跑通）
   for (const k of omitEnv) delete env[k]; // 排查用（scripts/subagent-try.mjs）：去掉某个变量看 CLI 怎么走
   const log = path.join(HOME, logName);
   fs.mkdirSync(HOME, { recursive: true });
   const fd = fs.openSync(log, 'a');
-  fs.writeSync(fd, `\n===== ${new Date().toISOString()} 无头会话 cwd=${cwd} =====\n${builtin ? '' : '（没找到 zcode-builtin.json，CLI 可能报「无法定位 Built-in Provider Config」）\n'}`);
+  const modelNote = pCfg.applied ? ` model=${pCfg.applied.providerName}/${pCfg.applied.modelId}` : '';
+  fs.writeSync(fd, `\n===== ${new Date().toISOString()} 无头会话 cwd=${cwd}${modelNote} =====\n${builtin ? '' : '（没找到 zcode-builtin.json，CLI 可能报「无法定位 Built-in Provider Config」）\n'}`);
   try {
     const child = spawnImpl(process.execPath, [cli.cjs, '--prompt', prompt, '--cwd', cwd, '--mode', 'yolo', '--json'], { cwd, detached: true, stdio: ['ignore', fd, fd], windowsHide: true, env });
     child.unref?.();
-    return { ok: true, pid: child.pid || null, log };
+    return { ok: true, pid: child.pid || null, log, ...(pCfg.applied ? { model: pCfg.applied } : {}) };
   } catch (e) {
     return { ok: false, error: `起无头会话失败：${e?.message || e}`, log };
   } finally {

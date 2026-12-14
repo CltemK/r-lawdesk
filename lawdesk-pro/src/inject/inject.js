@@ -304,8 +304,15 @@
    *  成果在对话里直接可见，不再绕工作台抽屉；没有可定位的会话才退回开抽屉沉浸页。 */
   async function openCaseLatest(p) {
     const { z } = locate(p, readSidebar());
-    const un = new Set(p.unread_sessions || []);
+    const unList = p.unread_sessions || [];
+    const un = new Set(unList);
     const list = z?.sessions || [];
+    // 若有未读会话已不在该案可见会话列表中（已删/无头/归档），用户明确点进该案「待查看」时一并清除，避免死挂
+    if (list.length && unList.length) {
+      const visible = new Set(list.map((s) => s.task_id));
+      const ghosts = unList.filter((id) => !visible.has(id));
+      if (ghosts.length) markSessionsSeen(ghosts);
+    }
     const target = list.find((s) => un.has(s.task_id)) || list[0];
     if (target?.task_id) return openSession(p, target.task_id);
     openCaseHome(p);
@@ -362,10 +369,11 @@
   /** 在案件下开新会话（1.1.0 起原生按钮为主）。
    *  ① 点案件分区自带的「新建任务」按钮（data-testid=virtual-project-create-task）——ZCode 自己在该案件下开新任务草稿，
    *     会话工作区就是项目根（历史上挂对事项的会话全部走这条）；等主区出现空白草稿再预填目录。
-   *  ② 按钮没渲染（案件不在侧栏/虚拟列表没挂载）→「进最近会话切工作区 → 稳定后发命令桥」的老路径。
+   *  ② 按钮没渲染（案件不在侧栏/虚拟列表没挂载）→ 请 ZCode 切工作区；切没切成看三路信号
+   *     （当前根 / 项目自带按钮出现在侧栏 / 主区变成空白草稿，见函数内注释），成了再走 ① 或直接预填。
    *  官方通道 workbench.startDraft 仅在 OFFICIAL_DRAFT=true 时最先尝试（默认关，原因见常量注释）。
    *  带 item_rel 时先向 helper 登记归属意图；配对按「会话工作区＝项目根 且 创建时间不早于意图」。 */
-  async function newSession(p, itemRel = '') {
+  async function newSession(p, itemRel = '', customText = '') {
     trace('newSession', `enter root=${p?.root?.slice(-24)} cur=${(currentRoot() || '').slice(-24)} item=${itemRel || '-'}`);
     if (itemRel) {
       try {
@@ -375,11 +383,12 @@
     }
     if (OFFICIAL_DRAFT) {
       const dir = sessionDirectory(p, itemRel);
-      const official = await api('/api/start-draft', { method: 'POST', body: JSON.stringify({ root: p.root, text: `工作目录：${dir}` }) })
+      const text = customText || `工作目录：${dir}`;
+      const official = await api('/api/start-draft', { method: 'POST', body: JSON.stringify({ root: p.root, text }) })
         .catch((e) => ({ ok: false, error: e?.message || String(e) }));
       if (official?.ok) {
         trace('newTask', `draft started via workbench.startDraft item=${itemRel || '-'}`);
-        toast(`已开新会话并填入${itemRel ? '事项' : '项目'}目录，确认后发送`, 4200);
+        toast(customText ? '已新开会话并填入任务指令，选好模型后回车发送' : `已开新会话并填入${itemRel ? '事项' : '项目'}目录，确认后发送`, 4200);
         toggleDrawer(false);
         return true;
       }
@@ -395,7 +404,7 @@
         // 按钮属于目标项目，可安全记根；仍须等到主区出现空白草稿的 composer 才预填，避免写进旧会话。
         noteRoot(p.root);
         trace('newTask', 'via per-project native button');
-        await finishNewSession(p, itemRel, variantBefore);
+        await finishNewSession(p, itemRel, variantBefore, customText);
         return;
       } catch (e) { trace('newTask', `native btn click err: ${e?.message || e}`); }
     }
@@ -405,19 +414,38 @@
     const latest = (z?.sessions || [])[0]?.task_id || '';
     if (latest) await openSession(p, latest).catch((e) => trace('newSession', `openSession err: ${e?.message || e}`));
     else await hostOpenWorkspace(p);
-    // 空工作区/新草稿没有选中会话行，currentRoot 只能靠官方 onOpenWorkspacePath 事件更新；
-    // 绝不能把 helper 的「已派发 --open-workspace」当成「已经切换」。
-    const ok = await waitFor(() => norm(currentRoot()) === norm(p.root), 5000);
-    trace('newSession', `switchConfirmed=${ok} cur=${(currentRoot() || '').slice(-24)}`);
-    if (!ok) {
+    // 「切过去了没有」看三路信号，任一成立即可（2026-12-10）；helper 的「已派发 --open-workspace」本身不算切换。
+    //   root   当前根已是目标——来自选中会话行或官方 onOpenWorkspacePath 事件（原有判据）。两样都不保证有：
+    //          项目头一回在 ZCode 打开时主区是一张空白草稿，没有会话行可认。
+    //   button 目标项目自带的「新建任务」按钮出现在侧栏＝ZCode 已登记并打开它：回到路径 ①，点它自己的按钮。
+    //   draft  派发前主区是会话、现在变成了空白草稿＝ZCode 打开新工作区时自己开的那张：直接往里填。
+    // 只认 root 的旧版：真机 20 次兜底里 3 次误判（2026-11-19、11-30、12-10）——ZCode 日志显示 12-10 那次 2 秒多就已切到
+    // 目标并开出草稿，注入层却等满 5 秒报「没能切到」，目录和任务指令都没填。
+    const how = await waitFor(() => {
+      if (norm(currentRoot()) === norm(p.root)) return 'root';
+      if (btnOf()) return 'button';
+      if (variantBefore !== 'draft' && draftShown() && findComposer()) return 'draft';
+      return null;
+    }, 10000);
+    trace('newSession', `switchConfirmed=${how || 'null'} cur=${(currentRoot() || '').slice(-24)}`);
+    if (!how) {
       toast(`没能切到「${p.name}」：先在左侧 ZCode 列表点一下该案卷，再点「＋ 新会话」`, 5200);
       return false;
+    }
+    if (how !== 'root') {
+      if (how === 'button') {
+        btnOf()?.click(); // 与路径 ① 同一个按钮：ZCode 自己在该项目下开草稿
+        noteRoot(p.root);
+        trace('newTask', 'via per-project native button (after switch)');
+      } else trace('newTask', 'ZCode 自开的空白草稿，直接预填');
+      await finishNewSession(p, itemRel, variantBefore, customText);
+      return;
     }
     await sleep(900);
     if (!fireNewTask()) return false;
     await sleep(900);
     if (selectedTaskKey()) { trace('newTask', 'retry after settle'); fireNewTask(); }
-    await finishNewSession(p, itemRel, variantBefore);
+    await finishNewSession(p, itemRel, variantBefore, customText);
   }
 
   /** 主区顶栏的形态标记。ZCode 只在「当前是新建的空白任务」时给 draft（真机 DOM 实证 2026-11-24：
@@ -438,7 +466,7 @@
    *  等待放宽到 20 秒（首次进入某个工作区要冷加载）；等待期间的状态变化写进轨迹，再出问题一眼看得出卡在哪。
    *  填入后回读校验（0.5.30）：Lexical 桥可能晚就绪、草稿挂载瞬间可能重置文本，不在就重试。 */
   let draftWaitAt = 0;
-  async function finishNewSession(p, itemRel, variantBefore = '') {
+  async function finishNewSession(p, itemRel, variantBefore = '', customText = '') {
     let lastSig = '';
     const composer = await waitFor(() => {
       const selected = selectedTaskKey();
@@ -459,21 +487,22 @@
       return false;
     }
     const dir = sessionDirectory(p, itemRel);
-    const text = `工作目录：${dir}`;
+    const text = customText || `工作目录：${dir}`;
+    const needle = customText ? customText.slice(0, 24) : dir;
     let landed = false;
     for (let i = 0; i < 6 && !landed; i++) {
       if (i) await sleep(400);
       fillComposer(text, false);
       await sleep(350); // 给 Lexical 一拍：草稿挂载/桥就绪都可能把文本重置掉
-      landed = composerText().includes(dir);
+      landed = composerText().includes(needle);
     }
     if (!landed) {
       trace('newTask', `prefill not verified after retries item=${itemRel || '-'}`);
-      toast(`没能自动填入目录：${dir}`, 5200);
+      toast(customText ? '没能自动填入任务指令，请重试' : `没能自动填入目录：${dir}`, 5200);
       return false;
     }
-    trace('newTask', `draft ready; directory prefilled item=${itemRel || '-'}`);
-    toast(`已开新会话并填入${itemRel ? '事项' : '项目'}目录，确认后发送`, 4200);
+    trace('newTask', `draft ready; prefilled item=${itemRel || '-'} custom=${!!customText}`);
+    toast(customText ? '已新开前置工作会话并填入指令，选好模型后回车发送' : `已开新会话并填入${itemRel ? '事项' : '项目'}目录，确认后发送`, 4200);
     toggleDrawer(false);
     return true;
   }
@@ -538,20 +567,25 @@
   // ① 侧栏转圈看到的运行中项目 → 面板与侧栏口径一致；② 用户在 ZCode 里点开了某会话 → 清掉它的「运行完未读」
   let lastDomRun = '';
   const seenAt = new Map(); // task_id → 最近一次清除请求（1s 节流；同一会话以后再次未读仍能再清）
-  function markSessionSeen(taskId) {
-    const sid = String(taskId || '');
-    if (!sid || Date.now() - (seenAt.get(sid) || 0) < 1000) return;
-    seenAt.set(sid, Date.now());
+  function markSessionsSeen(taskIds) {
+    const now = Date.now();
+    const sids = [...new Set((taskIds || []).map((id) => String(id || '')).filter((sid) => sid && now - (seenAt.get(sid) || 0) >= 1000))];
+    if (!sids.length) return;
+    const drop = new Set(sids);
+    for (const sid of sids) seenAt.set(sid, now);
     // 用户动作已经明确：先更新本地状态，待查看行立即消失；随后以服务端 unread.json 为准轮询。
     for (const p of data?.projects || []) {
-      if (!(p.unread_sessions || []).includes(sid)) continue;
-      p.unread_sessions = p.unread_sessions.filter((id) => id !== sid);
+      if (!(p.unread_sessions || []).some((id) => drop.has(id))) continue;
+      p.unread_sessions = p.unread_sessions.filter((id) => !drop.has(id));
       p.unread = p.unread_sessions.length > 0;
     }
     render();
-    api('/api/seen', { method: 'POST', body: JSON.stringify({ session_ids: [sid] }) })
-      .then((r) => { trace('seen', `${sid} cleared=${r?.cleared ?? '?'}`); return poll(); })
-      .catch(() => seenAt.delete(sid));
+    api('/api/seen', { method: 'POST', body: JSON.stringify({ session_ids: sids }) })
+      .then((r) => { trace('seen', `${sids.join(',')} cleared=${r?.cleared ?? '?'}`); return poll(); })
+      .catch(() => { for (const sid of sids) seenAt.delete(sid); });
+  }
+  function markSessionSeen(taskId) {
+    markSessionsSeen([taskId]);
   }
   const isUnread = (sid) => !!sid && (data?.projects || []).some((p) => (p.unread_sessions || []).includes(sid));
   let prevSelKey = null; // null＝还没观察过（注入/重启后第一次看到的选中项不算「切过去」）
@@ -800,19 +834,26 @@
    *  抽屉首次打开+面板慢加载时补发会全部落在就绪前（丢失），就绪后迟到的「第一条」
    *  会把用户已抢先导航的视图打回看板/沉浸页（msgSeq 只防同号重放，防不了首条晚到）。 */
   const pendingResends = new Set();
+  /** 不随面板就绪叫停的补发，只有 resume 用（见 resumeInPanel）。 */
+  const stickyResends = new Set();
   function panelReady() {
     for (const t of pendingResends) { clearTimeout(t); pendingResends.delete(t); }
   }
   /** 发一条带序号的面板消息：立即发一次 + 按 resendAt 补发（同一序号，面板只处理一次）。
-   *  时序是事故换来的（见上），这里只是把两处同构代码收到一起——序号、补发时刻、就绪叫停都没动。 */
-  function postToPanel(msg, resendAt) {
+   *  时序是事故换来的（见上），这里只是把两处同构代码收到一起——序号、补发时刻、就绪叫停都没动。
+   *  sticky＝补发不随面板就绪叫停，只给「迟到了也无害」的消息用（面板不在首页就原样不动的那类）。 */
+  function postToPanel(msg, resendAt, { sticky = false } = {}) {
     const seq = ++msgSeq;
     const send = () => {
       const f = document.getElementById('lawdesk-drawer')?.querySelector('iframe');
       try { f?.contentWindow?.postMessage({ ...msg, seq }, '*'); } catch { /* */ }
     };
     send();
-    for (const ms of resendAt) pendingResends.add(setTimeout(send, ms));
+    const bag = sticky ? stickyResends : pendingResends;
+    for (const ms of resendAt) {
+      const t = setTimeout(() => { bag.delete(t); send(); }, ms);
+      bag.add(t);
+    }
   }
   function focusCaseInPanel(root) {
     postToPanel({ type: 'lawdesk:focus-case', root }, [900, 2000, 3600]);
@@ -828,9 +869,11 @@
   /** 点标题「律所工作台」＝回到上次位置（2026-12-09，用户反馈：切到会话再回来每次都被打回看板、还得重新进项目）。
    *  面板自己记着上次停在哪个分类/项目/事项（nav.js 位置记忆，重载也恢复），这里不再发 go-home；
    *  只补一条 resume：面板停在首页、而当前选中的会话属于某个案件时，直接进那个案件的项目页。
-   *  面板加载慢时把早到的请求记下、数据到了再办（不依赖补发）；补发只是为了防这条消息本身丢失。 */
+   *  面板加载慢时把早到的请求记下、数据到了再办（不依赖补发）；补发只是为了防这条消息本身丢失。
+   *  补发不随面板就绪叫停（2026-12-10 修）：首次打开抽屉时面板页还没加载，第一条必丢；面板就绪又常早于第一次补发
+   *  （本机 e2e 实测约 300ms 就绪、补发排在 1.2s），一叫停这条请求就永远丢了。resume 迟到无害：面板不在首页只记序号不动。 */
   function resumeInPanel() {
-    postToPanel({ type: 'lawdesk:resume', root: currentRoot() }, [1200, 2600, 5000]);
+    postToPanel({ type: 'lawdesk:resume', root: currentRoot() }, [500, 1200, 2500, 5000], { sticky: true });
   }
 
   // 面板「交给 AI」→ 填进 ZCode 输入框
@@ -908,7 +951,7 @@
     if (msg?.type === 'lawdesk:new-session' || msg?.type === 'lawdesk:open-session') {
       const p = projectByRoot(msg.root);
       if (!p) { toast('找不到这个项目，刷新后再试', 3200); return; }
-      if (msg.type === 'lawdesk:new-session') newSession(p, typeof msg.item_rel === 'string' ? msg.item_rel : '').catch((e) => toast(`开新会话失败：${e?.message || e}`));
+      if (msg.type === 'lawdesk:new-session') newSession(p, typeof msg.item_rel === 'string' ? msg.item_rel : '', typeof msg.text === 'string' ? msg.text : '').catch((e) => toast(`开新会话失败：${e?.message || e}`));
       else if (msg.task_id) openSession(p, String(msg.task_id)).catch((e) => toast(`切换会话失败：${e?.message || e}`));
     }
   };
@@ -1017,12 +1060,15 @@
     try {
       offOpenWorkspace = window.zcode?.onOpenWorkspacePath?.((payload) => {
         const root = typeof payload === 'string' ? payload : payload?.root || payload?.path || payload?.workspacePath || '';
+        // 这条事件是空工作区/新草稿态的根信号来源之一；2026-12-10 排障时无从确认它每次是否送达、带什么字段——记一笔，下次不用猜
+        trace('open-workspace', `root=${String(root).slice(-24)} shape=${payload && typeof payload === 'object' ? Object.keys(payload).slice(0, 5).join('|') : typeof payload}`);
         if (root) noteRoot(root);
       }) || null;
     } catch { /* 旧版没有该桥时保留原选中行路径 */ }
     window.__lawdeskKeys = false; // 旧版（≤0.5.7）的一次性标记：清掉，免得回滚到旧版时它不注册监听
     window.__lawdeskCleanup = () => {
       clearTimeout(timer); clearTimeout(settleTimer); clearInterval(iv); mo.disconnect();
+      for (const t of stickyResends) clearTimeout(t);
       offOpenWorkspace?.();
       window.removeEventListener('message', onMessage);
       document.removeEventListener('click', onNativeChat, true);

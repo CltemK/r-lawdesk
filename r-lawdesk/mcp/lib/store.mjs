@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import {
   ALL_STAGING_DIRS, categoryLabel, categoryOf, ITEM_CATEGORIES, LEGACY_STAGING_DIRS, normCategory, sharedStagingName, normStatus, presetOf, STAGING_DIR, statusLabel,
 } from './presets.mjs';
-import { zcodeActiveAgents } from './zcode-sessions.mjs';
+import { zcodeActiveAgents, zcodeSessions } from './zcode-sessions.mjs';
 
 export const HOME = process.env.LAWDESK_HOME || path.join(os.homedir(), '.zcode', 'r-lawdesk');
 const RUNNING_TTL_MS = 3 * 60 * 60 * 1000; // 一轮回答超过 3 小时仍无 Stop，视为异常残留
@@ -1692,13 +1692,30 @@ export function clearUnread({ sessionIds = [], projectRoot } = {}) {
   });
 }
 
+const UNREAD_ORPHAN_GRACE_MS = 60 * 1000;
+
 export function unreadByProject() {
   const map = new Map();
+  const zc = zcodeSessions();
+  const now = Date.now();
+  const orphans = [];
   for (const [sid, s] of Object.entries(loadUnread())) {
     if (!s.project_root) continue;
+    // ZCode 会话（sess_*）若已不在桌面任务库中且超过宽限期（已删除/无头 CLI/子代理产生的幽灵未读），
+    // 用户在侧栏永远点不到它，自动过滤并清理，避免「待查看」死挂。
+    if (zc.available && sid.startsWith('sess_') && !zc.byTask.has(sid)) {
+      const atMs = Date.parse(s.at || '');
+      if (Number.isFinite(atMs) && now - atMs > UNREAD_ORPHAN_GRACE_MS) {
+        orphans.push(sid);
+        continue;
+      }
+    }
     const k = pathKey(s.project_root);
     if (!map.has(k)) map.set(k, []);
     map.get(k).push({ session_id: sid, at: s.at });
+  }
+  if (orphans.length) {
+    try { clearUnread({ sessionIds: orphans }); } catch { /* 锁忙时下次轮询再清 */ }
   }
   return map;
 }

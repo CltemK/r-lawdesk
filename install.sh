@@ -25,12 +25,16 @@ install_antigravity() {
   NODE_BIN="${NODE:-$(command -v node || true)}"
   [ -n "$NODE_BIN" ] || { echo "未找到 Node.js，无法部署 Antigravity 插件。"; exit 1; }
   "$NODE_BIN" -e '
-    const fs = require("fs"), path = require("path");
+    const fs = require("fs"), os = require("os"), path = require("path");
     const here = process.argv[1], name = process.argv[2], out = process.argv[3];
-    const server = path.join(here, name, "mcp", "server.mjs");
-    const running = path.join(here, name, "hooks", "running.mjs");
-    const guard = path.join(here, name, "hooks", "plugin-guard.mjs");
+    const srcPlugin = path.join(here, name);
+    const appDir = path.join(out, "app");
     fs.mkdirSync(out, { recursive: true });
+    fs.rmSync(appDir, { recursive: true, force: true });
+    fs.cpSync(srcPlugin, appDir, { recursive: true, filter: (p) => !/[\\/](__pycache__|\.DS_Store)([\\/]|$)|\.pyc$/.test(p) });
+    const server = path.join(appDir, "mcp", "server.mjs");
+    const running = path.join(appDir, "hooks", "running.mjs");
+    const guard = path.join(appDir, "hooks", "plugin-guard.mjs");
     fs.writeFileSync(path.join(out, "plugin.json"), JSON.stringify({
       name,
       description: "律所工作台（案件看板、材料归集、期限管理、收件箱、AI 额度），支持与 ZCode 共享案件库与运行状态"
@@ -53,14 +57,19 @@ install_antigravity() {
         }]
       }
     }, null, 2) + "\n");
-    const srcSkills = path.join(here, name, "skills");
+    const srcSkills = path.join(appDir, "skills");
     const dstSkills = path.join(out, "skills");
-    if (fs.existsSync(srcSkills)) {
-      try { fs.rmSync(dstSkills, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(dstSkills, { recursive: true, force: true }); } catch {}
+    const userSkills = path.join(os.homedir(), ".agents", "skills");
+    const hasPersonal = fs.existsSync(srcSkills) && fs.readdirSync(srcSkills, { withFileTypes: true })
+      .some((e) => e.isDirectory() && fs.existsSync(path.join(userSkills, e.name, "SKILL.md")));
+    if (fs.existsSync(srcSkills) && !hasPersonal) {
       try { fs.symlinkSync(srcSkills, dstSkills, "dir"); } catch { fs.cpSync(srcSkills, dstSkills, { recursive: true }); }
+      console.log("已部署 Antigravity 插件（独立运行时副本）：" + out + "（含自带办案技能）");
+    } else {
+      console.log("已部署 Antigravity 插件（独立运行时副本）：" + out + "（检测到本机已有个人版技能，未重复挂载自带 skills）");
     }
   ' "$HERE" "$PLUGIN_NAME" "$AG_PLUGIN_DIR"
-  echo "已部署 Antigravity 插件：$AG_PLUGIN_DIR（含自带办案技能）"
 }
 
 if [ "$AG_MODE" = "only" ]; then

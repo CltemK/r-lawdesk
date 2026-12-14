@@ -485,5 +485,143 @@ class TestV2UpgradesAndBugFixes(unittest.TestCase):
         self.assertEqual(r_ok["_dna"]["hard_failures"], [])
 
 
+class TestSemanticReviewAndEvidenceGrades(unittest.TestCase):
+    """称谓候选、封闭复核与 X/F 证据分级。"""
+
+    ALIAS_TEXT = (
+        "湖北甲有限公司（以下简称“甲公司”）与乙公司签订采购合同。"
+        "甲公司随后更名为丙公司，双方对合同履行情况存在争议。"
+    )
+
+    def test_alias_and_rename_candidates_are_deterministic(self):
+        first = sg.extract_rename_candidates(self.ALIAS_TEXT, "markdown")
+        second = sg.extract_rename_candidates(self.ALIAS_TEXT, "markdown")
+        self.assertEqual(first, second)
+        pairs = {(c["term_a"], c["term_b"]): c for c in first["candidates"]}
+        self.assertIn(("湖北甲有限公司", "甲公司"), pairs)
+        self.assertIn(("甲公司", "丙公司"), pairs)
+        self.assertTrue(all(c["needs_model_review"] for c in first["candidates"]))
+        self.assertTrue(all(c["candidate_type"] == "unknown" for c in first["candidates"]))
+
+    def test_distinct_legal_terms_and_protected_code_do_not_create_candidates(self):
+        text = "合同解除与合同终止具有不同法律效果，撤回与撤销亦应区分。"
+        self.assertEqual(sg.extract_rename_candidates(text)["candidates"], [])
+        code = '```\n湖北甲有限公司（以下简称“甲公司”）\n```'
+        self.assertEqual(sg.extract_rename_candidates(code)["candidates"], [])
+
+    def test_review_aligns_only_original_terms_and_does_not_change_score(self):
+        candidates = sg.extract_rename_candidates(self.ALIAS_TEXT)
+        cid = candidates["candidates"][0]["candidate_id"]
+        canonical = candidates["candidates"][0]["term_b"]
+        review = {"rename_reviews": [{
+            "candidate_id": cid, "verdict": "same_entity", "action": "align",
+            "canonical": canonical, "reason": "同段明示简称，且后文指同一签约主体。",
+        }]}
+        merged = sg.apply_rename_review(candidates, review)
+        self.assertEqual(merged["reviewed_count"], 1)
+        self.assertEqual(merged["findings"][0]["grade"], "B")
+        plain = analyse(self.ALIAS_TEXT, "client")
+        reviewed = sg.analyse(self.ALIAS_TEXT, "client", sg.load_forbidden(FORBIDDEN), "markdown", review=review)
+        self.assertEqual(plain["_score"]["score"], reviewed["_score"]["score"])
+        self.assertEqual(len(reviewed["semantic_findings"]), 1)
+        self.assertNotIn("semantic_findings", plain)
+
+    def test_review_rejects_unknown_ids_uncertain_alignment_and_new_canonical(self):
+        candidates = sg.extract_rename_candidates(self.ALIAS_TEXT)
+        cid = candidates["candidates"][0]["candidate_id"]
+        base = {"candidate_id": cid, "verdict": "same_entity", "action": "align",
+                "canonical": "新造主体", "reason": "测试"}
+        with self.assertRaises(ValueError):
+            sg.apply_rename_review(candidates, {"rename_reviews": [base]})
+        base.update(verdict="uncertain", canonical=candidates["candidates"][0]["term_a"])
+        with self.assertRaises(ValueError):
+            sg.apply_rename_review(candidates, {"rename_reviews": [base]})
+        base.update(candidate_id="RC9999", verdict="distinct", action="keep", canonical=None)
+        with self.assertRaises(ValueError):
+            sg.apply_rename_review(candidates, {"rename_reviews": [base]})
+
+    def test_model_dialect_is_fingerprint_and_does_not_score(self):
+        result = analyse("诚然，这一处理思路颇具争议，具体措辞仍应结合合同文本判断。", "client")
+        self.assertIn("model_dialect", result["patterns"])
+        self.assertEqual(result["patterns"]["model_dialect"]["grade"], "F")
+        self.assertIn("model_dialect", result["_score"]["excluded"]["F"])
+        self.assertEqual(result["_score"]["score"], 0)
+
+    def test_x_review_excludes_soft_pattern_without_touching_hard_rules(self):
+        text = "# 概述\n\n双方对合同履行节点存在争议，应依据已提交的证据分别认定。"
+        plain = analyse(text, "client")
+        self.assertIn("formulaic_headings", plain["patterns"])
+        review = {"pattern_reviews": [{
+            "key": "formulaic_headings", "grade": "X",
+            "reason": "该标题是文首真实内容分类，不作为本篇 AI 证据。",
+        }]}
+        reviewed = sg.analyse(text, "client", sg.load_forbidden(FORBIDDEN), "markdown", review=review)
+        self.assertEqual(reviewed["patterns"]["formulaic_headings"]["grade"], "X")
+        self.assertEqual(reviewed["_score"]["score"], 0)
+        with self.assertRaises(ValueError):
+            sg.analyse("本次检索未发现明确规则。", "client", [], "text", review={
+                "pattern_reviews": [{"key": "ai_process_leak", "grade": "X", "reason": "试图绕过"}]
+            })
+
+    def test_non_signals_stay_outside_patterns_and_scores(self):
+        text = "一、合同效力\n\n双方合同是否成立？\n\n二、履行情况\n\n付款义务是否已经履行？"
+        result = analyse(text, "client")
+        self.assertIn("ordinal_headings", result["non_signals"])
+        self.assertIn("question_sentences", result["non_signals"])
+        self.assertNotIn("ordinal_headings", result["patterns"])
+        self.assertNotIn("question_sentences", result["patterns"])
+
+    def test_candidate_cli_outputs_single_json_and_preserves_old_contract(self):
+        import contextlib
+        import io
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "sample.md"
+            path.write_text(self.ALIAS_TEXT, encoding="utf-8")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = sg.main([str(path), "--rename-candidates"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["schema_version"], "style-guard-rename-candidates/v1")
+            self.assertNotIn("_score", payload)
+        result = analyse(self.ALIAS_TEXT, "client")
+        for key in ("patterns", "metrics", "_dna", "_score"):
+            self.assertIn(key, result)
+        self.assertIsInstance(sg.extract_text(Path(__file__)), tuple)
+        self.assertEqual(len(sg.extract_text(Path(__file__))), 2)
+
+    def test_cli_review_round_trip_outputs_semantic_findings_as_pure_json(self):
+        import contextlib
+        import io
+        import json
+        import tempfile
+        candidates = sg.extract_rename_candidates(self.ALIAS_TEXT)
+        candidate = candidates["candidates"][0]
+        review_data = {
+            "schema_version": "style-guard-review/v1",
+            "rename_reviews": [{
+                "candidate_id": candidate["candidate_id"], "verdict": "same_entity",
+                "action": "align", "canonical": candidate["term_b"],
+                "reason": "原文明示简称，复核后建议统一。",
+            }],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "source.md"
+            review = Path(td) / "review.json"
+            source.write_text(self.ALIAS_TEXT, encoding="utf-8")
+            review.write_text(json.dumps(review_data, ensure_ascii=False), encoding="utf-8")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = sg.main([str(source), "--profile", "client", "--review", str(review), "--json"])
+            self.assertIn(rc, (0, 1))
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(len(payload["semantic_findings"]), 1)
+            self.assertEqual(payload["rename_review_summary"]["reviewed"], 1)
+            rendered = sg.render(payload)
+            self.assertIn("不自动改正文", rendered)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

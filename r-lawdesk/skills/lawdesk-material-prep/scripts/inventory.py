@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """材料盘点：逐文件登记，只读不改原件。
 
-输出（默认写入 <案件根>/90_转换件/_清单/，非案件目录时写入 --out）：
+输出（默认写入 <案件根>/90 - ⚙️ 转换件/_清单/，非案件目录时写入 --out）：
   材料清单.csv   UTF-8-BOM，Excel 可直接打开
   材料清单.md    摘要：数量、分级、需 OCR/视觉识读的文件、重复件、异常件
 
@@ -9,7 +9,7 @@
              建议分级（A/B/C，按文件名关键词初判，须人工确认）、材料类别猜测、首页日期线索、重复于、异常。
 
 用法：
-  python3 inventory.py <目录或案件根> [--out 输出目录] [--dirs "02_客户提供,04_我方证据材料"]
+  python3 inventory.py <目录或案件根> [--out 输出目录] [--dirs "04 - 📤 客户提供,05 - 📎 证据材料"]
   若传入的是 lawdesk-casebench 案件根（含 matter.json），默认只盘点 matter.json 中标为只读的原件目录。
 """
 from __future__ import annotations
@@ -101,7 +101,7 @@ def main():
         m = json.loads(mj.read_text(encoding="utf-8"))
         ro = m.get("layout", {}).get("readonly_dirs", [])
         targets = [root / d for d in (a.dirs.split(",") if a.dirs else ro)]
-        conv = m.get("layout", {}).get("dirs", {}).get("converted", "90_转换件")
+        conv = m.get("layout", {}).get("dirs", {}).get("converted", "90 - ⚙️ 转换件")
         out = root / conv / "_清单"
     out = Path(a.out).expanduser().resolve() if a.out else (out or root / "_清单")
     out.mkdir(parents=True, exist_ok=True)
@@ -109,7 +109,7 @@ def main():
     rows, seen = [], {}
     copy_mark = re.compile(r"\(\d+\)|（\d+）|副本|copy|_\d$", re.I)
     files = [p for t in targets if t.exists() for p in t.rglob("*") if p.is_file() and p.name not in SKIP
-             and "90_转换件" not in str(p)]
+             and "90 - ⚙️ 转换件" not in str(p)]
     files.sort(key=lambda p: (bool(copy_mark.search(p.stem)), str(p)))  # 原名文件排前，副本判为重复
     for i, p in enumerate(files, 1):
         rel = str(p.relative_to(root))

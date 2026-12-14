@@ -4,7 +4,7 @@
 // 打开那条会话就能接着往下做。完成以《YYMMDD_前置工作小结.md》为准。
 
 import {
-  $, DOTS, ICON, IN_DRAWER, RUN_LABEL, call, esc, findProject, joinPath, on, reveal, seg, state, timeAgo, toast, toInject, withBtn,
+  $, DOTS, ICON, IN_DRAWER, RUN_LABEL, askAISetup, call, esc, findProject, joinPath, on, reveal, seg, state, timeAgo, toast, toInject, withBtn,
 } from './core.js';
 import { go, itemLabel, refresh } from './nav.js';
 import { closeModal, modalHead, openModal } from './modal.js';
@@ -15,7 +15,7 @@ const whereOf = (v) => (v.item_rel ? itemLabel(v.item_rel) : v.project_name);
 /** 状态一句话（与服务端 prep.mjs prepLabel 同口径）。 */
 export function prepLabel(v) {
   if (!v || v.status === 'none') return '';
-  if (v.status === 'running') return `前置工作运行中 · 已 ${v.minutes} 分钟`;
+  if (v.status === 'running') return v.interactive ? '前置工作进行中（对话会话）' : `前置工作运行中 · 已 ${v.minutes} 分钟`;
   if (v.status === 'stuck') return `前置工作疑似卡住 · 已跑 ${v.minutes} 分钟`;
   if (v.status === 'done') return '前置工作已完成';
   return v.outputs?.length ? `前置工作失败：写了 ${v.outputs.length} 个文件，但没有小结` : '前置工作失败：会话结束了，什么都没写出来';
@@ -51,10 +51,9 @@ const TIER_NAME = { auto: '自动', light: 'L1 极速', standard: 'L2 常规', h
 /** 项目页/事项页的「前置工作」卡。ws＝state.ws（project_workspace 的结果），rel＝事项相对路径（事项页）。 */
 export function prepCard(p, ws, rel = '') {
   const v = (ws?.kind === 'ok' && ws.prep?.status ? ws.prep : { status: 'none' });
-  const guardOk = !!state.data?.config?.draft_guard_ok;
-  const busy = v && (v.status === 'running' || v.status === 'stuck');
-  const startable = guardOk && !busy && !(p.category === 'counsel' && !rel);
-  const startBtn = `<button class="btn xs ${v && v.status !== 'none' && v.status !== 'failed' ? 'outline' : 'primary'}" data-act="prep-start" data-id="${esc(p.id)}" data-rel="${esc(rel)}"${startable ? '' : ' disabled'} title="${esc(!guardOk ? '安全护栏还没在本机验证，暂不能自动开工' : busy ? '这一轮还在跑' : '一键做完材料处理与研究：更新材料索引 → 材料摘要与核数 → 研判底稿 → 小结')}">${v && ['done', 'failed'].includes(v.status) ? '再跑一轮' : '开始'}</button>`;
+  const busy = v && !v.interactive && (v.status === 'running' || v.status === 'stuck');
+  const startable = !busy && !(p.category === 'counsel' && !rel);
+  const startBtn = `<button class="btn xs ${v && v.status !== 'none' && v.status !== 'failed' ? 'outline' : 'primary'}" data-act="prep-start" data-id="${esc(p.id)}" data-rel="${esc(rel)}" data-force="${v && v.status !== 'none' ? '1' : ''}"${startable ? '' : ' disabled'} title="${esc(busy ? '这一轮还在跑' : '写好任务书并在对话框新开会话：可直接选择任意模型（含 GLM 个人套餐）')}">${v && v.status !== 'none' ? '再跑一轮' : '开始'}</button>`;
   let body;
   if (!ws || ws.kind === 'busy') body = `<div class="ag-empty">${DOTS}<span>正在读取…</span></div>`;
   else if (ws.kind === 'error') body = `<div class="ag-empty">读取失败：${esc(ws.error)}</div>`;
@@ -64,7 +63,9 @@ export function prepCard(p, ws, rel = '') {
     const t0 = Date.parse(v.started_at);
     const outs = v.outputs?.length ? `<div class="sess-scroll">${v.outputs.map((n) => `<button class="ps-row" data-act="prep-open-file" data-p="${esc(joinPath(v.out_dir, n))}" title="在文件夹中定位：${esc(n)}">${ICON.doc}<span class="t">${esc(n)}</span></button>`).join('')}</div>` : '';
     const tip = {
-      running: '后台会话挂在本项目下（首页「正在处理」里能看到），写出小结后这里变成「已完成」。想接着往下做，直接打开那条会话。',
+      running: v.interactive
+        ? '已写好前置工作任务书并在对话框新开会话（可在输入框自由切换任意模型，含 GLM 个人套餐）。写出小结后这里自动变成「已完成」。'
+        : '后台会话挂在本项目下（首页「正在处理」里能看到），写出小结后这里变成「已完成」。想接着往下做，直接打开那条会话。',
       stuck: `跑了 ${v.minutes} 分钟还没结束。工作台不会自动结束它：先打开会话看是不是卡在某一步，确实卡住就在任务管理器里结束该进程，这里会变成「失败」，再点重跑。`,
       done: '小结里有：一句话现状、关键发现、法律要点、待你确认的事项、建议的下一步。接着做：打开那条会话继续说（它读过的材料、查过的法条都还在），或按小结的建议起草文书。',
       failed: '会话结束了，但没有写出小结。看日志找原因，或直接重跑。',
@@ -75,9 +76,14 @@ export function prepCard(p, ws, rel = '') {
       : v.status === 'done'
         ? `${fileBtn('查看小结', v.summary, true)}<button class="btn xs ghost" data-act="prep-session" data-id="${esc(p.id)}" data-rel="${esc(v.item_rel || '')}" data-at="${esc(v.started_at || '')}">打开会话</button>`
         : `<button class="btn xs primary" data-act="prep-log" data-id="${esc(p.id)}" data-rel="${esc(v.item_rel || '')}">看日志</button><button class="btn xs ghost" data-act="prep-session" data-id="${esc(p.id)}" data-rel="${esc(v.item_rel || '')}" data-at="${esc(v.started_at || '')}">打开会话</button>`;
+    const metaParts = [
+      v.focus ? `重点关注：${v.focus}` : '',
+      v.tier && v.tier !== 'auto' ? (TIER_NAME[v.tier] || v.tier) : '',
+      v.model_label ? `模型：${v.model_label}` : '',
+    ].filter(Boolean);
     body = `<div class="card-scroll">
       <div class="note"><b>${esc(prepLabel(v))}</b>${t0 ? ` · ${esc(timeAgo(t0))}开始` : ''}</div>
-      ${v.focus ? `<div class="note" style="margin-top:4px">重点关注：${esc(v.focus)}${v.tier && v.tier !== 'auto' ? ` · ${TIER_NAME[v.tier] || v.tier}` : ''}</div>` : ''}
+      ${metaParts.length ? `<div class="note" style="margin-top:4px">${esc(metaParts.join(' · '))}</div>` : ''}
       <div class="note" style="margin-top:6px">${tip}</div>
       ${outs}
     </div>
@@ -96,13 +102,12 @@ function renderPrepModal() {
   const p = findProject(f.pid);
   if (!p) return closeModal();
   if ($('pp-focus')) f.focus = $('pp-focus').value;
-  const guardOk = !!state.data?.config?.draft_guard_ok;
   const step = (n, title, text) => `<div class="step"><i>${n}</i><div><b>${title}</b><span>${text}</span></div></div>`;
   openModal(`
     ${modalHead(`前置工作 · ${esc(f.rel ? itemLabel(f.rel) : p.name)}`)}
     <div class="modal-body">
       <div class="set-steps" style="border-top:0">
-        ${step(1, '更新材料索引', '扫描新增材料，能转的转成可检索的文本（本机识别，不上传），登记')}
+        ${step(1, '更新材料索引', '扫描新增材料，能转的转成可检索的文本（本机程序直转，不耗模型 Token），登记')}
         ${step(2, '材料处理', '《材料摘要与核数》：主体、时间轴要点、金额勾稽、矛盾与缺口，每条带出处')}
         ${step(3, '研究工作', '争点、法条核验、类案倾向 → 《研判底稿》；核不到的如实写「未核验到」')}
         ${step(4, '小结', '关键发现、待你确认或决策的事项、建议下一步（起草什么、按哪个模板）')}
@@ -113,20 +118,18 @@ function renderPrepModal() {
         <div class="full"><label>档位<span class="muted">决定做多深：材料少的问题走 L1，常规 L2，重大诉讼、尽调、报审类走 L3</span></label>
           ${seg([['auto', '自动'], ['light', 'L1 极速'], ['standard', 'L2 常规'], ['heavy', 'L3 重案']], f.tier, 'pp-tier')}</div>
       </div>
-      ${guardOk
-        ? '<div class="note" style="margin-top:10px">在后台运行，通常十几分钟到一小时（看材料多少）。会话可以联网检索，但不发邮件、不外发材料、不改原件。跑完出现在首页「正在处理」，点开那条会话可以接着往下做。</div>'
-        : '<div class="note err-text" style="margin-top:10px">安全护栏还没在本机验证，暂不能自动开工（在仓库目录运行 node scripts/draft-try.mjs 验证）。</div>'}
+      <div class="note" style="margin-top:10px">点击开始后，会生成《00_前置工作任务书.md》并在对话框新开一条本项目的会话、自动填入执行指令——你可以直接在对话框切换任意模型（含 ZCode 自带 GLM 个人套餐），确认后回车发送。</div>
     </div>
     <div class="modal-foot">
-      <button class="btn primary" data-act="prep-go"${guardOk ? '' : ' disabled'}>开始</button>
+      <button class="btn primary" data-act="prep-go" data-id="${esc(f.pid)}" data-rel="${esc(f.rel || '')}">新开会话并填入指令</button>
       <button class="btn ghost" data-act="modal-close">取消</button>
     </div>`, { width: 620 });
 }
 
-export function openPrepModal(pid, rel = '') {
+export function openPrepModal(pid, rel = '', { force = false } = {}) {
   const p = findProject(pid);
   if (!p) return;
-  state.prepForm = { pid, rel, tier: 'auto', focus: '' };
+  state.prepForm = { pid, rel, tier: 'auto', focus: '', force: !!force };
   renderPrepModal();
 }
 
@@ -176,23 +179,39 @@ function openPrepSession(pid, rel, startedAt) {
 }
 
 async function startPrep(el, extra = {}) {
+  const pid = el.dataset.id || '';
   const rel = el.dataset.rel || '';
-  const r = await call('prep_start', { project: el.dataset.id, ...(rel ? { item_rel: rel } : {}), ...extra });
-  toast(`前置工作已在后台开始：${r.project_name}${r.item_rel ? ` / ${itemLabel(r.item_rel)}` : ''}`, 5200);
+  const r = await call('prep_start', { project: pid, ...(rel ? { item_rel: rel } : {}), mode: 'interactive', ...extra });
+  if (r.prompt) {
+    const p = findProject(pid);
+    const root = r.root || p?.root || '';
+    if (IN_DRAWER && root) {
+      toInject({ type: 'lawdesk:new-session', root, ...(rel ? { item_rel: rel } : {}), text: r.prompt });
+      // 成没成由注入层落地后提示（填上了 / 没能切到 / 没能填入）：这里只报「已发出」，不提前报成功
+      toast(`已生成任务书，正在新开会话并填入任务指令：${r.project_name}${r.item_rel ? ` / ${itemLabel(r.item_rel)}` : ''}`, 5200);
+    } else {
+      askAISetup(r.prompt);
+    }
+  } else {
+    toast(`前置工作已在后台开始：${r.project_name}${r.item_rel ? ` / ${itemLabel(r.item_rel)}` : ''}`, 5200);
+  }
   await refresh({ quiet: true, force: true });
 }
 
 on({
-  'prep-start': (el) => openPrepModal(el.dataset.id, el.dataset.rel || ''),
+  'prep-start': (el) => openPrepModal(el.dataset.id, el.dataset.rel || '', { force: el.dataset.force === '1' }),
   'pp-tier': (el) => { state.prepForm.tier = el.dataset.v; renderPrepModal(); },
   'prep-go': (el) => withBtn(el, async () => {
     // 先取输入再关弹窗：关了输入框就没了
+    const pid = el.dataset.id || state.prepForm?.pid || '';
+    const rel = el.dataset.rel ?? state.prepForm?.rel ?? '';
     const focus = ($('pp-focus')?.value || '').trim();
     const tier = state.prepForm?.tier || 'auto';
+    const force = !!state.prepForm?.force;
     closeModal();
-    await startPrep(el, { focus, tier });
+    await startPrep({ dataset: { id: pid, rel } }, { focus, tier, ...(force ? { force: true } : {}) });
   }, { keepOnOk: true }),
-  'prep-rerun': (el) => withBtn(el, () => { closeModal(); return startPrep(el, { force: true }); }, { keepOnOk: true }),
+  'prep-rerun': (el) => openPrepModal(el.dataset.id, el.dataset.rel || '', { force: true }),
   'prep-log': (el) => withBtn(el, async () => {
     const rel = el.dataset.rel || '';
     openPrepStatusModal(await call('prep_status', { project: el.dataset.id, ...(rel ? { item_rel: rel } : {}) }));

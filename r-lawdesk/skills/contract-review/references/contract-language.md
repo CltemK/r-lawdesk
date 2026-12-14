@@ -129,13 +129,6 @@ Party X may do C only if conditions 1 and 2 are satisfied.
 
 Do not combine multiple negatives with "unless otherwise agreed" without specifying who may agree and in what form.
 
-Prefer positive restatement over defensive prohibitions when the goal is to secure a benefit. "不以……为前提""不得暂缓、不得扣减"直白暴露防范意图，对方会觉得被预设为违约方，谈判中容易整体抵制；把同一安排改写为正面给付表述（主体、起算节点、比例、期限），既锁定同样效果，又给对方体面的接受理由。消极排除只在正面规则覆盖不住时作辅助兜底。
-
-例（审查建议，2026-11-02 某设备采购标包补充协议）：
-
-- 直白（不推荐）："甲方按原约定年度节点继续付款，不以乙方履行养护义务或养护考核结果为付款前提，不得暂缓、扣减。"
-- 正面（推荐）：将原分年度支付安排整段重述——"剩余50%工程款自本项目交工验收合格之日起分五个年度支付，第一至第五个年度分别支付30%、20%、20%、15%、15%，每一应付款项于该年度届满后30日内支付"，以"养护工作移交不改变前述支付进度"收尾。
-
 ## Party and Third-Party Wording
 
 Only impose duties on contract parties unless a third party signs, authorizes, or is covered through a valid undertaking.

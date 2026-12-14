@@ -24,8 +24,9 @@ bridge.onupdatemodelcontext = async (p) => { toZcode(textOf(p)); return {}; };
 bridge.onopenlink = async (p) => { window.open(p.url, '_blank'); return {}; };
 window.addEventListener('message', (ev) => {
   if (ev.source === window.parent && ev.data?.type === 'lawdesk:theme') bridge.setHostContext({ theme: ev.data.theme });
-  // 页面注入脚本 → 面板（聚焦某案件 / 点标题回看板）：转发给内层 board
-  if (ev.source === window.parent && (ev.data?.type === 'lawdesk:focus-case' || ev.data?.type === 'lawdesk:go-home')) {
+  // 页面注入脚本 → 面板（聚焦某案件 / 回看板 / 点标题回到工作台）：转发给内层 board
+  // lawdesk:resume（2026-12-09 加的消息）此前漏在这一行之外：注入层发了、面板收不到，「首页时直达当前案」一直没生效
+  if (ev.source === window.parent && (ev.data?.type === 'lawdesk:focus-case' || ev.data?.type === 'lawdesk:go-home' || ev.data?.type === 'lawdesk:resume')) {
     iframe.contentWindow?.postMessage(ev.data, '*');
     return;
   }

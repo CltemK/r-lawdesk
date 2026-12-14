@@ -6,6 +6,7 @@ import {
   DOTS, ICON, call, esc, findProject, joinPath, on, pathKey, setHtml, state, timeAgo, toast, openFile, reveal, withBtn,
 } from './core.js';
 import { itemLabel, refresh } from './nav.js';
+import { workspaceSettled } from './focus.js';
 
 const FT = { pdf: 'PDF', image: '图片', word: 'Word', excel: '表格', slide: '演示', text: '笔记' };
 const TAG = { converted: ['ok', '已转换'], pending: ['warn', '待识读'], indexed: ['', '待转换'], failed: ['warn', '失败'], unsupported: ['', '暂不处理'], text: ['', '文本件'], dup: ['', '重复'] };
@@ -62,7 +63,7 @@ export function materialsCard(p, ws, rel = '') {
       : !m?.counts ? '<div class="ag-empty">这项数据没取到，点右上角「刷新」再试</div>' : rowsHtml(p, m);
   return `<div class="card mat-card" id="pk-mat">
     <div class="card-title">材料${m?.counts ? `<span class="cnt-badge">${m.counts.total - m.counts.dup}</span>` : ''}
-      <button class="btn xs ${work && !running ? 'primary' : 'outline'}" data-act="mat-update" data-id="${esc(p.id)}" data-rel="${esc(rel)}"${running ? ' disabled' : ''} title="扫描新增或有变动的材料：能转的转成可检索的文本（本机识别，不上传），登记进材料索引">${m?.running ? '更新中…' : '更新索引'}</button>
+      <button class="btn xs ${work && !running ? 'primary' : 'outline'}" data-act="mat-update" data-id="${esc(p.id)}" data-rel="${esc(rel)}"${running ? ' disabled' : ''} title="扫描新增或有变动的材料：能转的转成可检索的文本（本机程序直转，不调用大模型、不消耗 Token），登记进材料索引">${m?.running ? '更新中…' : '更新索引'}</button>
       ${m?.index_md ? `<button class="btn xs ghost" data-act="mat-index" data-p="${esc(m.index_md)}" title="打开材料索引（人读的清单：按目录/事项列出每份材料的状态与转换件）">索引</button>` : ''}
     </div>
     ${m?.counts ? sumHtml(m) : ''}
@@ -76,9 +77,16 @@ export function materialsCard(p, ws, rel = '') {
 
 let watchTimer = 0;
 
-export function ensureWatchMaterials(pid) {
+/** 跑完的一句话（按钮回执与进度轮询共用）。 */
+const doneToast = (j) => toast(j.status === 'failed'
+  ? `材料索引更新失败${j.error ? `：${j.error}` : ''}`
+  : `材料索引${j.no_change ? '已是最新' : `已更新：转换 ${j.converted} 份${j.pending ? `，待识读 ${j.pending} 份` : ''}${j.failed ? `，失败 ${j.failed} 份` : ''}`}`, 5200);
+
+/** force＝不看卡上有没有「更新中」标记，盯着刚起的这个任务直到收尾（点「更新索引」后用）。 */
+export function ensureWatchMaterials(pid, force = false) {
   if (watchTimer) return;
-  if (!document.getElementById('mat-prog')?.dataset.running) return;
+  // 空项目的更新一瞬间就跑完，等面板重绘时卡上已经没有「更新中」——只认卡上的标记，收尾提示就永远发不出来（点了没回音）
+  if (!force && !document.getElementById('mat-prog')?.dataset.running) return;
   watchTimer = setInterval(async () => {
     if (!document.getElementById('mat-prog')) { clearInterval(watchTimer); watchTimer = 0; return; }
     let r;
@@ -96,25 +104,28 @@ export function ensureWatchMaterials(pid) {
     delete el.dataset.running;
     state.ws = null; // 材料卡的数据来自工作区：重拉
     await refresh({ quiet: true, force: true });
+    await workspaceSettled(); // 卡刷新到位再提示
     const j = r.last;
-    if (j && Date.now() - (Date.parse(j.finished_at) || 0) < 90000) {
-      toast(`材料索引${j.no_change ? '已是最新' : `已更新：转换 ${j.converted} 份${j.pending ? `，待识读 ${j.pending} 份` : ''}${j.failed ? `，失败 ${j.failed} 份` : ''}`}`, 5200);
-    }
+    if (j && Date.now() - (Date.parse(j.finished_at) || 0) < 90000) doneToast(j);
   }, 1800);
 }
 
 on({
   'mat-update': (el) => withBtn(el, async () => {
     const rel = el.dataset.rel || '';
-    const r = await call('material_update', { project: el.dataset.id, ...(rel ? { item_rel: rel } : {}) });
+    const pid = el.dataset.id;
+    const r = await call('material_update', { project: pid, ...(rel ? { item_rel: rel } : {}) });
     if (r.busy === 'other') { toast(`「${r.job?.project_name || '另一个项目'}」的材料正在更新，等它结束再来`, 4200); return; }
-    if (r.job?.status === 'done') {
-      toast(`材料索引${r.job.no_change ? '已是最新' : `已更新：转换 ${r.job.converted} 份${r.job.pending ? `，待识读 ${r.job.pending} 份` : ''}${r.job.failed ? `，失败 ${r.job.failed} 份` : ''}`}`, 5200);
-    } else {
-      toast('已在后台开始更新材料索引，进度显示在材料卡上', 3600);
-    }
+    const done = r.job?.status === 'done' ? r.job : null;
     state.ws = null;
-    await refresh({ quiet: true, force: true });
+    await refresh({ quiet: true, force: true }); // 先把卡刷新到位再提示：否则提示出来了，卡上还是「正在读取…」
+    await workspaceSettled();
+    if (done) doneToast(done);
+    else {
+      toast('已在后台开始更新材料索引，进度显示在材料卡上', 3600);
+      // 任务可能跑得比重绘还快（卡上已无「更新中」）：照样盯到它收尾，把结果提示出来
+      ensureWatchMaterials(pid, true);
+    }
   }, { keepOnOk: true }),
   'mat-open': (el) => (el.dataset.out ? openFile(el.dataset.p) : reveal(el.dataset.p, { what: '原件', okMsg: '已在资源管理器中定位原件' })),
   'mat-index': (el) => openFile(el.dataset.p),

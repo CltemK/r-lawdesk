@@ -28,7 +28,7 @@ Mode selection — 修订模式（tracked changes/redline）is the DEFAULT for r
 
 无论何种模式：优先在原文件的副本上工作，保留原文，除非用户要求直接重写。
 
-Default comment/tracked-change author: read from user/matter config (script default: `Lawyer`), unless the user specifies a different author.
+Default comment/tracked-change author: `Lawyer`, unless the matter or user specifies a different author.
 
 ### Revision and Comment Timestamps
 
@@ -40,8 +40,8 @@ Default comment/tracked-change author: read from user/matter config (script defa
 - 保存前统一运行确定性脚本重置我方时间戳并清除我方新增批注的 `w16du:dateUtc`（保留其他作者原始时间属性不变），交付前运行校验：
 
 ```powershell
-python "<skill-root>/scripts/docx_review_guard.py" stamp <reviewed.docx> --t0 <YYYY-MM-DDTHH:MM:SS> [--t1 <YYYY-MM-DDTHH:MM:SS>] [--author <Author>]
-python "<skill-root>/scripts/docx_review_guard.py" verify <reviewed.docx> [--author <Author>]
+python "<skill-root>/scripts/docx_review_guard.py" stamp <reviewed.docx> --t0 <YYYY-MM-DDTHH:MM:SS> [--t1 <YYYY-MM-DDTHH:MM:SS>] [--author Lawyer]
+python "<skill-root>/scripts/docx_review_guard.py" verify <reviewed.docx> [--author Lawyer]
 ```
 
 
@@ -92,7 +92,7 @@ State uncertainty clearly where facts or current law are not verified.
 
 Before delivery, check:
 
-- run `python "<skill-root>/scripts/docx_review_guard.py" verify <reviewed.docx> [--author <Author>]` and confirm `PASS`;
+- run `python "<skill-root>/scripts/docx_review_guard.py" verify <reviewed.docx> [--author Lawyer]` and confirm `PASS`;
 - comments and edits match the user's requested scope;
 - no accidental unrelated edits;
 - all comments are useful, concise, and non-duplicative;

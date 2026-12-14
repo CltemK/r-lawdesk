@@ -28,6 +28,8 @@ param(
   [switch]$Desktop,
   [switch]$Antigravity,
   [switch]$AntigravityOnly,
+  [switch]$SkipBundledSkills,
+  [switch]$ForceBundledSkills,
   [switch]$Uninstall,
   [string]$ZCodeAumid
 )
@@ -46,14 +48,25 @@ function Write-Utf8NoBom([string]$Path, [string]$Text) {
 }
 
 function Install-AntigravityPlugin {
-  $serverMjs = Join-Path $here "$pluginDirName\mcp\server.mjs"
-  $runningMjs = Join-Path $here "$pluginDirName\hooks\running.mjs"
-  $guardMjs = Join-Path $here "$pluginDirName\hooks\plugin-guard.mjs"
-  if (-not (Test-Path $serverMjs)) {
-    Write-Warning "未找到工作台服务脚本：$serverMjs，跳过 Antigravity 插件部署。"
+  $srcPluginDir = Join-Path $here $pluginDirName
+  $srcServerMjs = Join-Path $srcPluginDir 'mcp\server.mjs'
+  if (-not (Test-Path $srcServerMjs)) {
+    Write-Warning "未找到工作台服务脚本：$srcServerMjs，跳过 Antigravity 插件部署。"
     return
   }
   New-Item -ItemType Directory -Path $agPluginDir -Force | Out-Null
+  # 将运行时副本拷贝到独立 app/ 目录，与开发仓库彻底隔离（开发期改代码不影响日常办案，重跑安装脚本才刷新）
+  $agAppDir = Join-Path $agPluginDir 'app'
+  if (Test-Path $agAppDir) { Remove-Item -LiteralPath $agAppDir -Recurse -Force }
+  Copy-Item -LiteralPath $srcPluginDir -Destination $agAppDir -Recurse -Force
+  Get-ChildItem -LiteralPath $agAppDir -Recurse -Force -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -eq '__pycache__' -or $_.Name -eq '.DS_Store' -or $_.Extension -eq '.pyc' } |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+  $serverMjs = Join-Path $agAppDir 'mcp\server.mjs'
+  $runningMjs = Join-Path $agAppDir 'hooks\running.mjs'
+  $guardMjs = Join-Path $agAppDir 'hooks\plugin-guard.mjs'
+
   $pluginMeta = [ordered]@{
     name = $pluginDirName
     description = '律所工作台（案件看板、材料归集、期限管理、收件箱、AI 额度），支持与 ZCode 共享案件库与运行状态'
@@ -97,25 +110,38 @@ function Install-AntigravityPlugin {
   Write-Utf8NoBom (Join-Path $agPluginDir 'plugin.json') ($pluginMeta | ConvertTo-Json -Depth 10)
   Write-Utf8NoBom (Join-Path $agPluginDir 'mcp_config.json') ($mcpCfg | ConvertTo-Json -Depth 10)
   Write-Utf8NoBom (Join-Path $agPluginDir 'hooks.json') ($hooksCfg | ConvertTo-Json -Depth 10)
-  # 挂载插件自带技能（skills/）到 Antigravity 插件目录，让纯 Antigravity 用户也能直接使用瘦身后的办案技能
-  $srcSkills = Join-Path $here "$pluginDirName\skills"
+  # 挂载插件自带技能（skills/）到 Antigravity 插件目录：若本机 ~/.agents/skills 已有同名个人版技能则默认跳过，避免重复注入
+  $srcSkills = Join-Path $agAppDir 'skills'
   $dstSkills = Join-Path $agPluginDir 'skills'
+  if (Test-Path $dstSkills) {
+    $item = Get-Item $dstSkills -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      cmd /c rmdir "$dstSkills" | Out-Null
+    } else {
+      Remove-Item $dstSkills -Recurse -Force
+    }
+  }
+  $userAgentsSkills = Join-Path $env:USERPROFILE '.agents\skills'
+  $hasPersonalCore = $false
   if (Test-Path $srcSkills) {
-    if (Test-Path $dstSkills) {
-      $item = Get-Item $dstSkills -Force
-      if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        cmd /c rmdir "$dstSkills" | Out-Null
-      } else {
-        Remove-Item $dstSkills -Recurse -Force
+    foreach ($sd in (Get-ChildItem -LiteralPath $srcSkills -Directory -ErrorAction SilentlyContinue)) {
+      if (Test-Path (Join-Path $userAgentsSkills "$($sd.Name)\SKILL.md")) {
+        $hasPersonalCore = $true
+        break
       }
     }
+  }
+  $mountBundled = (Test-Path $srcSkills) -and -not $SkipBundledSkills -and ($ForceBundledSkills -or -not $hasPersonalCore)
+  if ($mountBundled) {
     try {
       New-Item -ItemType Junction -Path $dstSkills -Target $srcSkills | Out-Null
     } catch {
       Copy-Item -Path $srcSkills -Destination $dstSkills -Recurse -Force
     }
+    Write-Host "已部署 Antigravity 插件（独立运行时副本）：$agPluginDir（含自带办案技能）" -ForegroundColor Green
+  } else {
+    Write-Host "已部署 Antigravity 插件（独立运行时副本）：$agPluginDir（检测到本机已有个人版技能或指定跳过，未重复挂载自带 skills）" -ForegroundColor Green
   }
-  Write-Host "已部署 Antigravity 插件：$agPluginDir（含自带办案技能）" -ForegroundColor Green
   Write-Host '  重启 Antigravity（或刷新 MCP 服务）后，可在左侧栏或右侧辅助窗「+」菜单打开「律所工作台」。'
 }
 

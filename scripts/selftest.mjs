@@ -2844,6 +2844,58 @@ const out=a[a.indexOf('-o')+1];fs.mkdirSync(path.dirname(out),{recursive:true});
     assert.match(dgP('Write', { file_path: path.join(mL2.root, '02_客户提供', 'a.md') }), /客户原件/);
     assert.equal(guard2.decide({ tool_name: 'mcp__plugin_r-lawdesk_lawdesk__material_update' }, { LAWDESK_DRAFT: 'mail-x', LAWDESK_DRAFT_ROOT: mL2.root }), '', '首轮初稿会话同样放行材料工具');
     assert.match(guard2.decide({ tool_name: 'Write', tool_input: { file_path: path.join(mL2.root, 'x', '01_客户文件', 'a.docx') } }, { LAWDESK_DRAFT: 'mail-x', LAWDESK_DRAFT_ROOT: mL2.root }), /首轮初稿会话不允许[\s\S]*客户原件/, '首轮初稿的提示语不变');
+    // 无头模型列举与切换（2026-12-10）：按 providerOrder/modelOrder 过滤掉无 Key、account:* 与 disabled 模型，不泄 Key；prepStart 指定模型排到首位
+    const hl2 = await importAbs(path.join(ROOT, 'mcp', 'lib', 'headless.mjs'));
+    const zcData = path.join(tmp, 'zc-models');
+    fs.mkdirSync(path.join(zcData, 'v2'), { recursive: true });
+    fs.writeFileSync(path.join(zcData, 'v2', 'provider_config.json'), JSON.stringify({
+      schemaVersion: 1,
+      config: {
+        providerOrder: ['prov-a', 'prov-b', 'prov-empty', 'account:bigmodel-plan'],
+        providerConfigRules: {
+          providerRules: [
+            { providerId: 'prov-a', providerName: 'Alpha', config: { access: { type: 'api-key', apiKey: 'sk-secret-a' }, modelOrder: ['a-1', 'a-off'], personalModelIds: ['a-1'] } },
+            { providerId: 'prov-b', providerName: 'Beta', config: { access: { type: 'api-key', apiKey: 'sk-secret-b' }, modelOrder: ['b-1', 'b-2'], personalModelIds: ['b-2'] } },
+            { providerId: 'prov-empty', providerName: 'NoKey', config: { access: { type: 'api-key' }, modelOrder: ['x-1'] } },
+            { providerId: 'account:bigmodel-plan', providerName: 'Account', config: { access: { type: 'oauth', apiKey: 'tok' }, modelOrder: ['glm-x'] } },
+          ],
+        },
+        modelConfigRules: { providerModelRules: [{ providerId: 'prov-a', modelId: 'a-off', config: { enabled: false } }] },
+      },
+    }), 'utf8');
+    const hm = hl2.listHeadlessModels(zcData);
+    assert.deepEqual(hm.models.map((x) => x.id), ['prov-a/a-1', 'prov-b/b-1', 'prov-b/b-2'], '跳过无 Key、account:* 与停用模型');
+    assert.equal(hm.default?.id, 'prov-a/a-1');
+    assert.ok(!JSON.stringify(hm).includes('sk-secret'), '模型列表绝不泄露 API Key');
+    const prevDataEnv = process.env.LAWDESK_ZCODE_DATA_DIR;
+    process.env.LAWDESK_ZCODE_DATA_DIR = zcData;
+    try {
+      const pm = prep.prepStart(mL2.id, '', { model: 'prov-b/b-2', force: true }, deps3);
+      assert.equal(pm.model, 'prov-b/b-2');
+      assert.equal(pm.model_label, 'Beta / b-2');
+      const written = JSON.parse(fs.readFileSync(path.join(store.HOME, 'headless-model.json'), 'utf8'));
+      assert.equal(written.config.providerOrder[0], 'prov-b', '所选提供商排到首位');
+      assert.equal(written.config.providerConfigRules.providerRules.find((x) => x.providerId === 'prov-b').config.modelOrder[0], 'b-2', '所选模型排到首位');
+      killRun(pm.id);
+    } finally {
+      if (prevDataEnv === undefined) delete process.env.LAWDESK_ZCODE_DATA_DIR;
+      else process.env.LAWDESK_ZCODE_DATA_DIR = prevDataEnv;
+    }
+    // 对话框新开会话模式（interactive，2026-12-10）：无需护栏闸门、不启无头进程，写任务书并返回提示词
+    const prevGuard = store.getConfig().draft_guard_ok;
+    store.setConfig({ draft_guard_ok: '' });
+    try {
+      const pi2 = prep.prepStart(mL2.id, '', { focus: '交互会话测试', tier: 'standard', mode: 'interactive', force: true });
+      assert.equal(pi2.interactive, true);
+      assert.equal(pi2.status, 'running');
+      assert.match(pi2.prompt, /【律所工作台 · 前置工作】[\s\S]*工作目录：[\s\S]*00_前置工作任务书\.md/);
+      assert.equal(pi2.root, mL2.root);
+      assert.match(fs.readFileSync(pi2.brief, 'utf8'), /对话框新开会话/);
+      fs.writeFileSync(pi2.summary_file, '# 前置工作小结\n\n完成。\n');
+      assert.equal((await call('prep_status', { project: mL2.id })).status, 'done');
+    } finally {
+      store.setConfig({ draft_guard_ok: prevGuard });
+    }
   }
 }
 

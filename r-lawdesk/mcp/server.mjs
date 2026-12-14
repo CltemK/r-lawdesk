@@ -35,7 +35,7 @@ import { replyContext, replyPreview, replySend, signaturePreview, styleCheck } f
 import { refreshUpdate, updateState, updateText } from './lib/update.mjs';
 import { PROVIDERS as QUOTA_PROVIDERS, importQuotaAccounts, quotaAccounts, quotaAll, quotaText, saveQuotaAccounts } from './lib/ai-quota.mjs';
 
-const SERVER_INFO = { name: 'r-lawdesk', version: '1.4.3' };
+const SERVER_INFO = { name: 'r-lawdesk', version: '1.4.4' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BOARD_URI = 'ui://r-lawdesk/board.html';
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -739,6 +739,8 @@ const TOOLS = [
         item_rel: S('事项相对路径（顾问/专项项目必填；诉讼与其他项目不填）'),
         focus: S('重点关注（可省），如「违约责任与管辖」「客户问能不能解除合同」；不填则按材料与来件自行判断'),
         tier: S('执行档位：auto（默认，按材料规模与事项复杂度定）/ light（L1 极速）/ standard（L2 常规）/ heavy（L3 重案）', { enum: ['auto', 'light', 'standard', 'heavy'] }),
+        model: S('指定模型（providerId/modelId，仅 headless 模式用；可省）'),
+        mode: S('启动方式：interactive＝写好任务书并返回提示词由对话框新开会话（推荐，可选全部模型含 GLM 个人套餐）；headless＝后台无头会话（默认）', { enum: ['interactive', 'headless'] }),
         force: { type: 'boolean', description: '必须显式传 true：上一轮已结束再跑一轮、或明知所需技能已停用仍要跑' },
       },
       required: ['project'],
@@ -1549,8 +1551,11 @@ async function handleCall(name, args = {}) {
     case 'material_progress':
       return ok('ok', materialProgress(args.project));
     case 'prep_start': {
-      const r = prepStart(args.project, args.item_rel || '', { focus: args.focus, tier: args.tier, force: args.force === true });
-      return ok(`前置工作已在后台开始：「${r.project_name}」${r.item_rel ? ` / ${r.item_rel}` : ''}\n任务书：${r.brief}\n产出会放在：${r.out_dir}\n本会话可联网检索，不能发信、不能往外传材料；跑完在看板「正在处理」里显示待查看。运行日志：${r.log}`, r);
+      const r = prepStart(args.project, args.item_rel || '', { focus: args.focus, tier: args.tier, model: args.model, mode: args.mode || 'headless', force: args.force === true });
+      if (r.interactive) {
+        return ok(`已生成前置工作任务书：「${r.project_name}」${r.item_rel ? ` / ${r.item_rel}` : ''}\n任务书：${r.brief}\n产出会放在：${r.out_dir}\n请在新开对话框中选择模型后发送即可开始。`, r);
+      }
+      return ok(`前置工作已在后台开始：「${r.project_name}」${r.item_rel ? ` / ${r.item_rel}` : ''}${r.model_label ? `\n模型：${r.model_label}` : ''}\n任务书：${r.brief}\n产出会放在：${r.out_dir}\n本会话可联网检索，不能发信、不能往外传材料；跑完在看板「正在处理」里显示待查看。运行日志：${r.log}`, r);
     }
     case 'prep_status': {
       const v = prepStatus(args.project, args.item_rel || '');
