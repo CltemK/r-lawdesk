@@ -58,18 +58,10 @@ export function prepCard(p, ws, rel = '') {
   if (!ws || ws.kind === 'busy') body = `<div class="ag-empty">${DOTS}<span>正在读取…</span></div>`;
   else if (ws.kind === 'error') body = `<div class="ag-empty">读取失败：${esc(ws.error)}</div>`;
   else if (v.status === 'none') {
-    body = `<div class="ag-empty prep-intro">${p.category === 'counsel' && !rel ? '常法卷按事项跑：点上面的事项进事项页，再点「开始」。<br>' : ''}一键把实质性思考、起草文书之前的活做完：<br>① 更新材料索引　② 材料摘要与核数<br>③ 研判底稿（争点、法条、类案）　④ 小结与待确认事项</div>`;
+    body = `<div class="ag-empty prep-intro">${p.category === 'counsel' && !rel ? '请先进入具体事项启动' : '材料索引、核数与研判底稿'}</div>`;
   } else {
     const t0 = Date.parse(v.started_at);
-    const outs = v.outputs?.length ? `<div class="sess-scroll">${v.outputs.map((n) => `<button class="ps-row" data-act="prep-open-file" data-p="${esc(joinPath(v.out_dir, n))}" title="在文件夹中定位：${esc(n)}">${ICON.doc}<span class="t">${esc(n)}</span></button>`).join('')}</div>` : '';
-    const tip = {
-      running: v.interactive
-        ? '已写好前置工作任务书并在对话框新开会话（可在输入框自由切换任意模型，含 GLM 个人套餐）。写出小结后这里自动变成「已完成」。'
-        : '后台会话挂在本项目下（首页「正在处理」里能看到），写出小结后这里变成「已完成」。想接着往下做，直接打开那条会话。',
-      stuck: `跑了 ${v.minutes} 分钟还没结束。工作台不会自动结束它：先打开会话看是不是卡在某一步，确实卡住就在任务管理器里结束该进程，这里会变成「失败」，再点重跑。`,
-      done: '小结里有：一句话现状、关键发现、法律要点、待你确认的事项、建议的下一步。接着做：打开那条会话继续说（它读过的材料、查过的法条都还在），或按小结的建议起草文书。',
-      failed: '会话结束了，但没有写出小结。看日志找原因，或直接重跑。',
-    }[v.status];
+    const outs = v.outputs?.length ? `<div class="sess-scroll">${v.outputs.map((n) => `<button class="ps-row" data-act="prep-open-file" data-p="${esc(joinPath(v.out_dir, n))}" title="${esc(n)}">${ICON.doc}<span class="t">${esc(n)}</span></button>`).join('')}</div>` : '';
     const fileBtn = (label, file, primary) => `<button class="btn xs ${primary ? 'primary' : 'ghost'}" data-act="prep-open-file" data-p="${esc(file)}">${label}</button>`;
     const acts = v.status === 'running' || v.status === 'stuck'
       ? `<button class="btn xs primary" data-act="prep-session" data-id="${esc(p.id)}" data-rel="${esc(v.item_rel || '')}" data-at="${esc(v.started_at || '')}">打开会话</button>`
@@ -77,14 +69,13 @@ export function prepCard(p, ws, rel = '') {
         ? `${fileBtn('查看小结', v.summary, true)}<button class="btn xs ghost" data-act="prep-session" data-id="${esc(p.id)}" data-rel="${esc(v.item_rel || '')}" data-at="${esc(v.started_at || '')}">打开会话</button>`
         : `<button class="btn xs primary" data-act="prep-log" data-id="${esc(p.id)}" data-rel="${esc(v.item_rel || '')}">看日志</button><button class="btn xs ghost" data-act="prep-session" data-id="${esc(p.id)}" data-rel="${esc(v.item_rel || '')}" data-at="${esc(v.started_at || '')}">打开会话</button>`;
     const metaParts = [
-      v.focus ? `重点关注：${v.focus}` : '',
+      v.focus || '',
       v.tier && v.tier !== 'auto' ? (TIER_NAME[v.tier] || v.tier) : '',
-      v.model_label ? `模型：${v.model_label}` : '',
+      v.model_label || '',
     ].filter(Boolean);
     body = `<div class="card-scroll">
-      <div class="note"><b>${esc(prepLabel(v))}</b>${t0 ? ` · ${esc(timeAgo(t0))}开始` : ''}</div>
+      <div class="note"><b>${esc(prepLabel(v))}</b>${t0 ? ` · ${esc(timeAgo(t0))}` : ''}</div>
       ${metaParts.length ? `<div class="note" style="margin-top:4px">${esc(metaParts.join(' · '))}</div>` : ''}
-      <div class="note" style="margin-top:6px">${tip}</div>
       ${outs}
     </div>
     <div class="actions proj-actions">${acts}</div>`;

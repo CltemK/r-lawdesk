@@ -317,7 +317,7 @@ export function registerHearing(root, h, court = '', { ocrEngine = '' } = {}) {
   const exists = (deadlinesOf(root) || []).some((x) => (x.status || 'open') === 'open' && x.date === h.date && /开庭/.test(x.title || ''));
   if (exists) return { deadline: null, notes: [`开庭期限 ${h.date} 已登记过，未重复登记`] };
   try {
-    const r = deadlineSave(root, { title: `开庭${h.time ? ` ${h.time}` : ''}${court || h.place ? `（${[court, h.place].filter(Boolean).join(' ')}）` : ''}`, date: h.date });
+    const r = deadlineSave(root, { title: `开庭${h.time ? ` ${h.time}` : ''}${court || h.place ? `（${[court, h.place].filter(Boolean).join(' ')}）` : ''}`, date: h.date, source: 'court' });
     if (ocrEngine) notes.push(`开庭时间是 OCR（${ocrEngine}）识别的，数字可能认错，务必回传票原件核对后再标已核验`);
     return { deadline: { id: r.saved.id, title: r.saved.title, date: r.saved.date }, notes };
   } catch (e) { return { deadline: null, notes: [`开庭期限登记失败：${e.message}`] }; }

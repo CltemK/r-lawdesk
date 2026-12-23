@@ -21,8 +21,15 @@ function addPeriod(dateStr, n, unit) {
   return `${y}-${String(mo).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`;
 }
 
+/** 是否进入我的日程（时间轴、完整日历、晨报期限提醒）：
+ *  诉讼项目期限全部纳入；非诉讼项目（顾问/专项/其他）只纳入用户手动登记（source='manual'）或已核对条目，
+ *  避免 AI 历史上自动写入顾问单位的合同核对日期塞满日程。 */
+export const isScheduleDeadline = (cat, d) => cat === 'litigation' || d?.source === 'manual' || !!d?.verified;
+
 export function allDeadlines() {
-  return (state.data?.projects || []).flatMap((p) => (p.deadlines || []).map((d) => ({ ...d, pid: p.id, pname: p.name, cat: p.category, pstatus: p.status })));
+  return (state.data?.projects || []).flatMap((p) => (p.deadlines || [])
+    .filter((d) => isScheduleDeadline(p.category, d))
+    .map((d) => ({ ...d, pid: p.id, pname: p.name, cat: p.category, pstatus: p.status })));
 }
 export const dlDone = (d) => !!d.status && d.status !== 'open';
 export function dlTone(d) {
@@ -135,7 +142,7 @@ function renderDlModal() {
         <div class="dl-line"><span class="note" id="dl-basis"></span><button class="btn primary" data-act="dl-rule-add" style="margin-left:auto">登记</button></div>`}
       </div>`}
     </div>
-    <div class="modal-foot"><span class="note">推算未顺延节假日，请回原件核对。</span><button class="btn ghost" data-act="modal-close">关闭</button></div>`;
+    <div class="modal-foot"><button class="btn ghost" data-act="modal-close">关闭</button></div>`;
 }
 
 /** 当前登记区是自由填报（非诉讼项目，或诉讼项目切到「自定义期限」）。 */
@@ -226,14 +233,14 @@ async function registerDeadline(btn) {
     const title = ($('dl-free-title')?.value || '').trim();
     if (!title) return toast(lit ? '请填期限类型，如：收集证据' : '请填期限标题');
     if (!date) return toast('请填截止日');
-    args = { project: s.pid, title: withNote(title), date };
+    args = { project: s.pid, title: withNote(title), date, source: 'manual' };
   } else {
     const r = ruleById($('dl-rule')?.value || '');
     if (!r) return toast('先选期限规则');
     const auto = autoOf(r, s.asset);
     if (!date) return toast(r.auto_by_asset ? '请填查封/冻结实施之日' : auto ? '请填起算日（如判决书送达日）' : '请填文书载明的截止日');
     const assetLabel = r.auto_by_asset ? `保全到期·${auto.label}（届满前办续行）` : '';
-    args = { project: s.pid, rule: r.id, title: withNote(assetLabel || r.name), ...(auto ? { event_date: date } : { date }), ...(r.auto_by_asset ? { asset: s.asset } : {}) };
+    args = { project: s.pid, rule: r.id, title: withNote(assetLabel || r.name), ...(auto ? { event_date: date } : { date }), ...(r.auto_by_asset ? { asset: s.asset } : {}), source: 'manual' };
     if (auto) tail = '（未顺延节假日，请回原件核对）';
     ms = 4500;
   }

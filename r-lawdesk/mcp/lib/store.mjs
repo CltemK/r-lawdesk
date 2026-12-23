@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import {
   ALL_STAGING_DIRS, categoryLabel, categoryOf, ITEM_CATEGORIES, LEGACY_STAGING_DIRS, normCategory, sharedStagingName, normStatus, presetOf, STAGING_DIR, statusLabel,
 } from './presets.mjs';
-import { zcodeActiveAgents, zcodeSessions } from './zcode-sessions.mjs';
+import { OPEN_TURN_STALE_MS, zcodeActiveAgents, zcodeSessions, zcodeTurnLedger } from './zcode-sessions.mjs';
 
 export const HOME = process.env.LAWDESK_HOME || path.join(os.homedir(), '.zcode', 'r-lawdesk');
 const RUNNING_TTL_MS = 3 * 60 * 60 * 1000; // 一轮回答超过 3 小时仍无 Stop，视为异常残留
@@ -1195,6 +1195,7 @@ function deadlineViews(s) {
         status: st,
         ...(d.rule ? { rule: d.rule } : {}),
         ...(d.basis ? { basis: d.basis } : {}),
+        ...(d.source ? { source: d.source } : {}),
         days_left: Number.isNaN(ms) ? null : Math.round((ms - t) / 86400000),
       };
     })
@@ -1206,9 +1207,14 @@ function findDeadline(state, id) {
   return state.deadlines.findIndex((x) => x && (x.deadline_id === k || x.id === k || x.legacy_id === k || `${x.title}|${x.date}` === k));
 }
 
-/** 新增或修改期限（带 id 改，不带 id 增）。返回更新后的清单。 */
-export function deadlineSave(ref, { id, title, date, verified, status, rule, event_date, asset }) {
+/** 新增或修改期限（带 id 改，不带 id 增）。返回更新后的清单。
+ *  自动填写边界（2026-12-23）：除诉讼项目可由传票/判决/裁定等法院文书自动登记外，
+ *  非诉讼项目（顾问/专项/其他）禁止 AI 自动新增日程期限，仅允许用户在面板手动登记（source='manual'）。 */
+export function deadlineSave(ref, { id, title, date, verified, status, rule, event_date, asset, source }) {
   const p = resolveProject(ref);
+  if (!id && p.category !== 'litigation' && source !== 'manual') {
+    throw new UserError(`「${p.name}」是${p.category_label}项目，禁止自动登记日程期限：仅诉讼项目可由传票、判决、裁定等法院文书自动登记；顾问合同节点与核对日期请写在笔记或审稿意见中，确需入日程请由用户在面板手动登记。`);
+  }
   // 规则登记：rule=规则 id（R01…），event_date=起算日 → 标题默认规则名、日期按规则推算、条目挂法律依据
   let basis = '';
   let computed = false;
@@ -1255,6 +1261,7 @@ export function deadlineSave(ref, { id, title, date, verified, status, rule, eve
     if (rule) { item.rule = String(rule).toUpperCase(); if (basis) item.basis = basis; }
     if (asset) item.asset = String(asset).trim();
     if (event_date && rule) item.event_date = String(event_date);
+    if (source) item.source = String(source);
     if (!cur) state.deadlines.push(item);
     writeCaseState(p.root, state);
     const note = computed ? '按法定期间推算（开始日不计入、月末对齐）；未按节假日顺延，届满日遇法定休假日的顺延至节后第一日，请回原件核对后标记已核验。' : '';
@@ -1620,6 +1627,8 @@ export function markRunning(sessionId, cwd, preview = '') {
   });
   // 用户在这个会话里又发了一条消息＝已经看过上一轮结果：清掉它的「运行完未读」，免得侧栏同一会话既「运行中」又「待查看」
   if (projectRoot) { try { clearUnread({ sessionIds: [sid] }); } catch { /* 未读表占用：不影响运行标记 */ } }
+  // 也解除上次手动清除留下的冷静期：新一轮照常显示运行中
+  try { undismiss(sid); } catch { /* 冷静期表占用：不影响运行标记 */ }
   if (!projectRoot) return null;
   const actFile = path.join(HOME, 'activity.json');
   withFileLock(actFile, () => {
@@ -1652,6 +1661,14 @@ export function loadUnread() {
   return pruneSessions(sessions, UNREAD_TTL_MS);
 }
 
+function recordUnread(sid, projectRoot) {
+  withFileLock(UNREAD_FILE(), () => {
+    const sessions = pruneSessions((readJsonStrict(UNREAD_FILE()) || {}).sessions || {}, UNREAD_TTL_MS);
+    sessions[sid] = { project_root: projectRoot, at: new Date().toISOString() };
+    writeJsonAtomic(UNREAD_FILE(), { sessions });
+  });
+}
+
 /** Stop 钩子：会话这一轮跑完 → 从运行中移到「运行完未读」。 */
 export function markFinished(sessionId, cwd) {
   const sid = String(sessionId || '_');
@@ -1666,11 +1683,7 @@ export function markFinished(sessionId, cwd) {
   });
   const projectRoot = was?.project_root || findProjectRoot(cwd);
   if (!projectRoot) return null;
-  withFileLock(UNREAD_FILE(), () => {
-    const sessions = pruneSessions((readJsonStrict(UNREAD_FILE()) || {}).sessions || {}, UNREAD_TTL_MS);
-    sessions[sid] = { project_root: projectRoot, at: new Date().toISOString() };
-    writeJsonAtomic(UNREAD_FILE(), { sessions });
-  });
+  recordUnread(sid, projectRoot);
   return projectRoot;
 }
 
@@ -1720,7 +1733,90 @@ export function unreadByProject() {
   return map;
 }
 
+// ---------------------------------------------------------------- 运行中标记对账（Stop 钩子失灵时的兜底）
+// Stop 钩子只在会话正常收尾时触发。进程被杀、应用崩溃、无头会话不触发 Stop 时，UserPromptSubmit 写下的标记
+// 没人来删，项目要挂满 3 小时 TTL（2026-12-17 实测：某常法项目没有会话在跑却一直显示运行中——主会话派生的
+// 一条核验会话在两次法规查询执行途中被杀，承载进程已退出；这条会话又不在桌面任务库里，用户点不到）。
+// 这里拿 ZCode 自己的回合台账与进程登记对账，命中即视同 Stop 钩子来过：
+//   ① 标记之后这一轮已结算（跑完 / 中断 / 出错）；② 承载进程已不在；③ 超过静默窗口没有任何动静。
+
+let reconcileCache = { sig: '', at: 0, done: [] };
+
+function markerFinished(st, marker) {
+  if (!st?.found || !marker?.at) return false;
+  if (st.deleted || st.dead === true) return true;
+  const markerMs = Date.parse(marker.at) || 0;
+  if (st.settled && !st.open) return true;
+  // 查不到进程登记（旧版 ZCode）时才退到静默窗口；进程还活着就相信它在跑
+  return st.dead !== false && Date.now() - Math.max(st.lastActivityMs, markerMs) > OPEN_TURN_STALE_MS;
+}
+
+/** 把 running.json 与 ZCode 台账对账；返回本次判定已结束并清掉的会话 id。 */
+export function reconcileRunning() {
+  const entries = Object.entries(loadRunning()).filter(([, s]) => s?.project_root && s.at);
+  const sig = entries.map(([sid, s]) => `${sid}@${s.at}`).join('|');
+  if (reconcileCache.sig === sig && Date.now() - reconcileCache.at < 3000) return reconcileCache.done;
+  const done = [];
+  if (entries.length) {
+    const ledger = zcodeTurnLedger(entries.map(([sid, s]) => ({ sid, sinceMs: Date.parse(s.at) })));
+    const zc = zcodeSessions();
+    for (const [sid, s] of entries) {
+      if (!markerFinished(ledger.get(sid), s)) continue;
+      let cleared = false;
+      try {
+        withFileLock(RUNNING_FILE(), () => {
+          const sessions = runningForWrite();
+          if (sessions[sid]?.at !== s.at) return; // 期间用户又发了消息（标记被重写）或已被清掉：不动
+          delete sessions[sid];
+          writeJsonAtomic(RUNNING_FILE(), { sessions });
+          cleared = true;
+        });
+      } catch { continue; /* 标记表占用：下次轮询再对 */ }
+      if (!cleared) continue;
+      // 桌面任务库里没有的会话（无头 / 派生的子任务）用户点不到，不记「待查看」
+      if (!zc.available || zc.byTask.has(sid)) { try { recordUnread(sid, s.project_root); } catch { /* 未读表占用：不影响清标记 */ } }
+      done.push(sid);
+    }
+  }
+  reconcileCache = { sig, at: Date.now(), done };
+  return done;
+}
+
+// ---------------------------------------------------------------- 手动清除后的冷静期
+// 「清除运行标记」清的是钩子标记；没结算的回合仍会被 zcodeActiveAgents 按台账推断顶回「运行中」。
+// 记下清除时刻：这一轮不再回弹，之后新开的回合照常显示。
+
+const DISMISSED_FILE = () => path.join(HOME, 'dismissed.json');
+
+export function loadDismissed() {
+  return pruneSessions((readJson(DISMISSED_FILE(), {}) || {}).sessions || {}, OPEN_TURN_STALE_MS);
+}
+
+/** 面板「清除运行标记」调用：这些会话当前这一轮不再显示运行中。 */
+export function dismissRunning(sessionIds) {
+  const want = [...new Set((Array.isArray(sessionIds) ? sessionIds : []).map((x) => String(x || '')).filter(Boolean))];
+  if (!want.length) return 0;
+  return withFileLock(DISMISSED_FILE(), () => {
+    const sessions = pruneSessions((readJsonStrict(DISMISSED_FILE()) || {}).sessions || {}, OPEN_TURN_STALE_MS);
+    for (const sid of want) sessions[sid] = { at: new Date().toISOString() };
+    writeJsonAtomic(DISMISSED_FILE(), { sessions });
+    return want.length;
+  });
+}
+
+function undismiss(sessionId) {
+  const sid = String(sessionId || '_');
+  return withFileLock(DISMISSED_FILE(), () => {
+    const sessions = pruneSessions((readJsonStrict(DISMISSED_FILE()) || {}).sessions || {}, OPEN_TURN_STALE_MS);
+    if (!sessions[sid]) return false;
+    delete sessions[sid];
+    writeJsonAtomic(DISMISSED_FILE(), { sessions });
+    return true;
+  });
+}
+
 export function runningByProject() {
+  reconcileRunning();
   const map = new Map();
   const seen = new Map();
   const push = (projectRoot, entry) => {
@@ -1740,7 +1836,7 @@ export function runningByProject() {
   }
   // 合并 ZCode 子智能体 / 动态工作流 / 未结算续跑回合：只要该会话仍有智能体（含子智能体）活跃，就标为运行中而非待查看
   const unreadRaw = loadUnread();
-  for (const [sid, a] of zcodeActiveAgents({ unreadBySid: unreadRaw })) {
+  for (const [sid, a] of zcodeActiveAgents({ unreadBySid: unreadRaw, dismissedBySid: loadDismissed() })) {
     const projectRoot = (a.cwd && findProjectRoot(a.cwd)) || unreadRaw[sid]?.project_root || null;
     if (!projectRoot) continue;
     push(projectRoot, { session_id: sid, at: a.at, preview: '', subagents: a.subagents || 0, active_kind: a.kind });
@@ -1818,7 +1914,7 @@ export function addSessionLink(taskId, root, itemRel) {
  *  审计台账时据此区分「人工挪过」与「被自动规则挂错」。
  *  返回 { task_id, from, to, changed }。 */
 export function setSessionLink(taskId, root, itemRel) {
-  return withFileLock(LINKS_FILE(), () => {
+  const r = withFileLock(LINKS_FILE(), () => {
     const links = normalizedLinks(readJsonStrict(LINKS_FILE()));
     const tid = String(taskId || '');
     const from = links[tid]?.item_rel || '';
@@ -1828,6 +1924,98 @@ export function setSessionLink(taskId, root, itemRel) {
     if (from !== to) writeJsonAtomic(LINKS_FILE(), { links });
     return { task_id: tid, from, to, changed: from !== to };
   });
+  // 手动移出＝用户的明确意思：记下来，首条消息对账不再把它自动挂回去
+  try { markManualUnlink(taskId, !r.to); } catch { /* 记录表占用：不影响移动本身 */ }
+  return r;
+}
+
+// ---------------------------------------------------------------- 会话归属对账：首条消息写明的「工作目录」优先
+// 事项页「＋新会话」会把事项目录预填进首条消息（「工作目录：<事项目录>」）——这是会话归属最硬的证据：
+// 2026-12-17 实测桥隧常法卷 41 条会话里 39 条首条消息写明了事项目录，且只对应一个事项。
+// 按时间配对的意图（resolveSessionIntents）在「连点两个事项」「草稿没发出去」等时序下会把会话挂错
+// （当日实测：建投的会话挂到鸿盛、京港澳的会话挂到建投），项目级开的会话更不会自动归事项。
+// 这里拿首条消息对账：写明且只写明一个现存事项的 → 没挂的挂上、自动挂错的改对；
+// 手动移动过的不动，手动移出的不再自动挂回。
+
+const UNLINKED_FILE = () => path.join(HOME, 'session-unlinked.json');
+const footprintDone = new Set(); // 本进程内对过的会话（首条消息不会变，对一次就够）
+
+function manualUnlinked() {
+  const d = readJson(UNLINKED_FILE(), {});
+  return new Set(Object.keys(d?.sessions && typeof d.sessions === 'object' ? d.sessions : {}));
+}
+
+function markManualUnlink(taskId, unlinked) {
+  withFileLock(UNLINKED_FILE(), () => {
+    const sessions = { ...((readJsonStrict(UNLINKED_FILE()) || {}).sessions || {}) };
+    const tid = String(taskId || '');
+    if (unlinked) sessions[tid] = nowIso();
+    else delete sessions[tid];
+    writeJsonAtomic(UNLINKED_FILE(), { sessions });
+  });
+}
+
+/** 首条消息里「工作目录：」写明的、落在本项目事项目录上的事项相对路径（NN_业务目录/YYMMDD_事项名，去重）。 */
+export function itemFootprint(text, projectRoot) {
+  const out = new Set();
+  const base = String(projectRoot || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  if (!base) return out;
+  for (const m of String(text || '').matchAll(/工作目录[：:]\s*([^\n\r]+)/g)) {
+    const p = m[1].trim().replace(/^[「"'`《\s]+/, '').replace(/[」"'`》，。；;,\s]+$/, '').replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!p.toLowerCase().startsWith(base)) continue;
+    const hit = /^(\d{2}_[^/]+\/\d{6}_[^/]+)(?:\/|$)/.exec(p.slice(base.length).replace(/^\/+/, ''));
+    if (hit) out.add(normRel(hit[1]));
+  }
+  return out;
+}
+
+/** 写过的文件落在哪个现存事项：只落在唯一一个事项目录里才返回它（NN_业务目录/YYMMDD_事项名），否则空串。 */
+function soleWriteItem(paths, projectRoot, itemRels) {
+  const base = String(projectRoot || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const hits = new Set();
+  for (const p of paths || []) {
+    if (!base || !String(p).startsWith(`${base}/`)) continue;
+    const hit = /^(\d{2}_[^/]+\/\d{6}_[^/]+)\//.exec(String(p).slice(base.length + 1));
+    if (hit) hits.add(normRel(hit[1]));
+  }
+  const live = [...hits].filter((rel) => itemRels.has(rel));
+  return live.length === 1 ? live[0] : '';
+}
+
+/** 按首条消息对一遍事项归属；返回改动的 [{ task_id, from, to }]。
+ *  itemRels＝该项目现存事项的相对路径集合；textsByTask＝zcodeSessionTexts(projectRoot)；
+ *  writesByTask＝zcodeSessionWrites(…)，只给首条消息没写明、又还没挂接的会话当第二证据（已挂的不据此改）。 */
+export function reconcileSessionFootprints(projectRoot, itemRels, textsByTask, writesByTask = null) {
+  const root = String(projectRoot || '');
+  const pending = [...(textsByTask || new Map())].filter(([tid]) => !footprintDone.has(tid));
+  if (!pending.length || !root) return [];
+  const changes = [];
+  withFileLock(LINKS_FILE(), () => {
+    const links = normalizedLinks(readJsonStrict(LINKS_FILE()));
+    const unlinked = manualUnlinked();
+    let dirty = false;
+    for (const [tid, text] of pending) {
+      footprintDone.add(tid);
+      const foot = [...itemFootprint(text, root)].filter((rel) => itemRels.has(rel));
+      // 写了多个 / 用户手动移出：都不动
+      if (foot.length > 1 || unlinked.has(tid)) continue;
+      const cur = links[tid];
+      if (cur?.by === 'manual') continue;
+      let rel = foot[0] || '';
+      if (!rel) {
+        // 首条消息没写明（项目级开的会话、事项是代理在会话里才建的）：只对还没挂的会话，看文件写进了哪个现存事项
+        if (cur) continue;
+        rel = soleWriteItem(writesByTask?.get(tid), root, itemRels);
+        if (!rel) continue;
+      }
+      if (cur && normRel(cur.item_rel) === rel && pathKey(cur.root) === pathKey(root)) continue;
+      links[tid] = { root, item_rel: rel, at: nowIso(), by: 'auto' };
+      changes.push({ task_id: tid, from: cur?.item_rel || '', to: rel });
+      dirty = true;
+    }
+    if (dirty) writeJsonAtomic(LINKS_FILE(), { links });
+  });
+  return changes;
 }
 
 // ---- 归属意图：事项页「＋新会话」→ 登记意图 → 该工作区里**意图之后新建**的会话挂到这个事项。

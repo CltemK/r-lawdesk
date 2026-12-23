@@ -113,6 +113,67 @@ export function zcodeSessions({ maxAgeMs = 2500 } = {}) {
 
 export function normRoot(root) { return norm(root); }
 
+let textsCache = new Map(); // 工作区 → { at, out }
+
+/** 清除首条消息缓存（测试用）。 */
+export function clearZcodeTextsCache() { textsCache = new Map(); }
+
+/** 某工作区各会话的首条消息全文（任务库 searchable_text：首条用户消息 + 首轮回答），task_id → 全文。
+ *  只给「会话动了哪个事项」对账用（store.reconcileSessionFootprints）：事项页「＋新会话」会把事项目录预填进首条消息。
+ *  每个工作区 30 秒读一次（按工作区取，不随全库会话数增长）。读不到时为空 Map。 */
+export function zcodeSessionTexts(root, { maxAgeMs = 30000 } = {}) {
+  const key = norm(root);
+  const hit = textsCache.get(key);
+  if (hit && Date.now() - hit.at < maxAgeMs) return hit.out;
+  const out = new Map();
+  if (key && DatabaseSync) {
+    const file = freshestTasksDb();
+    let db = null;
+    try {
+      db = new DatabaseSync(file, { readOnly: true });
+      try { db.exec('PRAGMA busy_timeout = 2000'); } catch { /* */ }
+      const rows = db.prepare('SELECT task_id, searchable_text FROM tasks WHERE workspace_path = ? COLLATE NOCASE AND deleted = 0 AND archived = 0 AND updated_at > 0').all(String(root));
+      for (const r of rows) if (r.searchable_text) out.set(String(r.task_id), String(r.searchable_text));
+    } catch { /* 旧版库没有 searchable_text 列等：安静降级 */ } finally {
+      try { db?.close(); } catch { /* */ }
+    }
+  }
+  textsCache.set(key, { at: Date.now(), out });
+  return out;
+}
+
+/** 这些会话用 Write / Edit 写过的文件路径（正斜杠、小写）→ Map<sid, Set<path>>。
+ *  「会话动了哪个事项」的第二证据：项目级开的会话、事项是代理在会话里才建的，首条消息里没有「工作目录」行，
+ *  但文件都写进了那个事项目录。只认 ZCode 运行库 tool 部分的入参；库读不到、会话没写过都是空集。 */
+export function zcodeSessionWrites(sessionIds) {
+  const out = new Map();
+  const sids = [...new Set((Array.isArray(sessionIds) ? sessionIds : []).map((x) => String(x || '')).filter(Boolean))];
+  if (!sids.length || !DatabaseSync) return out;
+  for (const sid of sids) out.set(sid, new Set());
+  const marks = sids.map(() => '?').join(',');
+  for (const cliRoot of cliStorageRoots()) {
+    const dbFile = path.join(cliRoot, 'db', 'db.sqlite');
+    if (!fs.existsSync(dbFile)) continue;
+    let db = null;
+    try {
+      db = new DatabaseSync(dbFile, { readOnly: true });
+      try { db.exec('PRAGMA busy_timeout = 1000'); } catch { /* */ }
+      for (const r of db.prepare(`SELECT session_id, data FROM part WHERE session_id IN (${marks}) AND json_extract(data, '$.type') = 'tool'
+        AND json_extract(data, '$.tool') IN ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')`).all(...sids)) {
+        const set = out.get(String(r.session_id));
+        if (!set) continue;
+        let input;
+        try { input = JSON.parse(r.data)?.state?.input; } catch { continue; }
+        const p = input?.file_path || input?.notebook_edit_path;
+        if (typeof p === 'string' && p) set.add(norm(p));
+      }
+    } catch { /* 只读失败安静降级 */ } finally {
+      try { db?.close(); } catch { /* */ }
+    }
+  }
+  return out;
+}
+
 /** ZCode 任务索引库路径（取最新的那个；无头会话要与桌面端用同一数据目录）。 */
 export const tasksDbFile = () => freshestTasksDb();
 
@@ -129,6 +190,36 @@ export const tasksDbFile = () => freshestTasksDb();
 const DEFAULT_SUBAGENT_STALE_MS = 20 * 60 * 1000;
 const DEFAULT_OPEN_TURN_STALE_MS = 15 * 60 * 1000;
 const TERMINAL_META_STATUS = new Set(['completed', 'failed', 'cancelled', 'killed', 'stopped', 'lost']);
+
+// 进程登记（session_runtime_presence）：承载过某条会话的进程（session_id, owner_id, process_id）。行不随进程退出而删，
+// 2026-12-17 实测所有「回合没结算」的会话登记过的进程全都不在了，在跑的会话一定有存活进程的登记。
+
+/** signal 0 只探测不发送；只有 ESRCH 才算进程不存在（EPERM/EACCES＝在，只是无权发信号）。 */
+function pidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return null;
+  try { process.kill(n, 0); return true; } catch (e) { return e?.code !== 'ESRCH'; }
+}
+
+/** 承载这些会话的进程还在不在 → Map<sid, boolean>（true＝登记过的进程全都不在了，false＝还有活着的）。
+ *  没登记过、没这张表、查不了的会话不出现（＝不知道）。 */
+function deadSessions(db, sids) {
+  const out = new Map();
+  if (!sids.length) return out;
+  let rows;
+  try {
+    rows = db.prepare(`SELECT session_id, process_id FROM session_runtime_presence WHERE session_id IN (${sids.map(() => '?').join(',')})`).all(...sids);
+  } catch { return out; /* 旧版 ZCode 没有进程登记表 */ }
+  const anyAlive = new Map();
+  for (const r of rows) {
+    const alive = pidAlive(r.process_id);
+    if (alive === null) continue;
+    const sid = String(r.session_id);
+    anyAlive.set(sid, (anyAlive.get(sid) || false) || alive);
+  }
+  for (const [sid, alive] of anyAlive) out.set(sid, !alive);
+  return out;
+}
 
 function subagentStaleMs() {
   const n = Number(process.env.LAWDESK_SUBAGENT_STALE_MS);
@@ -148,11 +239,20 @@ function cliStorageRoots() {
   }
   const envCount = (process.env.LAWDESK_ZCODE_DATA_DIR ? 1 : 0) + ((process.env.ZCODE_DATA_BASE_DIR || '').trim() ? 1 : 0);
   const cands = dataCandidates();
-  const dirs = envCount > 0 ? cands.slice(0, envCount) : cands;
-  for (const d of dirs) {
-    const cli = path.basename(d).toLowerCase() === 'cli' ? d : path.join(d, 'cli');
-    if (fs.existsSync(cli)) push(cli);
+  // 显式指定的目录优先；但那下面只有目录没有运行库时不能就此收手，继续往后找带运行库的目录
+  // （桌面端把数据目录指到 D:\AIWORKSPACE 后，ZCODE_DATA_BASE_DIR 下只剩 cli/plugins，
+  //   运行库仍在家目录 .zcode/cli/db；2026-12-10 起这里只认前者，子智能体 / 未结算回合探测一直静默读空）。
+  const groups = [cands.slice(0, envCount), cands.slice(envCount)];
+  const noDb = [];
+  for (const g of groups) {
+    for (const d of g) {
+      const cli = path.basename(d).toLowerCase() === 'cli' ? d : path.join(d, 'cli');
+      if (!fs.existsSync(cli)) continue;
+      (fs.existsSync(path.join(cli, 'db', 'db.sqlite')) ? out : noDb).push(path.resolve(cli));
+    }
+    if (out.length) break;
   }
+  for (const r of noDb) push(r);
   return out;
 }
 
@@ -180,10 +280,10 @@ export function clearZcodeActiveCache() { activeCache = { at: 0, out: null }; }
 /**
  * 探测当前仍有智能体（含子智能体 / 动态工作流 / 未结算续跑回合）活跃的 ZCode 会话。
  * 只读访问，异常安静降级为空 Map。
- * @param {{ maxAgeMs?: number, unreadBySid?: Record<string, { at?: string }> }} [opts]
+ * @param {{ maxAgeMs?: number, unreadBySid?: Record<string, { at?: string }>, dismissedBySid?: Record<string, { at?: string }> }} [opts]
  * @returns {Map<string, { session_id: string, cwd: string, at: string, subagents: number, kind: string }>}
  */
-export function zcodeActiveAgents({ maxAgeMs = 2000, unreadBySid = null } = {}) {
+export function zcodeActiveAgents({ maxAgeMs = 2000, unreadBySid = null, dismissedBySid = null } = {}) {
   const now = Date.now();
   // 若带了 unreadBySid（用于开回合时序过滤），缓存基础快照再做轻量过滤
   let snap = activeCache.out && now - activeCache.at < maxAgeMs ? activeCache.out : null;
@@ -200,6 +300,10 @@ export function zcodeActiveAgents({ maxAgeMs = 2000, unreadBySid = null } = {}) 
     // 若 Stop 钩子在本回合 startedAt 之后已记录完结，则不把旧未结算请求误判为运行中
     const unAt = unreadBySid?.[sid]?.at ? Date.parse(unreadBySid[sid].at) : 0;
     if (unAt && unAt >= turn.startedMs) continue;
+    // 用户在面板点过「清除运行标记」：之后没有新动静的回合不再回弹；又有新的模型请求照常显示
+    // （turn.startedMs 取的是该会话未结算请求里最近一次的开始时间）
+    const dismissedAt = dismissedBySid?.[sid]?.at ? Date.parse(dismissedBySid[sid].at) : 0;
+    if (dismissedAt && dismissedAt >= turn.startedMs) continue;
     out.set(sid, { session_id: sid, cwd: turn.cwd, at: new Date(turn.startedMs).toISOString(), subagents: 0, kind: 'turn' });
   }
   return out;
@@ -292,6 +396,8 @@ function scanZcodeActiveSnapshot(now) {
             }
           }
         } catch { /* 旧版无 model_usage / turn_usage 表 */ }
+        // 承载进程已不在的会话（被杀 / 崩溃残留）：台账永远停在「未结算」，不能据此判运行中
+        for (const [sid, dead] of deadSessions(db, [...openTurns.keys()])) if (dead) openTurns.delete(sid);
       } catch { /* 只读失败安静降级 */ } finally {
         try { db?.close(); } catch { /* */ }
       }
@@ -355,10 +461,124 @@ function scanZcodeActiveSnapshot(now) {
       if (now - info.lastActivityMs > staleMs) continue;
       upsertAgent(info.parent_id, info.directory, info.lastActivityMs, true, 'subagent');
     }
+    // 子代理与父会话同进程：父会话的进程已不在，metadata 停在 running 也是崩溃残留
+    if (agents.size) {
+      let db = null;
+      try {
+        db = new DatabaseSync(dbFile, { readOnly: true });
+        for (const [sid, dead] of deadSessions(db, [...agents.keys()])) if (dead) agents.delete(sid);
+      } catch { /* */ } finally { try { db?.close(); } catch { /* */ } }
+    }
   }
 
   return { agents, openTurns };
 }
+
+// ---------------------------------------------------------------- 回合台账（运行中标记对账用，见 store.reconcileRunning）
+// model_usage＝每次模型请求；turn_usage＝回合结算时才写的一行（completed / error / cancelled）。
+// 正常跑完、被用户中断、出错都会结算；进程被杀、应用崩溃的回合永远没有这一行。
+
+/** 回合开始时间允许比标记早一点：钩子先于回合启动写入，但回合的 started_at 可能取用户提交那一刻。 */
+const TURN_START_SLACK_MS = 5000;
+const MAIN_TURN_SOURCES = new Set(['main_turn', 'session_title']);
+let ledgerCache = { sig: '', at: 0, out: null };
+
+/**
+ * 查 ZCode 台账：每条会话自 sinceMs 之后有没有开新回合、结算了没有、最近一次动静、承载进程还在不在。
+ * 只读；缺表缺列一律当「不知道」，不影响旧版 ZCode。
+ * @param {{ sid: string, sinceMs: number }[]} entries
+ * @returns {Map<string, { found: boolean, deleted: boolean, settled: boolean, open: boolean, lastActivityMs: number, dead: boolean|null }>}
+ *  settled＝sinceMs 之后有已结算的回合；open＝sinceMs 之后有没结算的回合；
+ *  dead＝登记过的承载进程全都不在了（false＝还有活着的，null＝没登记过 / 查不了）。
+ */
+export function zcodeTurnLedger(entries, { maxAgeMs = 2000 } = {}) {
+  const sig = entries.map((e) => `${e.sid}@${e.sinceMs}`).join('|');
+  if (ledgerCache.out && ledgerCache.sig === sig && Date.now() - ledgerCache.at < maxAgeMs) return ledgerCache.out;
+  const out = new Map();
+  for (const e of entries) out.set(e.sid, { found: false, deleted: false, settled: false, open: false, lastActivityMs: 0, dead: null });
+  const sids = [...new Set(entries.map((e) => String(e.sid || '')))].filter(Boolean);
+  const sinceMin = Math.min(...entries.map((e) => Number(e.sinceMs) || 0)) - TURN_START_SLACK_MS;
+  if (sids.length && DatabaseSync && Number.isFinite(sinceMin)) {
+    const marks = sids.map(() => '?').join(',');
+    const turns = new Map(); // sid → Map<turn_id, { start, settled }>
+    const turnOf = (sid, id) => {
+      let bySid = turns.get(sid);
+      if (!bySid) turns.set(sid, bySid = new Map());
+      let t = bySid.get(id);
+      if (!t) bySid.set(id, t = { start: null, settled: false });
+      return t;
+    };
+    for (const cliRoot of cliStorageRoots()) {
+      const dbFile = path.join(cliRoot, 'db', 'db.sqlite');
+      if (!fs.existsSync(dbFile)) continue;
+      let db = null;
+      try {
+        db = new DatabaseSync(dbFile, { readOnly: true });
+        try { db.exec('PRAGMA busy_timeout = 1000'); } catch { /* */ }
+        const colsCache = new Map();
+        const cols = (t) => {
+          if (!colsCache.has(t)) {
+            try { colsCache.set(t, db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name)); } catch { colsCache.set(t, []); }
+          }
+          return colsCache.get(t);
+        };
+        const pick = (t, names) => names.filter((n) => cols(t).includes(n)).map((n) => `, ${n}`).join('');
+        for (const [sid, dead] of deadSessions(db, sids)) { const st = out.get(sid); if (st) st.dead = dead; }
+        if (cols('session').length) {
+          for (const r of db.prepare(`SELECT id${pick('session', ['time_updated', 'time_deleted'])} FROM session WHERE id IN (${marks})`).all(...sids)) {
+            const st = out.get(String(r.id));
+            if (!st) continue;
+            st.found = true;
+            if (r.time_deleted != null) st.deleted = true;
+            st.lastActivityMs = Math.max(st.lastActivityMs, toMs(r.time_updated));
+          }
+        }
+        if (cols('turn_usage').length) {
+          for (const r of db.prepare(`SELECT session_id, turn_id${pick('turn_usage', ['started_at', 'completed_at', 'status'])} FROM turn_usage WHERE session_id IN (${marks})`).all(...sids)) {
+            const st = out.get(String(r.session_id));
+            if (!st) continue;
+            st.found = true;
+            const t = turnOf(String(r.session_id), String(r.turn_id));
+            t.settled = String(r.status || '').toLowerCase() !== 'running';
+            if (toMs(r.started_at)) t.start = toMs(r.started_at);
+            st.lastActivityMs = Math.max(st.lastActivityMs, toMs(r.started_at), toMs(r.completed_at));
+          }
+        }
+        for (const table of ['model_usage', 'tool_usage']) {
+          if (!cols(table).length) continue;
+          for (const r of db.prepare(`SELECT session_id, turn_id, started_at${pick(table, ['completed_at', 'query_source'])} FROM ${table} WHERE session_id IN (${marks}) AND started_at >= ?`).all(...sids, sinceMin)) {
+            const st = out.get(String(r.session_id));
+            if (!st) continue;
+            st.found = true;
+            const started = toMs(r.started_at);
+            st.lastActivityMs = Math.max(st.lastActivityMs, started, toMs(r.completed_at));
+            // 标题生成、上下文压缩等旁路请求不单独算回合
+            if (table === 'tool_usage' || !r.turn_id || (r.query_source != null && !MAIN_TURN_SOURCES.has(String(r.query_source)))) continue;
+            const t = turnOf(String(r.session_id), String(r.turn_id));
+            if (!t.start || started < t.start) t.start = started;
+          }
+        }
+      } catch { /* 只读失败安静降级 */ } finally {
+        try { db?.close(); } catch { /* */ }
+      }
+    }
+    for (const e of entries) {
+      const st = out.get(e.sid);
+      for (const t of (turns.get(e.sid)?.values() || [])) {
+        if (t.start == null || t.start < e.sinceMs - TURN_START_SLACK_MS) continue;
+        if (t.settled) st.settled = true; else st.open = true;
+      }
+    }
+  }
+  ledgerCache = { sig, at: Date.now(), out };
+  return out;
+}
+
+/** 清除台账与活跃态缓存（测试用）。 */
+export function clearZcodeLedgerCache() { ledgerCache = { sig: '', at: 0, out: null }; activeCache = { at: 0, out: null }; }
+
+/** 未结算回合的静默窗口（超过即不再当作运行中）；运行中标记对账用同一个窗口。 */
+export const OPEN_TURN_STALE_MS = DEFAULT_OPEN_TURN_STALE_MS;
 
 /** ZCode「自动化」里标题含 keyword 的最新一条任务（只读；简报依赖自检用）。
  *  @returns {{ available: boolean, found?: {title, enabled, workspace_path, last_run?: {at, outcome}}, reason?: string }} */

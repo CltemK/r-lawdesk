@@ -7,6 +7,7 @@ import {
   on, seg, setHtml, state, timeAgo, toast, toastErr,
 } from './core.js';
 import { catStats } from './home.js';
+import { isScheduleDeadline } from './deadlines.js';
 import { refresh } from './nav.js';
 import './preservation.js'; // 注册 pres-* 动作（卡片行上的按钮）
 
@@ -18,12 +19,13 @@ export function catHead() {
 }
 
 export function renderProjectsTab() {
+  const ph = hasItems(state.cat) ? '搜索 单位 / 事项 / 类别' : '搜索 项目 / 案由 / 案号 / 对方当事人';
   // 经 setHtml 写（缓存契约见上）；内容没变时跳过重绘，#q 与其监听器原样保留
   const changed = setHtml($('view'), `
     ${catHead()}
     <div class="list-tools">
     <div class="search"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input id="q" placeholder="搜索 项目 / 案由 / 案号 / 对方当事人" value="${esc(state.query)}" /></div>
+      <input id="q" placeholder="${ph}" value="${esc(state.query)}" /></div>
     <div class="toolbar">${seg([['open', '未结'], ['closed', '结案'], ['all', '全部']], state.status === 'active' ? 'open' : state.status, 'st', 'sm')}</div>
     </div>
     <div id="plist"></div>`);
@@ -36,6 +38,16 @@ export function renderProjectsTab() {
   renderProjectList();
 }
 
+function matchedItems(p, q) {
+  if (!q || !p.items?.length) return [];
+  const terms = q.split(/\s+/).filter(Boolean);
+  if (!terms.length) return [];
+  return p.items.filter((it) => {
+    const hay = norm(`${it.label} ${it.cat} ${it.date} ${it.rel}`);
+    return terms.every((t) => hay.includes(t));
+  });
+}
+
 export function filtered() {
   const q = norm(state.query);
   return (state.data?.projects || []).filter((p) => {
@@ -43,7 +55,10 @@ export function filtered() {
     if (state.status === 'open' && p.status === 'closed' && !p.running && !p.unread) return false;
     if (state.status === 'active' && p.status !== 'active') return false;
     if (state.status === 'closed' && p.status !== 'closed') return false;
-    if (q && ![p.name, p.client, p.cause, p.case_number, p.court, ...(p.opponents || [])].some((v) => norm(v).includes(q))) return false;
+    if (q) {
+      const hitProj = [p.name, p.client, p.cause, p.case_number, p.court, ...(p.opponents || [])].some((v) => norm(v).includes(q));
+      if (!hitProj && !matchedItems(p, q).length) return false;
+    }
     return true;
   });
 }
@@ -72,11 +87,11 @@ export function projMeta(p) {
   return [p.client, p.role && p.role !== 'unknown' && `我方${p.role}`, p.cause, p.case_number].filter(Boolean);
 }
 
-/** 项目状态徽标：运行中 / 待查看 / 在办·暂停·结案（卡片与沉浸页共用；runLabel 可换成带悬停说明的版本）。 */
+/** 项目状态徽标：仅异常/活跃/非在办态显示，普通「在办」不贴冗余灰签。 */
 export function stateBadge(p, runLabel = RUN_LABEL) {
   return p.running ? runLabel
     : p.unread ? '<span class="ok-label">待查看</span>'
-      : `<span class="st ${p.status}">${esc(p.status_label)}</span>`;
+      : p.status === 'active' ? '' : `<span class="st ${p.status}">${esc(p.status_label)}</span>`;
 }
 
 /** 当前程序文案「诉讼 · 一审」（阶段 unknown 不显示；都没有时为空串）。 */
@@ -108,52 +123,53 @@ function card(p) {
   // 最近一次会话时间（0.4.24：判断哪个案子最近工作过——sessions 按 updated_at 倒序，取第一条）
   const lastSess = p.sessions?.[0];
   if (lastSess?.updated_at) metaBits.push(`会话 ${timeAgo(lastSess.updated_at)}`);
-  const dot = p.running ? 'running' : p.unread ? 'ok' : urgency(p.next_deadline?.days_left);
+  const nextDl = p.next_deadline && isScheduleDeadline(p.category, p.next_deadline) ? p.next_deadline : null;
+  const dot = p.running ? 'running' : p.unread ? 'ok' : urgency(nextDl?.days_left);
   const right = stateBadge(p, `<span class="run-label" title="AI 正在处理（${since(p.running_since)}）"><span class="cds-shimmer-text">运行中</span></span>`);
   // 案件下的会话（=这个案件的「事项」形态）：chip 点击切换；抽屉里还能直接新开。
   //  运行中的 chip 行首带转圈点（0.4.24：会话状态在卡片上直接可见）
   const sessChips = (p.sessions || []).slice(0, 5).map((s) => {
     const t = s.title.length > 22 ? `${s.title.slice(0, 22)}…` : s.title;
+    // Antigravity 对话切不过去，只作记录列出
+    if (s.host === 'antigravity') return `<span class="sess-chip" title="${esc(s.title)}（Antigravity 对话）"><span class="t">${esc(t)}</span></span>`;
     return `<button class="sess-chip" data-act="sess-open" data-id="${esc(p.id)}" data-task="${esc(s.task_id)}" data-root="${esc(p.root)}" title="${esc(s.title)}${s.running ? '（运行中）' : ''}">${s.running ? '<span class="status-dot" data-kind="running" style="flex:none"></span>' : ''}<span class="t">${esc(t)}</span></button>`;
   }).join('');
   const menuOpen = state.menu === p.id;
   const menu = menuOpen ? `<div class="menu" role="menu">
+      ${hasItems(p.category) ? `<button role="menuitem" data-act="item-new" data-id="${esc(p.id)}">新建事项</button>` : ''}
+      ${p.category === 'litigation' ? `<button role="menuitem" data-act="proc-open" data-id="${esc(p.id)}">程序</button>` : ''}
+      <button role="menuitem" data-act="dl-open" data-id="${esc(p.id)}">期限${p.deadlines?.length ? ` (${p.deadlines.length})` : ''}</button>
+      <button role="menuitem" data-act="ask" data-id="${esc(p.id)}">交给 AI</button>
+      <hr/>
       ${Object.entries(STATUS_LABEL).filter(([k]) => k !== p.status).map(([k, l]) => `<button role="menuitem" data-act="set-status" data-id="${esc(p.id)}" data-v="${k}">设为${l}</button>`).join('')}
-      ${p.running || p.unread ? `<button role="menuitem" data-act="clear-run" data-id="${esc(p.id)}" title="对话已结束却还显示「运行中」时，点这里清除">清除运行标记</button>` : ''}
+      ${p.running || p.unread ? `<button role="menuitem" data-act="clear-run" data-id="${esc(p.id)}">清除运行标记</button>` : ''}
       <hr/>
       <button role="menuitem" data-act="edit" data-id="${esc(p.id)}">编辑信息</button>
       <button role="menuitem" data-act="copy-path" data-id="${esc(p.id)}">复制路径</button>
       <hr/>
-      <button role="menuitem" class="danger" data-act="del" data-id="${esc(p.id)}" title="整卷移入回收站（可恢复）">删除…</button>
+      <button role="menuitem" class="danger" data-act="del" data-id="${esc(p.id)}">删除…</button>
     </div>` : '';
-  // 期限紧迫度条：下一期限剩余天数 → 宽度（30 天满格衰减）与色阶（真实数据）
-  const dlv = p.next_deadline?.days_left;
+  // 期限紧迫度条：仅在有待办期限时渲染，无期限不占位
+  const dlv = nextDl?.days_left;
   const bar = dlv !== null && dlv !== undefined
     ? `<div class="atlas-bar tone-${dlv < 0 ? 'red' : dlv <= 3 ? 'red' : dlv <= 7 ? 'orange' : dlv <= 15 ? 'yellow' : 'normal'}"><i style="width:${dlv < 0 ? 100 : Math.round(Math.max(6, 100 - (Math.min(30, dlv) / 30) * 94))}%"></i></div>`
-    : '<div class="atlas-bar tone-none"><i style="width:0"></i></div>'; // 无期限也占位：卡片结构一致、同排等高
+    : '';
+  const hitItems = matchedItems(p, norm(state.query));
+  const hitItemsHtml = hitItems.length ? `<div class="sub hit-items">${hitItems.slice(0, 6).map((it) => `<button class="sess-chip item-hit" data-act="go-item" data-id="${esc(p.id)}" data-rel="${esc(it.rel)}" title="${esc(it.rel)}"><span class="badge">${esc(it.cat)}</span><span class="t">${esc(it.label)}</span></button>`).join('')}${hitItems.length > 6 ? `<span class="muted">+${hitItems.length - 6}</span>` : ''}</div>` : '';
   return `
   <div class="item ${p.status} ${p.running ? 'running' : ''} ${p.unread ? 'unread' : ''} ${open ? 'open' : ''} ${menuOpen ? 'menu-on' : ''}" style="--catc:var(--cat-${catKey(p.category)})" data-id="${esc(p.id)}">
-    <div class="head" data-act="toggle" data-id="${esc(p.id)}" role="button" tabindex="0">
-      <span class="m-ico" style="--tc:var(--cat-${catKey(p.category)})">${CAT_ICON[catKey(p.category)]}</span>
-      <span class="status-dot" ${dot ? `data-kind="${dot}"` : ''}></span>
+    <div class="head" data-act="focus-proj" data-id="${esc(p.id)}" role="button" tabindex="0">
+      ${dot ? `<span class="status-dot" data-kind="${dot}"></span>` : ''}
       <div class="body">
-        <div class="title" title="${esc(p.name)}" data-act="focus-proj" data-id="${esc(p.id)}" style="cursor:pointer">${esc(p.name)}</div>
+        <div class="title" data-act="focus-proj" data-id="${esc(p.id)}" title="${esc(p.name)}">${esc(p.name)}</div>
         ${metaBits.length ? `<div class="meta">${esc(metaBits.join(' · '))}</div>` : ''}
-        ${p.next_deadline ? `<div class="meta2 dl-line">${deadlineText(p.next_deadline)}</div>` : '<div class="meta2 dl-line none">暂无待办期限</div>'}
+        ${nextDl ? `<div class="meta2 dl-line">${deadlineText(nextDl)}</div>` : ''}
         ${presLine(p)}
-        ${open && hasProc(p) ? `<div class="meta2"><span class="muted">程序</span>${esc(procText(p) || '—')}${histText(p) ? `<span class="muted" title="历经阶段（括号内为该阶段我方地位）">${esc(histText(p))}</span>` : ''}</div>` : ''}
       </div>
-      <div class="right">${right}<button class="btn xs outline" data-act="focus-proj" data-id="${esc(p.id)}">进入${ICON.chevron}</button><span class="caret" title="${open ? '收起' : '展开快捷操作'}">${ICON.chevron}</span></div>
+      <div class="right">${right}<span class="menu-wrap"><button class="icon-btn xs" data-act="menu" data-id="${esc(p.id)}" title="更多" aria-haspopup="menu" aria-expanded="${menuOpen}">⋯</button>${menu}</span></div>
     </div>
-    <div class="actions">
-      ${p.category === 'litigation' ? `<button class="btn xs outline" data-act="proc-open" data-id="${esc(p.id)}">程序</button>` : ''}
-      <button class="btn xs outline" data-act="dl-open" data-id="${esc(p.id)}">期限${p.deadlines?.length ? `<span class="n">${p.deadlines.length}</span>` : ''}</button>
-      ${hasItems(p.category) ? `<button class="btn xs ghost" data-act="item-new" data-id="${esc(p.id)}">新建事项</button>` : ''}
-      <button class="btn xs ghost" data-act="ask" data-id="${esc(p.id)}">交给 AI</button>
-      <span class="menu-wrap"><button class="icon-btn xs" data-act="menu" data-id="${esc(p.id)}" title="更多" aria-haspopup="menu" aria-expanded="${menuOpen}">⋯</button>${menu}</span>
-    </div>
+    ${hitItemsHtml}
     ${bar}
-    ${open && (sessChips || IN_DRAWER) ? `<div class="sub sess-row">${sessChips}${IN_DRAWER ? `<button class="sess-chip add" data-act="sess-new" data-id="${esc(p.id)}" data-root="${esc(p.root)}" title="在此案件下开新会话">＋ 新会话</button>` : ''}</div>` : ''}
   </div>`;
 }
 

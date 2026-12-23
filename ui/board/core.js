@@ -93,6 +93,7 @@ export const state = {
   calDay: '', // 日历选中日 YYYY-MM-DD
   status: 'open', // open=在办+暂停 | active | closed | all
   query: '',
+  itemQuery: '', // 项目页「事项」卡片内的即时检索词（切项目时清空）
   open: new Set(),
   intakeCat: 'litigation',
   intake: null, // {kind:'ok',data,cat,sel,prefix,collapsed} | {kind:'busy'} | {kind:'error',text}

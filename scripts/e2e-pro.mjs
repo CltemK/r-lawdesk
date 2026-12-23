@@ -380,7 +380,7 @@ try {
   await boardFrame.waitForFunction(() => !/正在读取/.test(document.querySelector('#pk-mat')?.textContent || ''), null, { timeout: 15000 });
   await boardFrame.locator('#pk-mat [data-act="mat-update"]').click();
   await boardFrame.waitForFunction(() => /材料索引已是最新/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 20000 });
-  assert.match(await boardFrame.$eval('#pk-mat', (e) => e.textContent), /还没有登记材料/, '⑩ 没有材料时材料卡如实显示');
+  assert.match(await boardFrame.$eval('#pk-mat', (e) => e.textContent), /暂无登记|暂无已登记材料/, '⑩ 没有材料时材料卡如实显示');
   // ②（续）会话卡点会话行 → lawdesk:open-session → 代理点击原生行：进对话 + 收抽屉
   //    （下面「填入任务指令」成功后注入层也会收抽屉，这一步放在它前面）
   await boardFrame.click('.ps-row[data-task="s_old"]');
@@ -616,7 +616,7 @@ try {
   await boardFrame.waitForFunction(() => !!document.querySelector('.proj-page [data-act="go-item"]') && !document.querySelector('[data-act="item-rename"]'), null, { timeout: 8000 });
   // ④″b 回到项目页：「新建施工合同审查」计 1 个会话；会话清单「已挂事项」组里带着事项名，再把它移回季度合同审查
   await boardFrame.waitForFunction(() => !!document.querySelector('.sess-line.has-move .sess-item-tag'), null, { timeout: 12000 });
-  assert.match(await boardFrame.$eval('.proj-page [data-act="go-item"][data-rel$="新建施工合同审查"]', (e) => e.textContent), /会话 1/, '目标事项的挂接会话数 +1');
+  assert.ok(await boardFrame.$('.proj-page .item-group.recent [data-act="go-item"][data-rel$="新建施工合同审查"]'), '目标事项已挂接会话并进入「最近工作」');
   const movedLine = boardFrame.locator('.sess-line', { has: boardFrame.locator('.sess-move[data-task="s_new2"]') });
   assert.match(await movedLine.locator('.sess-item-tag').textContent(), /新建施工合同审查/, '已挂事项的会话行带事项名');
   await boardFrame.locator('.sess-move[data-task="s_new2"]').click();

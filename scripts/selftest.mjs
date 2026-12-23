@@ -384,10 +384,15 @@ assert.equal(leap.saved.date, '2028-02-29', '闰年 02-29 放行');
 await call('deadline_remove', { project: p1.id, id: leap.saved.id });
 await assert.rejects(call('deadline_save', { project: p1.id, title: '坏起算日', rule: 'R01', event_date: '2026-11-31' }), /不存在的日期|真实存在|YYYY-MM-DD/);
 
-// ---- 规则仅限诉讼：顾问项目用规则在数据层被拒（审计 A7；此前只有 UI 拦，MCP 直调可绕）
-await assert.rejects(call('deadline_save', { project: cou.project.id, rule: 'R01', event_date: '2026-11-01' }), /只适用于诉讼类/);
-const couFree = await call('deadline_save', { project: cou.project.id, title: '顾问自由登记', date: '2026-12-15' });
-assert.equal(couFree.saved.date, '2026-12-15', '非诉讼直接给 date 登记正常');
+// ---- 规则与自动期限仅限诉讼：顾问项目用规则或未带 source=manual 自动写入均被拒；面板手动（source='manual'）放行
+await assert.rejects(call('deadline_save', { project: cou.project.id, rule: 'R01', event_date: '2026-11-01' }), /禁止自动登记|只适用于诉讼类/);
+await assert.rejects(call('deadline_save', { project: cou.project.id, title: '顾问自动写入应被拒', date: '2026-12-15' }), /禁止自动登记/);
+const couFree = await call('deadline_save', { project: cou.project.id, title: '顾问手动登记', date: '2026-12-15', source: 'manual' });
+assert.equal(couFree.saved.date, '2026-12-15', '非诉讼面板手动登记（source=manual）放行');
+assert.equal(couFree.saved.source, 'manual', '手动登记记录 source=manual');
+// ---- board_data 对顾问项目附带轻量 items 列表，供分类页与全局检索事项
+const couBoardItems = (await call('board_data', {})).projects.find((x) => x.id === cou.project.id)?.items || [];
+assert.ok(Array.isArray(couBoardItems) && couBoardItems.length > 0 && couBoardItems[0].rel && couBoardItems[0].label, 'board_data 顾问项目附带事项清单');
 
 // ---- 状态文件损坏：写入中止、原文件字节不变（审计 A4：一次读失败曾把全部状态覆盖成空）
 {
@@ -2339,6 +2344,303 @@ const inbox0Dir = () => path.join(process.env.LAWDESK_HOME, 'inbox');
     delete process.env.LAWDESK_ZCODE_CLI_DIR;
     delete process.env.LAWDESK_SUBAGENT_STALE_MS;
     clearZcodeActiveCache();
+  }
+}
+
+// ---- v1.4.5 运行中标记对账：Stop 钩子失灵（进程被杀 / 崩溃 / 无头会话）时，标记不再挂满 3 小时
+// 2026-12-17 实测回归：某常法项目没有会话在跑却一直显示运行中——主会话派生的核验会话在两次法规查询执行途中被杀，
+// 承载进程已退出、回合没结算；这条会话又不在桌面任务库里，用户点不到；「清除运行标记」清掉后还会被未结算回合推断顶回来。
+{
+  const zs = await importAbs(path.join(ROOT, 'mcp', 'lib', 'zcode-sessions.mjs'));
+  let sqlite = null;
+  try { sqlite = await import('node:sqlite'); } catch { /* */ }
+  const rc = await call('project_create', { name: '运行标记对账测试', category: '诉讼', client: '测试客户' });
+  const proj = rc.project;
+  if (!sqlite) console.log('（跳过运行中标记对账回归：运行时无 node:sqlite）');
+  else {
+    const cliDir = path.join(tmp, 'zc-ledger-cli');
+    const zdir = path.join(tmp, 'zc-ledger-data');
+    fs.mkdirSync(path.join(cliDir, 'db'), { recursive: true });
+    fs.mkdirSync(path.join(zdir, 'v2'), { recursive: true });
+    const db = new sqlite.DatabaseSync(path.join(cliDir, 'db', 'db.sqlite'));
+    // 列集照本机 ZCode 运行库；只留对账用得到的列
+    db.exec(`CREATE TABLE session(id TEXT PRIMARY KEY, parent_id TEXT, task_type TEXT, directory TEXT, last_outcome TEXT, time_updated INTEGER, time_deleted INTEGER);
+      CREATE TABLE model_usage(id TEXT PRIMARY KEY, session_id TEXT, turn_id TEXT, query_source TEXT, status TEXT, started_at INTEGER, completed_at INTEGER);
+      CREATE TABLE turn_usage(session_id TEXT, turn_id TEXT, status TEXT, started_at INTEGER, completed_at INTEGER);
+      CREATE TABLE tool_usage(id TEXT PRIMARY KEY, session_id TEXT, turn_id TEXT, tool_name TEXT, status TEXT, started_at INTEGER, completed_at INTEGER);
+      CREATE TABLE session_runtime_presence(session_id TEXT, owner_id TEXT, process_id INTEGER);`);
+    // 桌面任务库：只有「用户点得到」的会话在里面
+    const tdb = new sqlite.DatabaseSync(path.join(zdir, 'v2', 'tasks-index.sqlite'));
+    tdb.exec('CREATE TABLE tasks (task_id TEXT PRIMARY KEY, workspace_path TEXT, updated_at INTEGER, title TEXT, task_status TEXT, deleted INTEGER DEFAULT 0, archived INTEGER DEFAULT 0)');
+    const addTask = (sid) => tdb.prepare('INSERT INTO tasks (task_id, workspace_path, updated_at, title, task_status, deleted) VALUES (?,?,?,?,?,0)').run(sid, proj.root, Date.now(), `会话 ${sid}`, 'completed');
+    const addSession = (sid) => db.prepare("INSERT INTO session VALUES(?,NULL,'interactive',?,NULL,0,NULL)").run(sid, proj.root);
+    const present = (sid, pid) => db.prepare('INSERT INTO session_runtime_presence VALUES(?,?,?)').run(sid, `${pid}:owner`, pid);
+    /** 一次模型请求；settled＝这轮结算了（写 turn_usage），否则留在「未结算」。 */
+    const request = (sid, turn, at, settled = false) => {
+      db.prepare('INSERT INTO model_usage VALUES(?,?,?,?,?,?,?)').run(`${sid}:${turn}:${at}:m`, sid, turn, 'main_turn', 'completed', at, at + 1000);
+      if (settled) db.prepare('INSERT INTO turn_usage VALUES(?,?,?,?,?)').run(sid, turn, 'completed', at, at + 1000);
+      db.prepare('UPDATE session SET time_updated = MAX(time_updated, ?) WHERE id = ?').run(settled ? at + 1000 : at, sid);
+    };
+    /** 把标记的时间改成过去（模拟「这条标记已经挂了半小时」）。 */
+    const ageMarker = (sid, msAgo) => {
+      const file = path.join(process.env.LAWDESK_HOME, 'running.json');
+      const data = store.readJson(file);
+      data.sessions[sid].at = new Date(Date.now() - msAgo).toISOString();
+      fs.writeFileSync(file, JSON.stringify(data));
+    };
+    const refresh = () => { zs.clearZcodeLedgerCache(); zs.zcodeSessions({ maxAgeMs: 0 }); };
+    const state = () => store.allProjects().find((x) => x.id === proj.id);
+    // 必不存在的进程：起一个子进程等它退出
+    const deadPid = spawnSync(process.execPath, ['-e', '0']).pid;
+
+    process.env.LAWDESK_ZCODE_CLI_DIR = cliDir;
+    process.env.LAWDESK_ZCODE_DATA_DIR = zdir;
+    try {
+      // ① 复现场景：标记挂了 11 分钟，回合没结算（只有模型请求行 + 执行中的工具调用），承载进程已不在，会话不在桌面任务库
+      const ghost = 'sess_ledger_ghost';
+      addSession(ghost);
+      store.markRunning(ghost, proj.root, '逐项核验法规');
+      ageMarker(ghost, 11 * 60 * 1000);
+      const tenMinAgo = Date.now() - 10 * 60 * 1000;
+      request(ghost, 'turn_ghost', tenMinAgo);
+      for (const call of ['c1', 'c2']) db.prepare('INSERT INTO tool_usage VALUES(?,?,?,?,?,?,NULL)').run(`${ghost}:${call}`, ghost, 'turn_ghost', 'get_law_materials', 'running', tenMinAgo + 1000);
+      present(ghost, deadPid);
+      refresh();
+      assert.equal(state().running, false, '进程被杀、回合没结算的会话不再显示运行中');
+      assert.equal(store.loadRunning()[ghost], undefined, '残留标记已从 running.json 清掉');
+      assert.equal(state().unread, false, '桌面任务库里没有的会话用户点不到，不记待查看');
+
+      // ② 用户点得到的会话被杀：退出运行中，转「待查看」（与 Stop 钩子来过一致）
+      const shown = 'sess_ledger_shown';
+      addSession(shown);
+      addTask(shown);
+      store.markRunning(shown, proj.root, '正常会话');
+      ageMarker(shown, 2 * 60 * 1000);
+      request(shown, 'turn_shown', Date.now() - 60 * 1000);
+      present(shown, deadPid);
+      refresh();
+      assert.equal(state().running, false, '可见会话的承载进程已不在 → 退出运行中');
+      assert.ok(state().unread_sessions.includes(shown), '可见会话被杀后转待查看，用户知道它停了');
+
+      // ③ 回合正常结算但 Stop 钩子丢了：可见会话转待查看；点不到的会话只清标记
+      const settled = 'sess_ledger_settled';
+      addSession(settled);
+      addTask(settled);
+      store.markRunning(settled, proj.root, '跑完但 Stop 丢了');
+      request(settled, 'turn_settled', Date.now(), true);
+      const hidden = 'sess_ledger_hidden';
+      addSession(hidden);
+      store.markRunning(hidden, proj.root, '无头会话跑完');
+      request(hidden, 'turn_hidden', Date.now(), true);
+      refresh();
+      assert.equal(state().running, false, '标记之后这一轮已结算 → 退出运行中');
+      assert.ok(state().unread_sessions.includes(settled), '可见会话已结算的回合转待查看');
+      assert.ok(!state().unread_sessions.includes(hidden), '点不到的会话不记待查看');
+      assert.equal(store.loadRunning()[hidden], undefined, '点不到的会话标记照样清掉');
+
+      // ④ 刚提交、模型还没发请求：上一轮早在标记之前就结算了，不能拿它判定本轮已结束
+      const fresh = 'sess_ledger_fresh';
+      addSession(fresh);
+      request(fresh, 'turn_prev', Date.now() - 10 * 60 * 1000, true);
+      store.markRunning(fresh, proj.root, '刚提交');
+      refresh();
+      assert.equal(state().running, true, '标记之后还没有任何回合 → 保留运行中');
+      store.clearRunning(fresh);
+
+      // ⑤ 进程还活着：静默再久也相信它在跑（长工具调用）；查不到进程登记才退到静默窗口
+      const live = 'sess_ledger_live';
+      addSession(live);
+      present(live, process.pid);
+      store.markRunning(live, proj.root, '长工具调用');
+      ageMarker(live, 30 * 60 * 1000);
+      request(live, 'turn_live', Date.now() - 29 * 60 * 1000);
+      const quiet = 'sess_ledger_quiet';
+      addSession(quiet);
+      store.markRunning(quiet, proj.root, '查不到进程登记');
+      ageMarker(quiet, 30 * 60 * 1000);
+      request(quiet, 'turn_quiet', Date.now() - 29 * 60 * 1000);
+      refresh();
+      assert.deepEqual(state().running_ids, [live], '活进程的未结算回合保留运行中；静默超过窗口且查不到进程的清掉');
+      assert.equal(store.loadRunning()[quiet], undefined, '静默超过窗口的标记已清掉');
+
+      // ⑥ 手动「清除运行标记」：没结算的回合不再被台账推断顶回来；之后又有新的模型请求才重新显示
+      store.clearRunning(live);
+      request(live, 'turn_live', Date.now());
+      refresh();
+      assert.deepEqual(state().running_ids, [live], '没有钩子标记时，未结算回合仍按台账推断显示运行中');
+      const cleared = await call('running_clear', { project: proj.id });
+      assert.equal(cleared.cleared, 1);
+      assert.equal(state().running, false, '清除后不再显示运行中');
+      assert.equal(state().running, false, '下一次轮询也不回弹');
+      request(live, 'turn_live', Date.now() + 2000);
+      refresh();
+      assert.equal(state().running, true, '之后又有新的模型请求 → 重新显示运行中');
+      store.markRunning(live, proj.root, '用户又发了消息');
+      assert.equal(store.loadDismissed()[live], undefined, '用户又发消息＝解除冷静期');
+      store.clearRunning(live);
+      store.clearUnread({ projectRoot: proj.root });
+      request(live, 'turn_live', Date.now() + 4000);
+      refresh();
+      assert.equal(state().running, true, '之后新一轮照常显示运行中');
+    } finally {
+      delete process.env.LAWDESK_ZCODE_CLI_DIR;
+      delete process.env.LAWDESK_ZCODE_DATA_DIR;
+      store.clearUnread({ projectRoot: proj.root });
+      for (const sid of Object.keys(store.loadRunning())) store.clearRunning(sid);
+      db.close();
+      tdb.close();
+      zs.clearZcodeLedgerCache();
+      zs.zcodeSessions({ maxAgeMs: 0 });
+    }
+
+    // ⑦ 运行库目录解析：桌面端把数据目录指到别处（ZCODE_DATA_BASE_DIR 下只有 cli/plugins、没有运行库）时，
+    //    不能只认它而漏掉家目录里的运行库——2026-12-10 起子智能体 / 未结算回合探测因此一直静默读空
+    const homeCli = path.join(process.env.HOME, '.zcode', 'cli');
+    fs.mkdirSync(path.join(homeCli, 'db'), { recursive: true });
+    fs.copyFileSync(path.join(cliDir, 'db', 'db.sqlite'), path.join(homeCli, 'db', 'db.sqlite'));
+    const elsewhere = path.join(tmp, 'zcode-base-elsewhere');
+    fs.mkdirSync(path.join(elsewhere, '.zcode', 'cli', 'plugins'), { recursive: true });
+    process.env.ZCODE_DATA_BASE_DIR = elsewhere;
+    const prevSetting = path.join(os.homedir(), '.zcode', 'v2', 'setting.json');
+    const hadSetting = fs.existsSync(prevSetting);
+    const settingBak = hadSetting ? fs.readFileSync(prevSetting) : null;
+    // setting.json 指向「别处」（那里没有运行库），与本机实况一致
+    fs.mkdirSync(path.dirname(prevSetting), { recursive: true });
+    fs.writeFileSync(prevSetting, JSON.stringify({ dataBaseDir: elsewhere }));
+    try {
+      const hdb = new sqlite.DatabaseSync(path.join(homeCli, 'db', 'db.sqlite'));
+      try {
+        hdb.prepare("INSERT INTO session VALUES('sess_ledger_home',NULL,'interactive',?,NULL,0,NULL)").run(proj.root);
+        hdb.prepare('INSERT INTO model_usage VALUES(?,?,?,?,?,?,?)').run('sess_ledger_home:m', 'sess_ledger_home', 'turn_home', 'main_turn', 'completed', Date.now(), Date.now() + 1000);
+      } finally { hdb.close(); }
+      zs.clearZcodeLedgerCache();
+      const act = zs.zcodeActiveAgents({ maxAgeMs: 0 });
+      assert.ok(act.has('sess_ledger_home'), '数据目录下没有运行库时，回退到带运行库的目录（未结算回合能探到）');
+    } finally {
+      delete process.env.ZCODE_DATA_BASE_DIR;
+      if (hadSetting) fs.writeFileSync(prevSetting, settingBak); else fs.rmSync(prevSetting, { force: true });
+      zs.clearZcodeLedgerCache();
+    }
+  }
+}
+
+// ---- v1.4.5 事项里的会话「看不见」：① 会话挂错事项 / 项目级开的会话不归事项（按首条消息写明的「工作目录」对账）
+//                                          ② Antigravity 做的活不显示（Antigravity 对话并入项目 / 事项的会话清单）
+// 2026-12-17 用户报：桥隧「零星物资采购议案」事项里看不到会话记录——那两轮全是 Antigravity 做的；同项目另有两条 ZCode 会话
+// 因「连点两个事项」被时间配对挂到了别的事项（建投的挂到鸿盛、京港澳的挂到建投）。
+{
+  const zs = await importAbs(path.join(ROOT, 'mcp', 'lib', 'zcode-sessions.mjs'));
+  const ag = await importAbs(path.join(ROOT, 'mcp', 'lib', 'antigravity.mjs'));
+  let sqlite = null;
+  try { sqlite = await import('node:sqlite'); } catch { /* */ }
+  const fr = await call('project_create', { category: '顾问', client: '归属对账测试客户' });
+  const fp = fr.project;
+  const itemA = store.normRel((await call('counsel_item_add', { project: fp.id, category: '日常咨询', name: '事项甲' })).rel);
+  const itemB = store.normRel((await call('counsel_item_add', { project: fp.id, category: '合同审核', name: '事项乙' })).rel);
+  const itemC = store.normRel((await call('counsel_item_add', { project: fp.id, category: '专项意见', name: '事项丙' })).rel);
+  if (!sqlite) console.log('（跳过事项会话归属回归：运行时无 node:sqlite）');
+  else {
+    const zdir = path.join(tmp, 'zc-footprint-data');
+    fs.mkdirSync(path.join(zdir, 'v2'), { recursive: true });
+    const tdb = new sqlite.DatabaseSync(path.join(zdir, 'v2', 'tasks-index.sqlite'));
+    tdb.exec('CREATE TABLE tasks (task_id TEXT PRIMARY KEY, workspace_path TEXT, updated_at INTEGER, created_at INTEGER, title TEXT, task_status TEXT, searchable_text TEXT, deleted INTEGER DEFAULT 0, archived INTEGER DEFAULT 0)');
+    const dirOf = (rel) => path.join(fp.root, ...rel.split('/'));
+    const dirLine = (rel) => `工作目录：${dirOf(rel)}`; // 事项页「＋新会话」预填进首条消息的那一行
+    /** 往任务库放一条会话（text＝首条消息 + 首轮回答）。 */
+    const put = (tid, title, text) => {
+      const now = Date.now();
+      tdb.prepare('INSERT INTO tasks (task_id, workspace_path, updated_at, created_at, title, task_status, searchable_text, deleted, archived) VALUES (?,?,?,?,?,?,?,0,0)').run(tid, fp.root, now, now - 1000, title, 'completed', text);
+    };
+    put('sess_fp_unlinked', '项目级开的会话', `帮我审一下\n\n${dirLine(itemA)}\n好的`);
+    put('sess_fp_wrong', '挂错的会话', `再出一版\n\n${dirLine(itemA)}\n好的`);
+    store.addSessionLink('sess_fp_wrong', fp.root, itemB); // 按时间配对挂到了事项乙
+    put('sess_fp_manual', '手动移动过', `审查\n\n${dirLine(itemA)}\n好的`);
+    store.setSessionLink('sess_fp_manual', fp.root, itemB); // 用户亲手移到事项乙
+    put('sess_fp_two', '写了两个事项', `${dirLine(itemA)}\n${dirLine(itemB)}\n好的`);
+    put('sess_fp_gone', '事项已改名', `${dirLine('03_日常咨询/260101_早已改名的事项')}\n好的`);
+    put('sess_fp_movedout', '手动移出的会话', `${dirLine(itemA)}\n好的`);
+    store.setSessionLink('sess_fp_movedout', fp.root, ''); // 用户亲手移出事项
+    put('sess_fp_plain', '没写目录', '随便聊聊');
+    // 第二证据（写文件）：项目级开的会话、事项是代理在会话里才建的，首条消息没有「工作目录」行
+    const cliDir = path.join(tmp, 'zc-footprint-cli');
+    fs.mkdirSync(path.join(cliDir, 'db'), { recursive: true });
+    const rdb = new sqlite.DatabaseSync(path.join(cliDir, 'db', 'db.sqlite'));
+    rdb.exec('CREATE TABLE part(id TEXT PRIMARY KEY, session_id TEXT, data TEXT)');
+    const tool = (id, tid, name, file) => rdb.prepare('INSERT INTO part VALUES(?,?,?)').run(id, tid, JSON.stringify({ type: 'tool', tool: name, state: { status: 'completed', input: { file_path: file } } }));
+    put('sess_fp_made', '项目级开的会话，代理建了事项丙', '帮我处理一下这件事');
+    tool('made:1', 'sess_fp_made', 'Write', path.join(dirOf(itemC), '02_律师工作', '研判底稿.md'));
+    tool('made:2', 'sess_fp_made', 'Edit', path.join(dirOf(itemC), '02_律师工作', 'content.md'));
+    tool('made:read', 'sess_fp_made', 'Read', path.join(dirOf(itemB), '01_客户文件', 'b.pdf')); // 只读不算
+    put('sess_fp_spread', '一次写了两个事项', '两个事项一起处理');
+    tool('spread:1', 'sess_fp_spread', 'Write', path.join(dirOf(itemA), '02_律师工作', 'a.md'));
+    tool('spread:2', 'sess_fp_spread', 'Write', path.join(dirOf(itemB), '02_律师工作', 'b.md'));
+    put('sess_fp_kept', '没写目录但已挂接', '接着上次的做');
+    store.addSessionLink('sess_fp_kept', fp.root, itemB);
+    tool('kept:1', 'sess_fp_kept', 'Write', path.join(dirOf(itemA), '02_律师工作', 'x.md'));
+    rdb.close();
+    tdb.close();
+
+    // Antigravity 对话索引（列集照本机；workspace_uris＝百分号编码的 file:/// 地址）
+    const agHome = path.join(tmp, 'antigravity-home');
+    fs.mkdirSync(agHome, { recursive: true });
+    const adb = new sqlite.DatabaseSync(path.join(agHome, 'conversation_summaries.db'));
+    adb.exec(`CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, preview TEXT, step_count INTEGER, last_modified_time TEXT, workspace_uris TEXT, status TEXT, source TEXT, project_id TEXT, agent_name TEXT, parent_conversation_id TEXT);
+      CREATE TABLE conversations_fts(conversation_id TEXT, chunk_index INTEGER, title TEXT, workspace TEXT, user_body TEXT, agent_body TEXT);`);
+    const uri = (p) => `file:///${encodeURI(p.replace(/\\/g, '/'))}`;
+    const bodyOf = (rel) => `已出具 ${dirOf(rel)}\\02_律师工作\\意见书.docx`;
+    const conv = (id, title, { ws = fp.root, body = '', parent_id = '' } = {}) => {
+      adb.prepare('INSERT INTO conversation_summaries VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id, title, title.slice(0, 20), 12, '2026-12-17 09:00:00.0140357+00:00', JSON.stringify([uri(ws)]), 'CASCADE_RUN_STATUS_IDLE', '', '', '', parent_id);
+      adb.prepare('INSERT INTO conversations_fts VALUES(?,?,?,?,?,?)').run(id, 0, title, '', '请审一下', body);
+    };
+    conv('ag-ling', '零星物资采购专项意见', { ws: path.dirname(fp.root), body: `${bodyOf(itemA)}\n完成` }); // 开在上级目录（「顾问」夹），正文写了事项甲的文件
+    conv('ag-child', '子代理对话', { ws: path.dirname(fp.root), body: bodyOf(itemB), parent_id: 'ag-ling' }); // 子代理对话不单列
+    conv('ag-digest', '昨日简报', { ws: path.join(tmp, 'default-ws'), body: bodyOf(itemB) }); // 工作区与项目无关：提到项目路径也不算
+    conv('ag-two', '一次动了两个事项', { body: `${bodyOf(itemB)}\n${bodyOf(itemC)}` }); // 分不清归哪个事项：留在项目级
+    conv('ag-b', '事项乙审查', { body: bodyOf(itemB) });
+    adb.close();
+
+    process.env.LAWDESK_ZCODE_DATA_DIR = zdir;
+    process.env.LAWDESK_ZCODE_CLI_DIR = cliDir;
+    process.env.LAWDESK_ANTIGRAVITY_DIR = agHome;
+    try {
+      zs.clearZcodeTextsCache();
+      ag.clearAntigravityCache();
+      zs.zcodeSessions({ maxAgeMs: 0 });
+      // 看板一加载就对账（不必等点进项目页）：挂错的改对、项目级开的归位
+      const bd = await call('board_data', {});
+      const afterBoard = store.sessionLinks();
+      assert.equal(store.normRel(afterBoard.sess_fp_wrong?.item_rel), itemA, '看板加载时就完成了挂错改对');
+      assert.equal(store.normRel(afterBoard.sess_fp_unlinked?.item_rel), itemA, '看板加载时就把项目级开的会话归到事项');
+      assert.equal(afterBoard.sess_fp_kept?.item_rel, itemB, '看板加载不改动已挂接的会话');
+      const ws = await call('project_workspace', { project: fp.id });
+      const relOf = (tid) => (ws.sessions.find((s) => s.task_id === tid) || {}).item_rel || '';
+      assert.equal(relOf('sess_fp_unlinked'), itemA, '项目级开的会话：首条消息写明事项甲 → 自动归到事项甲');
+      assert.equal(relOf('sess_fp_wrong'), itemA, '按时间配对挂错的会话：改回首条消息写明的事项甲');
+      assert.equal(store.sessionLinks().sess_fp_wrong.by, 'auto', '改对后仍记为自动挂接（用户还能手动移动）');
+      assert.equal(relOf('sess_fp_manual'), itemB, '手动移动过的不动');
+      assert.equal(relOf('sess_fp_two'), '', '首条消息写了两个事项：分不清，不自动挂');
+      assert.equal(relOf('sess_fp_gone'), '', '写明的事项目录已不存在（改名 / 移走）：不自动挂');
+      assert.equal(relOf('sess_fp_movedout'), '', '用户手动移出的会话：不再自动挂回去');
+      assert.equal(relOf('sess_fp_plain'), '', '没写事项目录的：不自动挂');
+      assert.equal(relOf('sess_fp_made'), itemC, '项目级开的会话、事项是代理在会话里建的：文件都写进了事项丙 → 归到事项丙');
+      assert.equal(relOf('sess_fp_spread'), '', '文件写进了两个事项：分不清，不挂');
+      assert.equal(relOf('sess_fp_kept'), itemB, '首条消息没写明的已挂接会话：不按写文件改挂');
+      assert.equal(ws.antigravity.available, true, 'Antigravity 对话索引可读');
+      const agRows = ws.sessions.filter((s) => s.host === 'antigravity');
+      assert.deepEqual(agRows.map((s) => `${s.task_id}→${s.item_rel}`).sort(), [`ag-b→${itemB}`, `ag-ling→${itemA}`, 'ag-two→'].sort(), 'Antigravity 对话按正文里的项目 / 事项目录归位；子代理对话与无关工作区的对话不列');
+      assert.ok(agRows.every((s) => s.task_id && s.title && s.updated_at > 0), 'Antigravity 对话带 id、标题、更新时间');
+      assert.deepEqual(Object.fromEntries(ws.items.map((it) => [it.rel, it.sessions])), { [itemA]: 3, [itemB]: 3, [itemC]: 1 }, '事项的会话数跟着对账结果走，Antigravity 对话也算上（甲＝2 条 ZCode + 1 条对话；乙＝2 条 ZCode + 1 条对话；丙＝1 条按写文件归位的）');
+      // 看板：项目卡的会话里也有 Antigravity 对话，且与 ZCode 会话按时间混排
+      const card = bd.projects.find((x) => x.id === fp.id);
+      assert.ok(card.sessions.some((s) => s.host === 'antigravity' && s.item_rel === itemA), '看板项目卡列出归到事项甲的 Antigravity 对话');
+    } finally {
+      delete process.env.LAWDESK_ZCODE_DATA_DIR;
+      delete process.env.LAWDESK_ZCODE_CLI_DIR;
+      delete process.env.LAWDESK_ANTIGRAVITY_DIR;
+      ag.clearAntigravityCache();
+      zs.clearZcodeTextsCache();
+      zs.zcodeSessions({ maxAgeMs: 0 });
+    }
   }
 }
 

@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "version": "1.4.4",
-  "generated_at": "2026-12-14T10:47:59.096Z",
+  "version": "1.4.5",
+  "generated_at": "2026-12-23T15:03:21.166Z",
   "files": {
     ".mcp.json": "4572601154229f49d7993ff9baf26d215f087cfaf9b5c0ca86405d967daee793",
-    ".zcode-plugin/plugin.json": "ea31fe2c7b9ce9cf841bb11ac94d3712fa520fd6d3cca9ccf48185972920527f",
-    "dist/board.html": "6c783fbdf32bf7fd1bcfeee331646e10a8abf193ccdadb6590eae3d915458826",
+    ".zcode-plugin/plugin.json": "1d59f51c2b9b76b60e127ea3d35b616c869991227f620daea48fcc0283c976fc",
+    "dist/board.html": "16d83e46c4839094e1da6d822270e9f6f31773922a846a4ff000617fef638fd3",
     "extension/index.mjs": "0283fcbb0b87baa9966d3d08bf5c43f08b1638f8edcd5d1977d0129779e3ab05",
     "hooks/draft-guard.mjs": "4eea931b5a5c98488f182987f5a982526dd835249a982e890c15dd68baaf0d95",
     "hooks/guard-win.cmd": "dee4bb4d134a3d3185b80193ac49b9a48ebd6bfd1b0bbd766fe9c6ce58a68bef",
@@ -17,9 +17,10 @@
     "hooks/runtime.sh": "82c203110884b6a4059d80eb32c62b14cbce27877dae103876336a3d57d1cbd5",
     "mcp/assets/deadline-rules.json": "b824b82d8ac91a8ee476c0f806135ea4940298209d5729c43e98deb9071bdbe3",
     "mcp/lib/ai-quota.mjs": "799fddc5c6d9fcd536b3b13a74ab2b7f36190e7958a6cbf1615a10bad98ac830",
-    "mcp/lib/brief.mjs": "077a8b15cb7cf5f2147488980c3fa936fd2b148e1212832b8c4ad7b783613a05",
+    "mcp/lib/antigravity.mjs": "f4f7911746c3e9bb16ccc082a5ec7ff4f5772e5a38365be1664876ba13d9f3b7",
+    "mcp/lib/brief.mjs": "140d3b098429bfb441c93a2052e45b910eb6f6d68cb962dedde8bb0b9734f8ea",
     "mcp/lib/court-intake.mjs": "942e4f030fb73ba0dce15d4409ce6df416c4508ff86957438cea3fb136d30c19",
-    "mcp/lib/court.mjs": "f6645e50a978ba421c761601654c7aee77d68be2bdb6af67957d1862ab862fc5",
+    "mcp/lib/court.mjs": "8334bc7e2ade08ad525adf7962c7f9af8cdbb3bc3464b20e188a42031a56ced5",
     "mcp/lib/digest.mjs": "51b4671580222fd5e56f31c36ea3ffebe61a8fd9fd75a7b2a527d4a18e235008",
     "mcp/lib/doctor.mjs": "bc2c81875a46e2f13515cf154f1d7e2ec8b64574d23e98ff75fd0b3ca1fc43b8",
     "mcp/lib/draft-state.mjs": "da90bf33e96fdc07d461dd4b1c3c6e9640214745420e85c0451d92a308760faa",
@@ -37,13 +38,13 @@
     "mcp/lib/reply.mjs": "e891d1b1fa12cc275e13dd9a84d629ffcbaf085f2c4f5e362260358626638b12",
     "mcp/lib/skill-overrides.mjs": "3c1e506290edcc36a3a1c86bb2bbf6d760f5f122001db4ece540d9cd6fbffbea",
     "mcp/lib/staging.mjs": "0174fe727e5216faf6db928e62a12b9a9b52925035bf3836dc5c4e5c0ec32a2a",
-    "mcp/lib/store.mjs": "71a8b7f134d0ccb029b9f1a2bc8a70841c59f6b079b388aa9ee73493c42397e3",
+    "mcp/lib/store.mjs": "9d63bdeb9dd564e114251ae61359cb1add0ed98f35ba493876f1828a69d31534",
     "mcp/lib/token-opt.mjs": "84fcc3570b658c0611708c5ae8b330d3bb42662cce599e3f235c005b3482497e",
     "mcp/lib/update.mjs": "0498d1584e52459833d0abb979796d0f576e37d4a2ed09b0851a6f13aaeb773d",
     "mcp/lib/wechat.mjs": "96ef35458d493ca4039f285dced26aec88ac4da29d28d6aba71c2e173b4eca3f",
-    "mcp/lib/zcode-sessions.mjs": "259a6da4fd13220ba645c03b4937a4c0a43e27327574b12371e5d59edd7856df",
+    "mcp/lib/zcode-sessions.mjs": "9cc40b8848655d57c62c16c816cffb87e675fe1ac83f6494efa4e37ede1644d5",
     "mcp/lib/zip.mjs": "1ccac55229176b03b041e16d3e6abec5af6e0dcb3b06f38d9146027d9a4ad2af",
-    "mcp/server.mjs": "ea4a07c124f09d355270d709e529c0a59a6354cb51388598bad460d5e8f41488",
-    "package.json": "5f9a3cfcb4bac6fff4bc0fd86a41683b5d7ae4713767e1631f8ac03cfbc3b695"
+    "mcp/server.mjs": "7e9d6132856cd8cfceaaa0394618b3260390fc088b5e9be271e22f8a74a954f4",
+    "package.json": "c93e6bc86a02b4df42caa2a8f081f1333421deb424436815e1dfed976d5b3f2f"
   }
 }

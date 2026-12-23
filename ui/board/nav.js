@@ -98,6 +98,7 @@ export function go(view, { cat, tab, openId, pid, rel } = {}, { push = true } = 
   state.view = view;
   if (cat) state.cat = cat;
   if (tab) state.catTab = tab;
+  if (pid && pid !== state.projId) state.itemQuery = '';
   if (pid) state.projId = pid;
   if (view === 'item') state.itemRel = rel || state.itemRel;
   else if (view !== 'proj') state.itemRel = '';
@@ -245,25 +246,19 @@ export function renderCrumb() {
   const projects = state.data?.projects || [];
   let html;
   if (state.settings) {
-    html = title('<button class="crumb-back" data-act="close-settings" title="返回">‹ 返回</button><span>偏好与诊断</span>', '设置');
+    html = title('<button class="crumb-back" data-act="close-settings" title="返回">‹ 返回</button>', '设置');
   } else if (state.view === 'cat' && state.data?.configured) {
-    const ps = projects.filter((p) => catKey(p.category) === state.cat);
-    const act = ps.filter((p) => p.status === 'active').length;
-    html = title(`${back()}<span class="cat-dot" style="background:var(--cat-${state.cat})"></span><span>案件分类 · ${act} 个在办 · 共 ${ps.length}</span>`, CAT_LABEL[state.cat]);
+    html = title(`${back()}`, CAT_LABEL[state.cat]);
   } else if (state.view === 'item' && state.data?.configured) {
     const p = findProject(state.projId);
-    const cat = catKey(p?.category); // 事项圆点随项目分类（0.4.45 常法/专项同构）
-    html = title(`${back('proj')}<span class="cat-dot" style="background:var(--cat-${cat})"></span><span>${esc(p?.name || '项目')} · 事项</span>`, esc(itemLabel(state.itemRel)), state.itemRel);
+    html = title(`${back('proj')}<span>${esc(p?.name || '')}</span>`, esc(itemLabel(state.itemRel)), state.itemRel);
   } else if (state.view === 'proj' && state.data?.configured) {
     const p = findProject(state.projId);
-    const cat = catKey(p?.category);
-    html = title(`${back()}<span class="cat-dot" style="background:var(--cat-${cat})"></span><span>${esc(CAT_LABEL[cat] || '其他')}${p?.client ? ` · ${esc(p.client)}` : ''}</span>`, esc(p?.name || '项目'), p?.name || '');
+    html = title(`${back()}`, esc(p?.name || '项目'), p?.name || '');
   } else if (state.data?.configured) {
     const now = new Date();
-    const h = now.getHours();
-    const hello = h < 5 ? '夜深了' : h < 11 ? '早上好' : h < 13 ? '中午好' : h < 18 ? '下午好' : '晚上好';
     const t = todayStr();
-    html = title(`<span>${Number(t.slice(5, 7))}月${Number(t.slice(8, 10))}日 星期${'日一二三四五六'[now.getDay()]} · 律所工作台</span>`, `${hello}`);
+    html = title('', `${Number(t.slice(5, 7))}月${Number(t.slice(8, 10))}日 · 周${'日一二三四五六'[now.getDay()]}`);
   } else {
     html = `${logo}<b class="brand-name">律所工作台</b>`;
   }
