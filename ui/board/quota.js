@@ -93,27 +93,26 @@ export function quotaCardHtml() {
   if (cardHidden()) return '';
   ensureQuota(false);
   const q = state.quota;
-  const head = (sub, acts = '') => `<div class="bx-head"><div><div class="bh-t">AI 额度</div><div class="bh-s">${sub}</div></div>
+  const head = (sub, acts = '') => `<div class="bx-head"><div class="bh-t">AI 额度${sub ? `<span class="muted" style="font-size:11.5px;font-weight:400">${sub}</span>` : ''}</div>
       <div class="qt-acts">${acts}<button class="pill" data-act="quota-manage">${ICON.gear}管理</button></div></div>`;
-  const refreshBtn = `<button class="icon-btn xs qt-refresh${state.quotaBusy ? ' spin' : ''}" data-act="quota-refresh" title="立即刷新（默认每 10 分钟一次）" aria-label="刷新额度">${ICON.refresh}</button>`;
+  const refreshBtn = `<button class="icon-btn xs qt-refresh${state.quotaBusy ? ' spin' : ''}" data-act="quota-refresh" title="刷新额度" aria-label="刷新额度">${ICON.refresh}</button>`;
   if (!q) {
-    return `<section class="card bx-quota">${head(`${DOTS} 正在查询…`)}
+    return `<section class="card bx-quota">${head('')}
       <div class="qt-grid">${[0, 1, 2].map((i) => `<div class="qt-tile sk" style="--k:${i}"><i></i><i></i><i></i></div>`).join('')}</div></section>`;
   }
   if (!q.configured) {
-    return `<section class="card bx-quota empty">${head('各家 Coding Plan 剩余额度与按量余额，一屏看完')}
+    return `<section class="card bx-quota empty">${head('')}
       <div class="qt-empty">
         <div class="qt-marks">${PROV_ORDER.map((k) => `<span class="qt-mark p-${PROV[k].tone}">${PROV[k].mark}</span>`).join('')}</div>
-        <span>支持 GLM（智谱）、Kimi、DeepSeek、MiniMax。填上 Key 后这里显示 5 小时 / 本周窗口还剩多少、何时重置，DeepSeek 显示余额；Key 只存在本机。</span>
         <button class="btn sm primary" data-act="quota-manage">添加账号</button>
-        <button class="btn sm ghost" data-act="quota-hide" title="首页不再显示（可在 设置 → AI 额度 打开）">不需要</button>
+        <button class="btn sm ghost" data-act="quota-hide" title="隐藏">隐藏</button>
       </div></section>`;
   }
   const list = q.accounts || [];
   const bad = list.filter((a) => !a.ok).length;
   const sub = q.error ? `<span class="t-red">${esc(q.error)}</span>`
-    : !list.length ? '账号都已停用'
-      : `${list.length} 个账号${bad ? ` · <span class="t-red">${bad} 个查询失败</span>` : ''}${q.fetched_at ? ` · ${hm(q.fetched_at)} 更新` : ''}`;
+    : !list.length ? '已停用'
+      : `${bad ? `<span class="t-red">${bad} 异常</span>` : ''}${q.fetched_at ? `${bad ? ' · ' : ''}${hm(q.fetched_at)}` : ''}`;
   return `<section class="card bx-quota">${head(sub, refreshBtn)}
     ${list.length ? `<div class="qt-grid">${list.map(tileHtml).join('')}</div>` : '<div class="bx-empty"><span>在 设置 → AI 额度 里启用账号</span></div>'}
   </section>`;

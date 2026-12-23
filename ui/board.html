@@ -908,17 +908,15 @@
   .m-ico.sm { width: 26px; height: 26px; border-radius: 9px; }
   .m-ico.sm svg { width: 13px; height: 13px; }
 
-  /* ── 首页拼图（12 栅）：晨报 8 + 待办 4 ／ 点阵卡 3+3 + 时间轴 6 ／ 正在处理 7 + 四类业务 5 ── */
+  /* ── 首页拼图（12 栅，极简双排）：第一排 晨报 7 + 期限 5 ／ 第二排 正在处理|接下来处理 12 ── */
   .bx { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
   .bx > .card { margin: 0; }
-  .bx-brief { grid-column: span 6; } .bx-s1, .bx-s2 { grid-column: span 3; }
-  .bx-sched { grid-column: span 5; } .bx-work { grid-column: span 7; }
+  .bx-brief { grid-column: span 7; } .bx-sched { grid-column: span 5; }
+  .bx-work { grid-column: span 12; }
   @media (max-width: 980px) {
     .bx { grid-template-columns: repeat(6, minmax(0, 1fr)); }
     .bx-brief, .bx-sched, .bx-work { grid-column: span 6; }
-    .bx-s1, .bx-s2 { grid-column: span 3; }
   }
-  @media (max-width: 420px) { .bx-s1, .bx-s2 { grid-column: span 6; } }
   .bx-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; min-height: 0; margin: 0 0 12px; }
   .bh-t { display: flex; align-items: center; gap: 8px; font: 500 15px/1.3 var(--font-display); letter-spacing: -.005em; color: var(--foreground); }
   .bh-s { margin-top: 3px; font-size: 11.5px; font-weight: 400; color: var(--muted-foreground); }
@@ -1260,6 +1258,7 @@
     .current-row .st { display: none; }
   }
   .cnt.run { background: color-mix(in srgb, var(--clay) 14%, transparent); color: var(--clay); }
+  .cnt.red { background: var(--risk-high); color: var(--risk-high-fg); }
   .bx-work .live-scroll { max-height: 194px; }
   .bx-work .bx-empty { padding: 10px 2px; font-size: 12px; }
   .bx-work .current-row { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 10px; }
@@ -1369,7 +1368,7 @@
   .atlas-bar.tone-none i { display: none; }
 
   /* ── 晨报：无标点大字结论 + 数字指标行 ── */
-  .br-head { margin: 16px 0 12px; font: 300 clamp(24px, 2.2vw, 30px)/1.25 var(--font-cjk); letter-spacing: .02em; color: var(--foreground); }
+  .br-head { margin: 0 0 14px; font: 300 clamp(22px, 2vw, 28px)/1.25 var(--font-cjk); letter-spacing: .01em; color: var(--foreground); }
   .br-head b { font-weight: 500; font-variant-numeric: tabular-nums; margin: 0 .12em; }
   .br-facts { display: flex; flex-wrap: wrap; gap: 10px 0; margin: 0 0 14px; }
   .bf { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding: 2px 18px 2px 0; margin-right: 18px; border: 0; background: none; color: inherit; text-align: left;
@@ -1822,6 +1821,26 @@
   :root[data-style="minimal"] .qt-mark.p-deepseek { background: #587aa6; }
   :root[data-style="minimal"] .qt-mark.p-minimax { background: #b85d52; }
   :root[data-style="minimal"] .modal-card { border-radius: 20px; box-shadow: 0 0 0 1px var(--border), 0 24px 60px -24px rgb(0 0 0 / .28); }
+
+  /* 项目页「事项」卡片即时搜索条 + 分类页命中事项行 */
+  .item-search { position: relative; display: flex; align-items: center; gap: 6px; margin: 0 0 8px; padding: 0 9px; height: 32px;
+    border-radius: 9px; background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--border); transition: box-shadow var(--cds-dur-snap), background var(--cds-dur-snap); }
+  .item-search:focus-within { background: var(--card); box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--ring) 50%, transparent), 0 0 0 2px color-mix(in oklch, var(--ring) 12%, transparent); }
+  .item-search svg { flex: none; color: var(--muted-foreground); }
+  .item-search input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; font-size: var(--fs-sm); color: var(--foreground); }
+  .item-search input::placeholder { color: var(--muted-foreground); }
+  .item-q-clear { flex: none; border: 0; background: transparent; color: var(--muted-foreground); cursor: pointer; font-size: 11px; padding: 2px 4px; border-radius: 5px; line-height: 1; }
+  .item-q-clear:hover { background: var(--ghost-hover); color: var(--foreground); }
+  .hit-items { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 16px 10px; }
+  .sess-chip.item-hit .badge { margin-right: 4px; font-size: 10.5px; }
+  /* 极简紧凑 Hero + 宽屏隐藏页头重复设置按钮（左侧 rail 已有） */
+  .proj-hero.compact { padding: 14px 18px; }
+  .proj-hero.compact .proj-top { align-items: center; margin-bottom: 0; gap: 12px; flex-wrap: wrap; }
+  .proj-hero.compact .proj-namebox { flex: 1; min-width: 180px; }
+  .proj-hero.compact .proj-actions.inline { margin-top: 0; margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .proj-hero.compact .facts { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--hair); }
+  .item .head:hover .title { color: var(--link); }
+  @media (min-width: 860px) { header #btn-settings { display: none; } }
 </style>
 </head>
 <body>
@@ -1830,7 +1849,7 @@
     <div class="sheet-main">
       <header>
         <div class="crumb" id="crumb"></div>
-        <button class="search-pill" data-act="open-search" title="搜索项目（Ctrl/⌘+K）"><svg class="ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>搜索项目、客户、案号…</span><kbd>Ctrl K</kbd></button>
+        <button class="search-pill" data-act="open-search" title="搜索项目与事项（Ctrl/⌘+K）"><svg class="ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>搜索项目、事项…</span><kbd>Ctrl K</kbd></button>
         <button class="btn primary" id="btn-new" title="新建项目">＋ 新建项目</button>
         <button class="icon-btn" id="btn-theme" title="外观"></button>
         <button class="icon-btn" id="btn-refresh" title="刷新"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg></button>

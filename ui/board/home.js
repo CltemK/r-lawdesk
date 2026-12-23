@@ -4,7 +4,7 @@ import {
   $, CAT_ICON, ICON, CAT_LABEL, CAT_ORDER, IN_DRAWER, RUN_LABEL, WEEK, animateIfChanged, catKey, cnDate, consumeNext, esc, findProject, mxNum, nextMemory, on, parseYmd, prefs, setHtml,
   state, timeAgo, todayStr, toInject, toast, ymd,
 } from './core.js';
-import { allDeadlines, daysLabel, dlDone, dlTone } from './deadlines.js';
+import { allDeadlines, daysLabel, dlDone, dlTone, isScheduleDeadline } from './deadlines.js';
 import { digestAfterRender, digestStripHtml } from './digest.js';
 import { mailRecs, openDraftModal, openMailModal, openReplyModal } from './mail.js';
 import { modalHead, openModal, setModalBody } from './modal.js';
@@ -17,7 +17,8 @@ const soonDays = () => [3, 7, 15].includes(Number(prefs().soonDays)) ? Number(pr
 
 export function catStats(k) {
   const ps = (state.data?.projects || []).filter((p) => catKey(p.category) === k);
-  const dls = ps.flatMap((p) => p.deadlines || []).filter((d) => !dlDone(d) && d.days_left !== null && d.days_left <= soonDays());
+  const dls = ps.flatMap((p) => (p.deadlines || []).filter((d) => isScheduleDeadline(p.category, d)))
+    .filter((d) => !dlDone(d) && d.days_left !== null && d.days_left <= soonDays());
   return {
     total: ps.length,
     active: ps.filter((p) => p.status === 'active').length,
@@ -105,13 +106,12 @@ function mailChip(ib) {
   const hm = (iso) => { const t = Date.parse(iso); return t ? timeAgo(t) : ''; };
   const failed = a?.last_auto && !['ok', 'running', 'busy'].includes(a.last_auto.status);
   const tip = [
-    '收取邮箱新邮件与飞书 12368 短信（法院送达自动处理，其他邮件等你确认）',
-    !a ? '' : !a.minutes ? '自动收取：已关' : !a.baseline ? '自动收取：先手动点一次「收取」后开始' : `自动收取：ZCode 开着时每 ${a.minutes} 分钟`,
+    '收取邮箱新邮件与飞书 12368 短信',
+    !a ? '' : !a.minutes ? '自动收取：已关' : !a.baseline ? '自动收取：先手动点一次后开始' : `自动收取：每 ${a.minutes} 分钟`,
     a?.last_fetch_at ? `上次收取：${hm(a.last_fetch_at)}` : '',
     failed ? `上次自动收取失败：${a.last_auto.error || a.last_auto.status}` : '',
   ].filter(Boolean).join('\n');
-  const log = a?.last_fetch_at ? `<button class="chip" data-act="mail-fetch-log" title="上一次收取（含自动收取）读到了哪些邮件和短信：新到、跳过、群里其他消息、问题，逐条核对">${ICON.list}收取明细</button>` : '';
-  return `<button class="chip ${failed ? 'warn' : ''}" data-act="mail-fetch" title="${esc(tip)}">${ICON.mail}收取${ib?.open ? ` ${ib.open}` : ''}</button>${log}`;
+  return `<button class="chip ${failed ? 'warn' : ''}" data-act="mail-fetch" title="${esc(tip)}">${ICON.mail}收取${ib?.open ? ` ${ib.open}` : ''}</button>`;
 }
 
 /** 刻度尺：n 根细刻度，heights[i]（0–1）给出数据峰值；每 step 根一根长刻度做分段。 */
@@ -170,13 +170,12 @@ function scheduleHtml(open, nowStr, hh, mm) {
   const next = future[0];
   const nextHtml = next ? `<button class="tl-next" data-act="dl-open" data-id="${esc(next.pid)}" data-dl="${esc(next.id)}">
       <span class="tn-badge t-${dlTone(next)}">${next.days_left === 0 ? '今天' : `${next.days_left}<small>天</small>`}</span>
-      <span class="tn-body"><b>下一项：${esc(next.title)}</b><i>${esc(next.pname)} · ${esc(next.date)}${next.verified ? '' : ' · 待核对'}</i></span>
+      <span class="tn-body"><b>${esc(next.title)}</b><i>${esc(next.pname)} · ${esc(next.date)}</i></span>
       <span class="tn-go">${ICON.arrow}</span></button>`
-    : '<div class="tl-next quiet"><span class="tn-badge idle">—</span><span class="tn-body"><b>未来 14 天没有期限</b><i></i></span></div>';
-  const style = TL_STYLES.includes(prefs().tlStyle) ? prefs().tlStyle : 'strip'; // 默认日历条（用户 2026-11-30 定）
-  const head = (sub) => `<div class="bx-head"><div><div class="bh-t">期限时间轴</div>
-        <div class="bh-s">未来 14 天 · ${future.length} 项${overdue ? ` · <span class="t-red">逾期 ${overdue}</span>` : ''}${sub}</div></div>
-        <button class="pill" data-act="open-cal">${CAT_ICON.deadline}完整日历</button></div>`;
+    : '<div class="tl-next quiet"><span class="tn-badge idle">—</span><span class="tn-body"><b>14 天内无期限</b></span></div>';
+  const style = TL_STYLES.includes(prefs().tlStyle) ? prefs().tlStyle : 'strip';
+  const head = (sub) => `<div class="bx-head"><div class="bh-t">期限${overdue ? `<span class="cnt red">逾期 ${overdue}</span>` : ''}${sub ? `<span class="muted">${sub}</span>` : ''}</div>
+        <button class="pill" data-act="open-cal">${CAT_ICON.deadline}日历</button></div>`;
   if (style !== 'axis') {
     const body = style === 'strip' ? stripHtml(future) : clusterHtml(future, nowPct, nowStr, axis);
     return `<section class="card bx-sched tl-${style}">${head('')}${body}${dayFootHtml(future)}</section>`;
@@ -253,16 +252,16 @@ function clusterHtml(future, nowPct, nowStr, axis) {
 /** 两种新视图共用的底部：选中那天的第一项用「下一项」同款大行，同日其余项收成一排小胶囊。 */
 function dayFootHtml(future) {
   const sel = tlSelDay(future);
-  if (sel === null) return '<div class="tl-next quiet"><span class="tn-badge idle">—</span><span class="tn-body"><b>未来 14 天没有期限</b><i></i></span></div>';
+  if (sel === null) return '<div class="tl-next quiet"><span class="tn-badge idle">—</span><span class="tn-body"><b>14 天内无期限</b></span></div>';
   const l = future.filter((x) => x.days_left === sel);
   const [a, ...rest] = l;
   const d = dayOf(sel);
-  const when = `${d.getMonth() + 1}月${d.getDate()}日 星期${WEEK[d.getDay()]}`;
+  const when = `${d.getMonth() + 1}月${d.getDate()}日 周${WEEK[d.getDay()]}`;
   return `<button class="tl-next" data-act="dl-open" data-id="${esc(a.pid)}" data-dl="${esc(a.id)}">
       <span class="tn-badge t-${dlTone(a)}">${sel === 0 ? '今天' : `${sel}<small>天</small>`}</span>
-      <span class="tn-body"><b>${sel === future[0].days_left ? '下一项：' : ''}${esc(a.title)}</b><i>${esc(when)} · ${esc(a.pname)}${a.verified ? '' : ' · 待核对'}</i></span>
+      <span class="tn-body"><b>${esc(a.title)}</b><i>${esc(when)} · ${esc(a.pname)}</i></span>
       <span class="tn-go">${ICON.arrow}</span></button>
-    ${rest.length ? `<div class="tl-also"><span class="tl-also-k">同日还有</span>${rest.slice(0, 3).map((x) => `<button class="tl-also-c t-${dlTone(x)}" data-act="dl-open" data-id="${esc(x.pid)}" data-dl="${esc(x.id)}" title="${esc(`${x.pname}：${x.title}`)}">${esc(x.title)}</button>`).join('')}${rest.length > 3 ? `<button class="tl-also-c more" data-act="open-cal">+${rest.length - 3}</button>` : ''}</div>` : ''}`;
+    ${rest.length ? `<div class="tl-also">${rest.slice(0, 3).map((x) => `<button class="tl-also-c t-${dlTone(x)}" data-act="dl-open" data-id="${esc(x.pid)}" data-dl="${esc(x.id)}" title="${esc(`${x.pname}：${x.title}`)}">${esc(x.title)}</button>`).join('')}${rest.length > 3 ? `<button class="tl-also-c more" data-act="open-cal">+${rest.length - 3}</button>` : ''}</div>` : ''}`;
 }
 
 export function renderHome() {
@@ -302,49 +301,41 @@ export function renderHome() {
   try { upSkip = localStorage.getItem('lawdesk.update.skip') || ''; } catch { /* */ }
   const upHint = up?.status === 'available' && upSkip !== up.latest ? `<span class="chip-hint"><button class="chip" data-act="update-howto" title="当前 ${esc(up.current)}，点开看更新说明与升级方法">${ICON.upgrade}新版本 ${esc(up.latest)}</button><button class="chip-x" data-act="update-skip" data-v="${esc(up.latest)}" title="忽略此版本（可在 设置 → 关于 查看）" aria-label="忽略此版本">×</button></span>` : '';
 
-  // ── 晨报：一句无标点的大字结论 + 一排数字指标（大字号不放标点：全角标点占满一格却只画在角上，
-  //    字号一大就成了句中空洞；细节拆成「数字 + 标签」，用竖线分隔代替逗号）。全部来自本地数据，不调用大模型
+  // ── 极简晨报：去掉重复的头像球、品牌标题、日期行，直给核心结论与数字
   const needN = recs.length + unreadN;
-  const headline = needN ? `今天有 <b>${needN}</b> 件事等你处理`
-    : runningN ? `<b>${runningN}</b> 个会话正在推进`
-      : '今天很清静';
+  const headline = needN ? `<b>${needN}</b> 项待处理`
+    : runningN ? `<b>${runningN}</b> 个会话进行中`
+      : '暂无待办';
   const facts = [];
-  if (todayN) facts.push({ n: todayN, label: '项期限今天届满', tone: 'red', act: 'data-act="open-cal"' });
-  else if (overdue) facts.push({ n: overdue, label: '项期限逾期未结', tone: 'red', act: 'data-act="open-cal"' });
-  if (week && !todayN) facts.push({ n: week, label: `项期限 ${soonDays()} 天内`, tone: 'orange', act: 'data-act="open-cal"' });
-  if (pending) facts.push({ n: pending, label: '件材料待归集', tone: 'clay', act: `data-act="go-cat" data-cat="${topPendingCat}" data-tab="intake"` });
-  if (runningN) facts.push({ n: runningN, label: '个会话运行中', tone: 'run' });
-  if (unreadN) facts.push({ n: unreadN, label: '个会话待查看', tone: 'ok' });
-  facts.push({ n: totalActive, label: '个在办项目', sub: CAT_ORDER.filter((k) => stats[k].active).map((k) => `<span>${CAT_LABEL[k]} ${stats[k].active}</span>`).join(''),
+  if (todayN) facts.push({ n: todayN, label: '今日期限', tone: 'red', act: 'data-act="open-cal"' });
+  else if (overdue) facts.push({ n: overdue, label: '已逾期', tone: 'red', act: 'data-act="open-cal"' });
+  if (week && !todayN) facts.push({ n: week, label: `${soonDays()} 日期限`, tone: 'orange', act: 'data-act="open-cal"' });
+  if (pending) facts.push({ n: pending, label: '待归集', tone: 'clay', act: `data-act="go-cat" data-cat="${topPendingCat}" data-tab="intake"` });
+  if (runningN) facts.push({ n: runningN, label: '运行中', tone: 'run' });
+  if (unreadN) facts.push({ n: unreadN, label: '待查看', tone: 'ok' });
+  facts.push({ n: totalActive, label: '在办', sub: CAT_ORDER.filter((k) => stats[k].active).map((k) => `<span>${CAT_LABEL[k]} ${stats[k].active}</span>`).join(''),
     act: `data-act="go-cat" data-cat="${topActiveCat}"` });
   const factsHtml = facts.map((f) => `<${f.act ? 'button' : 'div'} class="bf ${f.tone ? `t-${f.tone}` : ''}" ${f.act || ''}>
       <b>${f.n}</b><span class="bf-l">${f.label}</span>${f.sub ? `<span class="bf-sub">${f.sub}</span>` : ''}</${f.act ? 'button' : 'div'}>`).join('');
   const brief = `
     <section class="card hero bx-brief">
-      <div class="br-top">
-        <span class="av">${ICON.spark}</span>
-        <div class="br-who"><b>工作台晨报</b><span>${cnDate(t, false)} 星期${WEEK[now.getDay()]} · ${nowStr} 更新</span></div>
-      </div>
       <h2 class="br-head">${headline}</h2>
       <div class="br-facts">${factsHtml}</div>
       ${digestStripHtml()}
       <div class="br-foot">
         <div class="br-chips">
           ${upHint}${muHint}
-          ${pending ? `<button class="chip" data-act="go-cat" data-cat="${topPendingCat}" data-tab="intake">${CAT_ICON.intake}去归集 ${pending} 件</button>` : ''}
           <button class="chip" data-act="dl-new">${CAT_ICON.deadline}登记期限</button>
           ${mailChip(d.inbox)}
         </div>
-        <button class="br-link" data-act="go-cat" data-cat="${topActiveCat}">查看全部项目 ${ICON.arrow}</button>
       </div>
     </section>`;
 
-  // ── 接下来处理（首行为焦点行：黑主药丸）
+  // ── 接下来处理
   const KIND_ICON = { intake: CAT_ICON.intake, deadline: CAT_ICON.deadline, mail: ICON.mail, reply: ICON.mail, draft: ICON.mail, prep: ICON.spark };
   const recHtml = `
     <section class="live recommendations bw-col">
-      <div class="card-title bx-head"><div><div class="bh-t">接下来处理${recs.length ? `<span class="cnt">${recs.length}</span>` : ''}</div>
-        <div class="bh-s">收件、新建、归集与期限</div></div></div>
+      <div class="card-title bx-head"><div class="bh-t">接下来处理${recs.length ? `<span class="cnt">${recs.length}</span>` : ''}</div></div>
       ${recs.length ? `<div class="live-scroll">${recs.map((r) => {
         const p = r.p;
         const cat = r.cat || catKey(p.category);
@@ -353,36 +344,14 @@ export function renderHome() {
         <span class="m-ico sm" style="--tc:var(--cat-${cat})">${KIND_ICON[r.kind] || CAT_ICON[cat] || CAT_ICON.other}</span>
         <span class="live-name">${esc(r.name)}</span>
         <span class="rec-reason" title="${esc(r.reason)}">${esc(r.reason)}</span>
-        <span class="rec-go">${esc(r.action)}</span>
       </button>`;
       }).join('')}</div>` : `<div class="bx-empty">${ICON.check}<span>暂无待办</span></div>`}
     </section>`;
 
-  // ── 点阵统计卡：在办合计 / 待归集；刻度尺＝未来 14 天期限分布 / 四分类待归集分布（真实数据）
-  const dlBars = Array.from({ length: 14 }, (_, i) => open.filter((x) => x.days_left === i).length);
-  const dlMax = Math.max(1, ...dlBars);
-  const n14 = dlBars.reduce((a, b) => a + b, 0);
-  const pMax = Math.max(1, ...CAT_ORDER.map((k) => pendingBy[k] || 0));
-  const stat1 = `
-    <section class="atlas-stat green bx-s1" data-act="go-cat" data-cat="${topActiveCat}" role="button" tabindex="0" title="进入${CAT_LABEL[topActiveCat]}">
-      <div class="as-top"><span class="as-label">在办项目</span><span class="as-go">${ICON.upRight}</span></div>
-      <div class="mx-num">${mxNum(totalActive)}</div>
-      <div class="as-mid"><span class="as-pill">${runningN ? `${runningN} 运行中` : '稳定推进'}</span><span class="as-note">14 天内 ${n14} 项期限</span></div>
-      ${ruler(56, 4, (i) => (i % 4 === 1 || i % 4 === 2 ? dlBars[Math.floor(i / 4)] / dlMax : 0), '未来 14 天，每天的期限')}
-    </section>`;
-  const stat2 = `
-    <section class="atlas-stat clay bx-s2" data-act="go-cat" data-cat="${topPendingCat}" data-tab="intake" role="button" tabindex="0" title="去${CAT_LABEL[topPendingCat]}中转站归集">
-      <div class="as-top"><span class="as-label">材料待归集</span><span class="as-go">${ICON.upRight}</span></div>
-      <div class="mx-num">${mxNum(pending)}</div>
-      <div class="as-mid"><span class="as-pill">${pending ? '今天清空' : '已清空'}</span><span class="as-note">${CAT_ORDER.filter((k) => pendingBy[k]).length} 个中转站有材料</span></div>
-      ${ruler(56, 14, (i) => { const k = CAT_ORDER[Math.floor(i / 14)]; const n = pendingBy[k] || 0; return n && i % 14 >= 5 && i % 14 <= 8 ? n / pMax : 0; }, '四个中转站的待归集材料')}
-    </section>`;
-
-  // ── 正在处理（Today's priorities 式：状态环 + 两行正文 + 状态药丸 + 打开）
+  // ── 正在处理
   const curHtml = `
     <section class="live current-work bw-col">
-      <div class="card-title bx-head"><div><div class="bh-t">正在处理${runningN + unreadN ? `<span class="cnt run">${runningN + unreadN}</span>` : ''}</div>
-        <div class="bh-s">${runningN} 运行中 · ${unreadN} 待查看</div></div></div>
+      <div class="card-title bx-head"><div class="bh-t">正在处理${runningN + unreadN ? `<span class="cnt run">${runningN + unreadN}</span>` : ''}</div></div>
       ${current.length ? `<div class="live-scroll">${current.map((r) => {
         const p = r.p;
         const s = r.session;
@@ -394,17 +363,15 @@ export function renderHome() {
         return `<button class="live-row current-row" data-act="current-open" data-id="${esc(p.id)}" data-task="${esc(s?.task_id || '')}" title="${esc(where + subTip)}">
         <span class="cw-ring ${r.running ? 'run' : r.unread ? 'ok' : ''}">${r.unread && !r.running ? ICON.check : ''}</span>
         <span class="cw-body"><span class="live-name">${esc(name)}</span><span class="rec-reason">${esc(reason)}</span></span>
-        <span class="cat-tag" style="--tc:var(--cat-${cat})">${esc(CAT_LABEL[cat] || '其他')}</span>
-        ${r.running ? `<span class="st st-run" title="${esc(s?.running_subagents ? `含 ${s.running_subagents} 个子智能体活跃` : '运行中')}">${RUN_LABEL}</span>` : r.unread ? '<span class="st st-review ok-label">待查看</span>' : '<span class="st">继续</span>'}
-        <span class="rec-go">打开</span>
+        ${r.running ? `<span class="st st-run" title="${esc(s?.running_subagents ? `含 ${s.running_subagents} 个子智能体活跃` : '运行中')}">${RUN_LABEL}</span>` : r.unread ? '<span class="st st-review ok-label">待查看</span>' : ''}
       </button>`;
-      }).join('')}</div>` : `<div class="bx-empty">${ICON.check}<span>没有运行中或待查看的会话</span></div>`}
+      }).join('')}</div>` : `<div class="bx-empty">${ICON.check}<span>暂无进行中会话</span></div>`}
     </section>`;
 
   setHtml($('view'), `
-    <div class="bx">${brief}${stat1}${stat2}${scheduleHtml(open, nowStr, hh, mm)}
+    <div class="bx">${brief}${scheduleHtml(open, nowStr, hh, mm)}
       <section class="card bx-work">${curHtml}${recHtml}</section>${quotaCardHtml()}</div>
-    ${conflicts ? `<button class="doctor-warn" data-act="open-doctor">⚠ 有 ${conflicts} 个技能设置可能让文件放错位置，点此查看</button>` : ''}`);
+    ${conflicts ? `<button class="doctor-warn" data-act="open-doctor">⚠ ${conflicts} 个技能配置冲突</button>` : ''}`);
   if (calModalOpen()) renderCalModal(); // 期限日历弹窗开着时跟随数据刷新（内容未变不重绘）
   digestAfterRender(); // 简报卡限高检测：内容超出就挂底部渐隐（dg-clipped）
   // 动效钩子：入场 stagger + 点阵点亮 + 刻度生长（sig=首页关键计数，未变不重播，轮询静默）
@@ -475,8 +442,7 @@ function calendarHtml() {
       <button class="btn xs primary" data-act="dl-new" >＋ 登记期限</button>
     </div>
     <div class="cal-week">${['一', '二', '三', '四', '五', '六', '日'].map((w) => `<span class="cal-w">${w}</span>`).join('')}</div>
-    <div class="cal-grid">${cells.join('')}</div>
-    <div class="cal-legend"><span><i class="t-over"></i>逾期 / 3 日内</span><span><i class="t-orange"></i>7 日内</span><span><i class="t-yellow"></i>15 日内</span><span><i class="t-normal"></i>更远</span><span><i class="t-done"></i>已办结</span></div>`;
+    <div class="cal-grid">${cells.join('')}</div>`;
 }
 
 /** 日历翻月：delta=-1 上个月 / +1 下个月。 */
@@ -518,9 +484,12 @@ function agendaHtml() {
 
 function openProjectSession(p, taskId = '') {
   if (!IN_DRAWER) return go('proj', { pid: p.id });
-  const sess = p.sessions || [];
+  // Antigravity 对话切不过去：点它只进项目页
+  const zsess = (p.sessions || []).filter((s) => s.host !== 'antigravity');
   const unread = new Set(p.unread_sessions || []);
-  const target = (taskId && sess.find((s) => s.task_id === taskId)) || sess.find((s) => s.running) || sess.find((s) => unread.has(s.task_id)) || sess[0];
+  const clicked = taskId ? zsess.find((s) => s.task_id === taskId) : null;
+  if (taskId && !clicked) return go('proj', { pid: p.id });
+  const target = clicked || zsess.find((s) => s.running) || zsess.find((s) => unread.has(s.task_id)) || zsess[0];
   if (!target) return go('proj', { pid: p.id });
   toInject({ type: 'lawdesk:open-session', root: p.root, task_id: target.task_id });
   toast('正在切换会话…', 1800);

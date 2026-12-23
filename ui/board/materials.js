@@ -28,14 +28,14 @@ function sumHtml(m) {
   const c = m.counts;
   const chips = [
     c.converted ? `已转换 ${c.converted}` : '', c.pending ? `待识读 ${c.pending}` : '', c.indexed ? `待转换 ${c.indexed}` : '', c.failed ? `失败 ${c.failed}` : '',
-    m.unregistered ? `<b>新增 ${m.unregistered} 份未登记</b>` : '',
+    m.unregistered ? `未登记 ${m.unregistered}` : '',
   ].filter(Boolean).map((x) => `<span>${x}</span>`);
-  return `<div class="mat-sum" id="mat-prog">${m.other_running ? `<span class="err-text">「${esc(m.other_running.project_name)}」的材料正在更新，等它结束再来</span>` : ''}
-    ${chips.length ? chips.join('<i>·</i>') : '<span class="muted">还没有登记材料</span>'}${m.updated_at ? `<span class="muted">上次更新 ${esc(timeAgo(Date.parse(m.updated_at)))}</span>` : ''}</div>`;
+  return `<div class="mat-sum" id="mat-prog">${m.other_running ? `<span class="err-text">「${esc(m.other_running.project_name)}」的材料正在更新</span>` : ''}
+    ${chips.length ? chips.join('<i>·</i>') : '<span class="muted">暂无登记</span>'}${m.updated_at ? `<span class="muted">${esc(timeAgo(Date.parse(m.updated_at)))}</span>` : ''}</div>`;
 }
 
 function rowsHtml(p, m) {
-  if (!m.rows.length && !m.unregistered) return '<div class="ag-empty">原件目录里还没有材料。新收的材料归集进来后，点「更新索引」扫描、转换并登记。</div>';
+  if (!m.rows.length) return '<div class="ag-empty">暂无已登记材料</div>';
   const row = (r) => {
     const out = r.out ? joinPath(p.root, r.out) : '';
     const abs = out || joinPath(p.root, r.rel);
@@ -48,23 +48,21 @@ function rowsHtml(p, m) {
   };
   const shown = [...m.rows.filter(isTodo), ...m.rows.filter((r) => !isTodo(r))].slice(0, MAX_ROWS);
   const group = (title, list) => (list.length ? `<div class="item-group-title">${title}<span>${list.length}</span></div>${list.map(row).join('')}` : '');
-  return `${m.unregistered ? `<div class="ag-empty">另有 ${m.unregistered} 份新放进来的材料还没登记——点「更新索引」</div>` : ''}
-    ${group('待处理', shown.filter(isTodo))}${group('已登记', shown.filter((r) => !isTodo(r)))}
-    ${m.rows.length > MAX_ROWS ? `<div class="ag-empty">…另有 ${m.rows.length - MAX_ROWS} 份，见索引</div>` : ''}`;
+  return `${group('待处理', shown.filter(isTodo))}${group('已登记', shown.filter((r) => !isTodo(r)))}
+    ${m.rows.length > MAX_ROWS ? `<div class="ag-empty">…另有 ${m.rows.length - MAX_ROWS} 份</div>` : ''}`;
 }
 
 /** 项目页/事项页的「材料」卡。ws＝state.ws（project_workspace 的结果），rel＝事项相对路径（事项页）。 */
 export function materialsCard(p, ws, rel = '') {
   const m = ws?.kind === 'ok' ? ws.materials || null : null;
-  const work = m ? m.unregistered + m.counts.indexed + m.counts.failed : 0;
   const running = !!m?.running || !!m?.other_running;
-  const body = !ws || ws.kind === 'busy' ? `<div class="ag-empty">${DOTS}<span>正在读取材料索引…</span></div>`
-    : ws.kind === 'error' ? `<div class="ag-empty">材料索引读取失败：${esc(ws.error)}</div>`
-      : !m?.counts ? '<div class="ag-empty">这项数据没取到，点右上角「刷新」再试</div>' : rowsHtml(p, m);
+  const body = !ws || ws.kind === 'busy' ? `<div class="ag-empty">${DOTS}<span>正在读取…</span></div>`
+    : ws.kind === 'error' ? `<div class="ag-empty">读取失败：${esc(ws.error)}</div>`
+      : !m?.counts ? '<div class="ag-empty">暂无数据</div>' : rowsHtml(p, m);
   return `<div class="card mat-card" id="pk-mat">
     <div class="card-title">材料${m?.counts ? `<span class="cnt-badge">${m.counts.total - m.counts.dup}</span>` : ''}
-      <button class="btn xs ${work && !running ? 'primary' : 'outline'}" data-act="mat-update" data-id="${esc(p.id)}" data-rel="${esc(rel)}"${running ? ' disabled' : ''} title="扫描新增或有变动的材料：能转的转成可检索的文本（本机程序直转，不调用大模型、不消耗 Token），登记进材料索引">${m?.running ? '更新中…' : '更新索引'}</button>
-      ${m?.index_md ? `<button class="btn xs ghost" data-act="mat-index" data-p="${esc(m.index_md)}" title="打开材料索引（人读的清单：按目录/事项列出每份材料的状态与转换件）">索引</button>` : ''}
+      <button class="btn xs outline" data-act="mat-update" data-id="${esc(p.id)}" data-rel="${esc(rel)}"${running ? ' disabled' : ''} title="按需扫描并转换材料，登记进索引">${m?.running ? '更新中…' : '更新索引'}</button>
+      ${m?.index_md ? `<button class="btn xs ghost" data-act="mat-index" data-p="${esc(m.index_md)}" title="打开材料索引">索引</button>` : ''}
     </div>
     ${m?.counts ? sumHtml(m) : ''}
     <div class="card-scroll">${body}</div>

@@ -12,8 +12,8 @@ let prevFocus = null;
 
 const COMMANDS = [
   { id: 'cmd-new', label: '新建项目', icon: ICON.bolt, run: () => document.getElementById('btn-new')?.click() },
-  { id: 'cmd-dl', label: '登记期限', hint: '诉讼按规则推算，其余自由填报', icon: CAT_ICON.deadline, act: 'dl-new' },
-  { id: 'cmd-home', label: '回到看板', hint: '首页', icon: ICON.grid, run: () => go('home', {}, { push: false }) },
+  { id: 'cmd-dl', label: '登记期限', icon: CAT_ICON.deadline, act: 'dl-new' },
+  { id: 'cmd-home', label: '回到看板', icon: ICON.grid, run: () => go('home', {}, { push: false }) },
 ];
 
 function score(p, q) {
@@ -27,14 +27,36 @@ function score(p, q) {
   return best;
 }
 
+function scoreItem(p, it, terms) {
+  const hay = `${it.label || ''} ${it.cat || ''} ${it.date || ''} ${p.name || ''} ${p.client || ''}`.toLowerCase();
+  if (!terms.every((t) => hay.includes(t))) return 0;
+  const label = String(it.label || '').toLowerCase();
+  return terms.some((t) => label.startsWith(t)) ? 3 : terms.some((t) => label.includes(t)) ? 2 : 1;
+}
+
 function search(q) {
   const ql = q.trim().toLowerCase();
+  const terms = ql.split(/\s+/).filter(Boolean);
   const projects = state.data?.projects || [];
   const ps = ql
     ? projects.map((p) => ({ p, s: score(p, ql) })).filter((x) => x.s).sort((a, b) => b.s - a.s || Number(a.p.status === 'closed') - Number(b.p.status === 'closed')).map((x) => x.p)
     : projects.filter((p) => p.status !== 'closed').sort((a, b) => (Number(b.sessions?.[0]?.updated_at) || 0) - (Number(a.sessions?.[0]?.updated_at) || 0));
+  const itemHits = [];
+  if (terms.length) {
+    for (const p of projects) {
+      for (const it of p.items || []) {
+        const s = scoreItem(p, it, terms);
+        if (s) itemHits.push({ kind: 'item', p, it, s });
+      }
+    }
+    itemHits.sort((a, b) => b.s - a.s || String(b.it.date || '').localeCompare(String(a.it.date || '')));
+  }
   const cmds = COMMANDS.filter((c) => !ql || c.label.includes(q.trim()));
-  return [...ps.slice(0, 8).map((p) => ({ kind: 'proj', p })), ...cmds.map((c) => ({ kind: 'cmd', c }))];
+  return [
+    ...ps.slice(0, 6).map((p) => ({ kind: 'proj', p })),
+    ...itemHits.slice(0, 8),
+    ...cmds.map((c) => ({ kind: 'cmd', c })),
+  ];
 }
 
 function paint() {
@@ -43,8 +65,9 @@ function paint() {
   hits = search(q);
   sel = Math.min(sel, Math.max(hits.length - 1, 0));
   let lastKind = '';
+  const secLabel = { proj: q.trim() ? '项目' : '在办项目', item: '事项', cmd: '操作' };
   list.innerHTML = hits.length ? hits.map((h, i) => {
-    const head = h.kind !== lastKind ? `<div class="pl-sec">${h.kind === 'proj' ? (q.trim() ? '项目' : '在办项目') : '操作'}</div>` : '';
+    const head = h.kind !== lastKind ? `<div class="pl-sec">${secLabel[h.kind] || ''}</div>` : '';
     lastKind = h.kind;
     if (h.kind === 'proj') {
       const k = catKey(h.p.category);
@@ -55,9 +78,17 @@ function paint() {
         ${h.p.status === 'closed' ? '<span class="st st-idle">已结</span>' : h.p.running ? '<span class="st st-run">运行中</span>' : ''}
         <kbd>↵</kbd></button>`;
     }
+    if (h.kind === 'item') {
+      const k = catKey(h.p.category);
+      const meta = [h.p.name, h.it.cat, h.it.date].filter(Boolean).join(' · ');
+      return `${head}<button class="pl-row ${i === sel ? 'on' : ''}" data-i="${i}">
+        <span class="m-ico sm" style="--tc:var(--cat-${k})">${CAT_ICON[k]}</span>
+        <span class="pl-body"><b>${esc(h.it.label)}</b><i>${esc(meta)}</i></span>
+        <kbd>↵</kbd></button>`;
+    }
     return `${head}<button class="pl-row ${i === sel ? 'on' : ''}" data-i="${i}">
-      <span class="pl-cmd">${h.c.icon}</span><span class="pl-body"><b>${esc(h.c.label)}</b><i>${esc(h.c.hint)}</i></span><kbd>↵</kbd></button>`;
-  }).join('') : '<div class="pl-empty">没有匹配的项目——换个关键词，或试试客户简称、案号</div>';
+      <span class="pl-cmd">${h.c.icon}</span><span class="pl-body"><b>${esc(h.c.label)}</b></span><kbd>↵</kbd></button>`;
+  }).join('') : '<div class="pl-empty">没有匹配结果</div>';
 }
 
 /** 只切选中态并滚入可视区——不重建行节点：pointermove 时重建会把指针下的按钮换掉，
@@ -76,6 +107,7 @@ function pick(i) {
   if (!h) return;
   closePalette();
   if (h.kind === 'proj') return go('proj', { pid: h.p.id });
+  if (h.kind === 'item') return go('item', { pid: h.p.id, rel: h.it.rel });
   if (h.c.run) return h.c.run();
   if (h.c.act) {
     const b = document.createElement('button');
@@ -95,10 +127,9 @@ export function openPalette() {
   root = document.createElement('div');
   root.className = 'palette';
   root.innerHTML = `<div class="pl-scrim"></div>
-    <div class="pl-box" role="dialog" aria-label="搜索项目">
-      <div class="pl-input">${ICON.search}<input placeholder="搜索项目、客户、案号、案由…" autocomplete="off" spellcheck="false" /><kbd>Esc</kbd></div>
+    <div class="pl-box" role="dialog" aria-label="搜索项目与事项">
+      <div class="pl-input">${ICON.search}<input placeholder="搜索项目、事项、客户、案号…" autocomplete="off" spellcheck="false" /><kbd>Esc</kbd></div>
       <div class="pl-list"></div>
-      <div class="pl-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
     </div>`;
   document.body.append(root);
   const input = root.querySelector('input');

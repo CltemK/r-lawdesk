@@ -145,13 +145,11 @@ export function digestStripHtml() {
   return `
     <div class="br-digest" id="digest">
       <div class="bd-head">
-        <span class="bd-t">昨日简报</span><span class="bd-date">${d.covers_date ? cnDate(d.covers_date) : '微信 · 邮件'}</span>${stale}
+        <span class="bd-t">昨日简报</span>${stale}
         ${statusHtml(d, runningToday)}
         <span class="dg-tools">
           ${raw ? '<button class="dg-more" data-act="dg-full">全文 ›</button>' : ''}
-          ${d.available ? '' : '<button class="dg-more" data-act="open-digest-setup" title="看看生成简报还缺什么">检查设置 ›</button>'}
-          ${IN_DRAWER && d.dir ? `<button class="icon-btn xs" data-act="dg-folder" title="打开简报文件夹">${ICON.folder}</button>` : ''}
-          ${d.has_png && IN_DRAWER ? `<button class="icon-btn xs" data-act="dg-png" title="查看图卡">${ICON.image}</button>` : ''}
+          ${d.available ? '' : '<button class="dg-more" data-act="open-digest-setup">设置 ›</button>'}
           <button class="icon-btn xs" data-act="dg-run" data-force="${d.today_done ? '1' : ''}" ${runningToday ? 'disabled' : ''} title="${refreshTitle}">${ICON.refresh}</button>
         </span>
       </div>
@@ -179,7 +177,11 @@ on({
     openModal(`
       ${modalHead(`昨日简报全文${d.covers_date ? ` · ${esc(cnDate(d.covers_date))}` : ''}`)}
       <div class="modal-body"><div class="dg-fulltext">${renderBlocks(parseBlocks(raw))}${d.briefing_truncated ? '<p class="dg-note-full">…（内容较长，完整版请打开简报文件夹查看）</p>' : ''}</div></div>
-      <div class="modal-foot"><button class="btn ghost" data-act="modal-close">关闭</button></div>`, { width: 760 });
+      <div class="modal-foot">
+        ${IN_DRAWER && d.dir ? `<button class="btn ghost" data-act="dg-folder">打开文件夹</button>` : ''}
+        ${d.has_png && IN_DRAWER ? `<button class="btn ghost" data-act="dg-png">图卡</button>` : ''}
+        <button class="btn ghost" data-act="modal-close">关闭</button>
+      </div>`, { width: 760 });
   },
   'dg-png': () => {
     const d = digest();

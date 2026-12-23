@@ -326,11 +326,17 @@ def cmd_task(a):
 
 def cmd_deadline(a):
     root = resolve_root(a.case)
-    _, st, sha = load(root)
+    mt, st, sha = load(root)
     if a.action == "add":
+        mtype = (mt.get("matter") or {}).get("type") or (mt.get("layout") or {}).get("preset") or ""
+        if mtype != "litigation" and not getattr(a, "manual", False):
+            die("非诉讼项目（顾问/专项等）禁止自动登记日程期限；仅诉讼项目的传票、判决、裁定等法院文书期限可自动入日程。顾问合同核对日期请记入笔记，确需入日程请在面板手动登记。")
         did = next_id(st, "deadline", "DL", st.setdefault("deadlines", []), "deadline_id")
-        st["deadlines"].append({"deadline_id": did, "title": a.title, "date": a.date, "basis": a.basis,
-                                "verified": bool(a.verified), "status": "open"})
+        item = {"deadline_id": did, "title": a.title, "date": a.date, "basis": a.basis,
+                "verified": bool(a.verified), "status": "open"}
+        if getattr(a, "manual", False):
+            item["source"] = "manual"
+        st["deadlines"].append(item)
         commit(root, st, sha, a.actor)
         out({"status": "ok", "deadline_id": did})
     else:
@@ -977,7 +983,7 @@ def main():
     s.add_argument("--id"); s.add_argument("--note"); s.set_defaults(fn=cmd_task)
 
     s = sub.add_parser("deadline"); s.add_argument("action", choices=["add", "list"]); s.add_argument("--case", required=True)
-    s.add_argument("--title"); s.add_argument("--date"); s.add_argument("--basis"); s.add_argument("--verified", action="store_true")
+    s.add_argument("--title"); s.add_argument("--date"); s.add_argument("--basis"); s.add_argument("--verified", action="store_true"); s.add_argument("--manual", action="store_true")
     s.set_defaults(fn=cmd_deadline)
 
     s = sub.add_parser("artifact"); s.add_argument("action", choices=["register"]); s.add_argument("--case", required=True)

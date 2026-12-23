@@ -1,7 +1,7 @@
 // 专注工作台：项目沉浸页（两栏）+ 常法事项页 + 会话入口（开会话 / 新会话 / 事项选择器）。
 
 import {
-  $, ICON, IN_DRAWER, RUN_LABEL, askAISetup, call, catKey, consumeNext, esc, findProject, hasItems, joinPath, nextMemory, on, renderSafe, reveal, setHtml, state, timeAgo,
+  $, ICON, IN_DRAWER, RUN_LABEL, askAISetup, call, catKey, consumeNext, esc, findProject, hasItems, joinPath, nextMemory, norm, on, renderSafe, reveal, setHtml, state, timeAgo,
   toInject, toast, withBtn,
 } from './core.js';
 import { daysLabel, dlDone, dlTone } from './deadlines.js';
@@ -73,9 +73,17 @@ const wsSessions = (ws) => (ws?.kind === 'ok' && Array.isArray(ws.sessions) ? ws
 
 /** 会话行（项目页 / 事项页共用）：点行切到该会话；运行中显示 shimmer，否则显示最近活动时间。
  *  movable（事项卷）＝行尾多一个「移动」：把会话挂到别的事项或解除挂接。已挂事项的行带事项名小签。
- *  移动只改工作台的归属记录——会话本身和它的工作目录不动（工作目录在新建会话时就固定了）。 */
+ *  移动只改工作台的归属记录——会话本身和它的工作目录不动（工作目录在新建会话时就固定了）。
+ *  Antigravity 对话（s.host）不是 ZCode 会话：切不过去，只作记录列出；有产物文件夹的点行定位到文件夹。 */
 function sessRow(p, s, { movable = false } = {}) {
-  const item = movable && s.item_rel ? `<span class="sess-item-tag" title="所在事项：${esc(s.item_rel)}">${esc(itemLabel(s.item_rel, '事项'))}</span>` : '';
+  const tag = (text, tip) => `<span class="sess-item-tag" title="${esc(tip)}">${esc(text)}</span>`;
+  if (s.host === 'antigravity') {
+    const tip = `在 Antigravity（Gemini）里进行的对话，这里只作记录${s.brain_dir ? '；点击打开它的产物文件夹' : ''}`;
+    const inner = `${ICON.chat}<span class="t">${esc(s.title || '未命名对话')}</span>${tag('Antigravity', tip)}${s.running ? RUN_LABEL : `<span class="muted">${timeAgo(s.updated_at)}</span>`}`;
+    const row = `<div class="ps-row" title="${esc(s.title)}">${inner}</div>`;
+    return `<div class="sess-line">${s.brain_dir ? `<button class="ps-row" data-act="pv-reveal" data-p="${esc(s.brain_dir)}" title="${esc(tip)}">${inner}</button>` : row}</div>`;
+  }
+  const item = movable && s.item_rel ? tag(itemLabel(s.item_rel, '事项'), `所在事项：${s.item_rel}`) : '';
   return `
     <div class="sess-line${movable ? ' has-move' : ''}">
       <button class="ps-row" data-act="sess-open" data-id="${esc(p.id)}" data-task="${esc(s.task_id)}" data-root="${esc(p.root)}" title="${esc(s.title)}">
@@ -90,8 +98,8 @@ function sessionCard(p, sess, movable) {
   const linked = sess.filter((s) => s.item_rel);
   const rows = (list) => list.map((s) => sessRow(p, s, { movable })).join('');
   const body = !sess.length
-    ? '<div class="ag-empty">这个项目还没有会话——点「＋ 新会话」开第一个</div>'
-    : `${unlinked.length || !movable ? rows(unlinked) : '<div class="ag-empty">没有未归到事项的会话</div>'}${movable && linked.length ? `<div class="sess-group-title">已归到事项<span>${linked.length}</span></div>${rows(linked)}` : ''}`;
+    ? '<div class="ag-empty">暂无会话</div>'
+    : `${unlinked.length || !movable ? rows(unlinked) : '<div class="ag-empty">全部已归入事项</div>'}${movable && linked.length ? `<div class="sess-group-title">已归到事项<span>${linked.length}</span></div>${rows(linked)}` : ''}`;
   return `<div class="sess-scroll">${body}</div>`;
 }
 
@@ -141,8 +149,8 @@ function outputsCard(outputs, p, loading = false) {
       ${o.kind === 'final' ? '<span class="tag ok">定稿</span>' : ''}<span class="out-type">${esc(t)}</span><span class="muted out-date">${esc(outDate(o.at))}</span>
     </button>`;
   };
-  const body = loading ? '<div class="ag-empty">正在读取成果…</div>'
-    : !list.length ? '<div class="ag-empty">还没有成果</div>'
+  const body = loading ? '<div class="ag-empty">正在读取…</div>'
+    : !list.length ? '<div class="ag-empty">暂无成果</div>'
       : shown.map(([k, label, xs]) => `<div class="out-group" data-g="${k}">${groups.length > 1 && filter === 'all' ? `<div class="item-group-title">${label}<span>${xs.length}</span></div>` : ''}${xs.map(rowHtml).join('')}</div>`).join('');
   const tabs = groups.length > 1 ? `<div class="seg sm out-seg">${[['all', '全部', list.length], ...groups.map(([k, label, xs]) => [k, label, xs.length])].map(([k, label, n]) =>
     `<button class="${filter === k ? 'on' : ''}" data-act="out-filter" data-v="${k}">${label}<span class="n">${n}</span></button>`).join('')}</div>` : '';
@@ -175,7 +183,7 @@ export function renderProjectPage() {
       <div class="dlr-main"><span class="dlr-title">${esc(d.title)}${d.verified ? '<span class="badge ok-badge">已核对</span>' : '<span class="badge warn-badge" title="推算或填报的日期还没回原件（传票、判决书等）核对">待核对</span>'}</span>
       <span class="muted">${esc(d.date)} · <span class="t-${dlTone(d)}">${daysLabel(d)}</span></span></div>
     </div>`;
-  }).join('') : '<div class="ag-empty">还没有登记期限</div>';
+  }).join('') : '<div class="ag-empty">暂无期限</div>';
   const itemCard = hasItems(p.category); // 事项卡：常法卷/专项卷同构（0.4.45）
   const ws = state.ws?.pid === p.id && !state.ws.rel ? state.ws : null;
   // 会话清单：project_workspace 带回该项目全部会话（含已挂到哪个事项）；还没取到时先用看板数据里的最近几条
@@ -195,9 +203,8 @@ export function renderProjectPage() {
   const items = ws?.kind === 'ok' ? ws.items.map((it) => ({ ...it, st: itemState(it.rel) })) : [];
   const memories = new Map(nextMemory().filter((x) => x.pid === p.id && x.rel).map((x) => [x.rel, x]));
   const freshAfter = Date.now() - 3 * 86400000;
-  // 材料（2026-12-09）：该事项里还没登记进索引、或登记了还没转换/识读的材料数 → 事项进「待处理」组
+  // 材料登记按需进行（2026-12-23）：不再把「材料待登记」塞进「待处理」分组，也不挂强提醒徽标
   const mat = ws?.kind === 'ok' ? ws.materials || null : null;
-  const matTodoOf = (rel) => (mat?.unregistered_by_item?.[rel] || 0) + (mat?.item_totals?.[rel]?.todo || 0);
   const decorated = items.map((it) => {
     const mem = memories.get(it.rel);
     const noWork = !it.files?.work && !it.sessions;
@@ -205,14 +212,12 @@ export function renderProjectPage() {
     const fresh = noWork && dateAt >= freshAfter; // 无本地记录时也认得出近三天新建且尚未开工的事项
     const isNew = noWork && (mem?.kind === 'item' || fresh);
     const hasMaterial = noWork && mem?.kind === 'collect';
-    const matTodo = matTodoOf(it.rel);
-    const attention = it.st.running || it.st.unread || isNew || hasMaterial || matTodo > 0;
-    return { ...it, mem, isNew, hasMaterial, matTodo, attention };
+    const attention = it.st.running || it.st.unread || isNew || hasMaterial;
+    return { ...it, mem, isNew, hasMaterial, attention };
   });
   const byWork = (a, b) => Number(!!b.st.running) - Number(!!a.st.running)
     || Number(!!b.st.unread) - Number(!!a.st.unread)
     || Number(!!b.isNew) - Number(!!a.isNew) || Number(!!b.hasMaterial) - Number(!!a.hasMaterial)
-    || Number(b.matTodo > 0) - Number(a.matTodo > 0)
     || b.st.last - a.st.last || (b.date || '').localeCompare(a.date || '');
   const attentionItems = decorated.filter((it) => it.attention).sort(byWork);
   const recentItems = decorated.filter((it) => !it.attention && it.st.last).sort(byWork);
@@ -220,64 +225,71 @@ export function renderProjectPage() {
   const itemRow = (it) => `
       <button class="ps-row${it.attention ? ' item-attention' : ''}${it.isNew || it.hasMaterial ? ' item-new' : ''}" data-act="go-item" data-id="${esc(p.id)}" data-rel="${esc(it.rel)}" title="${esc(it.rel)}">
         <span class="badge">${esc(it.cat)}</span><span class="t">${esc(it.label)}</span>
-        <span class="muted">${esc(it.date)}${it.files?.client ? ` · 客户文件 ${it.files.client}` : ''}${it.files?.work ? ` · 工作成果 ${it.files.work}` : ''}${it.sessions ? ` · 会话 ${it.sessions}` : ''}</span>
-        ${it.st.running ? RUN_LABEL : it.st.unread ? '<span class="ok-label">待查看</span>' : it.isNew ? '<span class="item-flag">新建待开始</span>' : it.hasMaterial ? '<span class="item-flag">材料待处理</span>' : it.matTodo ? `<span class="item-flag mat" title="新放进来的材料还没登记进索引，或登记了还没转换：进事项页点「更新索引」">材料待登记${it.matTodo > 1 ? ` ${it.matTodo}` : ''}</span>` : it.st.last ? `<span class="muted">${timeAgo(it.st.last)}</span>` : ''}
+        <span class="muted">${esc(it.date)}</span>
+        ${it.st.running ? RUN_LABEL : it.st.unread ? '<span class="ok-label">待查看</span>' : it.isNew ? '<span class="item-flag">新建待开始</span>' : it.hasMaterial ? '<span class="item-flag">新归集</span>' : it.st.last ? `<span class="muted">${timeAgo(it.st.last)}</span>` : ''}
       </button>`;
   const itemGroup = (key, title, list) => list.length ? `<div class="item-group ${key}">
       <div class="item-group-title">${esc(title)}<span>${list.length}</span></div>${list.map(itemRow).join('')}
     </div>` : '';
-  const itemRows = itemCard
-    ? (ws?.kind === 'ok'
-        ? (decorated.length ? `${itemGroup('attention', '待处理', attentionItems)}${itemGroup('recent', '最近工作', recentItems)}${itemGroup('other', '其他事项', otherItems)}` : '<div class="ag-empty">还没有事项——点「新建事项」建一个</div>')
-        : `<div class="ag-empty">${ws?.kind === 'error' ? `事项读取失败：${esc(ws.error)}` : '正在读取事项…'}</div>`)
-    : '';
+  const renderItemsListHtml = (rawQ) => {
+    if (ws?.kind !== 'ok') return `<div class="ag-empty">${ws?.kind === 'error' ? `读取失败：${esc(ws.error)}` : '正在读取…'}</div>`;
+    if (!decorated.length) return '<div class="ag-empty">暂无事项</div>';
+    const terms = norm(rawQ).split(/\s+/).filter(Boolean);
+    if (terms.length) {
+      const matched = decorated.filter((it) => {
+        const hay = norm(`${it.label} ${it.cat} ${it.date} ${it.rel}`);
+        return terms.every((t) => hay.includes(t));
+      }).sort(byWork);
+      return matched.length
+        ? `<div class="item-group"><div class="item-group-title">匹配事项<span>${matched.length}</span></div>${matched.map(itemRow).join('')}</div>`
+        : '<div class="ag-empty">没有匹配的事项</div>';
+    }
+    return `${itemGroup('attention', '待处理', attentionItems)}${itemGroup('recent', '最近工作', recentItems)}${itemGroup('other', '其他事项', otherItems)}`;
+  };
+  const itemRows = itemCard ? renderItemsListHtml(state.itemQuery) : '';
   const outputs = ws?.kind === 'ok' ? ws.outputs : [];
-  const openDl = dls.filter((d) => !dlDone(d)).sort((a, b) => (a.days_left ?? 999) - (b.days_left ?? 999));
-  const nextDl = openDl[0];
-  const runningN = sess.filter((x) => x.running).length;
-  // 材料：未登记的＋待转换/待识读/失败的＝待处理；没有待处理就看转换情况
-  const matTodo = mat ? mat.unregistered + mat.counts.indexed + mat.counts.pending + mat.counts.failed : 0;
-  // 概览条：五个数字一眼看全（期限 / 会话 / 事项 / 材料 / 成果），点了滚到对应卡
-  const kpis = [
-    ['期限', openDl.length, nextDl ? `下一项 ${daysLabel(nextDl)}` : '暂无待办', nextDl ? `t-${dlTone(nextDl)}` : '', 'pk-dl'],
-    ['会话', sess.length, runningN ? `${runningN} 个运行中` : sess.length ? `最近 ${timeAgo(sess[0]?.updated_at)}` : '还没开始', runningN ? 't-run' : '', 'pk-sess'],
-    ...(itemCard ? [['事项', ws?.kind === 'ok' ? items.length : '…', attentionItems.length ? `${attentionItems.length} 个待处理` : '都已跟进', attentionItems.length ? 't-clay' : '', 'pk-items']] : []),
-    ['材料', mat?.counts ? mat.counts.total - mat.counts.dup : '…', matTodo ? `${matTodo} 份待处理` : mat?.counts?.converted ? `已转换 ${mat.counts.converted}` : mat?.counts ? '已全部登记' : '暂无待办', matTodo ? 't-clay' : '', 'pk-mat'],
-    ['成果', ws?.kind === 'ok' ? outputs.length : '…', outputs.length ? `最近 ${outDate(outputs[0]?.at) || '—'}` : '暂无', '', 'pk-out'],
-  ];
-  const kpiHtml = `<div class="proj-kpis">${kpis.map(([label, n, sub, tone, target]) => `<button class="pk" data-act="pk-jump" data-to="${target}">
-      <span class="pk-l">${label}</span><b class="pk-n">${n}</b><span class="pk-s ${tone}">${esc(sub)}</span></button>`).join('')}</div>`;
   const dlCard = `<div class="card" id="pk-dl">
-    <div class="card-title">期限
-      <button class="btn xs outline" data-act="dl-open" data-id="ID">登记 / 管理</button></div>
+    <div class="card-title">期限${dls.length ? `<span class="cnt-badge">${dls.length}</span>` : ''}
+      <button class="btn xs outline" data-act="dl-open" data-id="ID">管理</button></div>
     <div class="card-scroll">${dlRows}</div>
   </div>`;
   const outCard = `<div id="pk-out" class="pk-anchor">${outputsCard(outputs, p, ws?.kind !== 'ok' && ws?.kind !== 'error')}</div>`;
   const itemsCardHtml = `<div class="card" id="pk-items">
-    <div class="card-title">事项
+    <div class="card-title">事项${ws?.kind === 'ok' && items.length ? `<span class="cnt-badge">${items.length}</span>` : ''}
       <button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}" title="新会话会归到所选事项">＋ 新会话</button></div>
-    <div class="card-scroll">${itemRows}</div>
+    <div class="item-search">
+      ${ICON.search}
+      <input id="item-q" placeholder="检索事项、类别、日期…" value="${esc(state.itemQuery)}" autocomplete="off" spellcheck="false" />
+      <button class="item-q-clear" id="item-q-clear" data-act="item-q-clear" title="清空"${state.itemQuery ? '' : ' hidden'}>✕</button>
+    </div>
+    <div class="card-scroll" id="items-list">${itemRows}</div>
   </div>`;
   const sessCardHtml = `<div class="card" id="pk-sess">
-    <div class="card-title">会话
+    <div class="card-title">会话${sess.length ? `<span class="cnt-badge">${sess.length}</span>` : ''}
       ${!itemCard ? `<button class="btn xs outline" data-act="sess-new" data-id="ID" data-root="${esc(p.root)}">＋ 新会话</button>` : ''}</div>
     ${sessBody}
   </div>`;
-  // 版面：通栏信息卡 → 两栏等高 → 第二排 → 第三排。诉讼/其他：会话+期限、材料+前置工作、成果通栏；
-  //       事项卷：事项+期限、会话+材料、前置工作+成果（成果在事项页另有一份完整清单）
+  // 事项卷：事项+会话居首（核心工作区），材料+成果次之，前置工作+期限居末（顾问无期限不抢位）
   const grid = itemCard
-    ? `<div class="proj-row">${itemsCardHtml}${dlCard}</div><div class="proj-row">${sessCardHtml}${materialsCard(p, ws, '')}</div><div class="proj-row">${prepCard(p, ws, '')}${outCard}</div>`
+    ? `<div class="proj-row">${itemsCardHtml}${sessCardHtml}</div><div class="proj-row">${materialsCard(p, ws, '')}${outCard}</div><div class="proj-row">${prepCard(p, ws, '')}${dlCard}</div>`
     : `<div class="proj-row">${sessCardHtml}${dlCard}</div><div class="proj-row">${materialsCard(p, ws, '')}${prepCard(p, ws, '')}</div><div class="proj-row one">${outCard}</div>`;
+  const hasFacts = !!(p.court || (p.stage && p.stage !== 'unknown' && !procLine) || procLine || histLine || presFact(p) || p.lead_lawyer || p.notes);
   setHtml(el, `
   <div class="proj-page">
-  <div class="card proj-hero">
+  <div class="card proj-hero compact">
     <div class="proj-top">
-      <span class="cat-dot" style="background:var(--cat-${catKey(p.category)})"></span>
       <div class="proj-namebox"><b class="proj-name" title="${esc(p.name)}">${esc(p.name)}</b>
         ${metaBits.length ? `<div class="proj-meta">${esc(metaBits.join(' · '))}</div>` : ''}</div>
       ${stateBadge(p)}
+      <div class="actions proj-actions inline">
+        ${itemCard ? '<button class="btn xs primary" data-act="item-new" data-id="ID">＋ 新建事项</button>' : ''}
+        ${p.category === 'litigation' ? '<button class="btn xs outline" data-act="proc-open" data-id="ID">程序</button>' : ''}
+        <button class="btn xs ghost" data-act="item-reveal" data-rel="" data-root="${esc(p.root)}" title="${esc(p.root)}">文件夹</button>
+        <button class="btn xs ghost" data-act="ask" data-id="ID">交给 AI</button>
+        <button class="btn xs ghost" data-act="edit" data-id="ID">编辑</button>
+      </div>
     </div>
-    <dl class="facts facts-grid">
+    ${hasFacts ? `<dl class="facts facts-grid">
       ${p.court ? `<div><dt>${p.category === 'litigation' ? '法院 / 机构' : '机构'}</dt><dd>${esc(p.court)}</dd></div>` : ''}
       ${p.stage && p.stage !== 'unknown' && !procLine ? `<div><dt>阶段</dt><dd>${esc(p.stage)}</dd></div>` : ''}
       ${procLine ? `<div class="wide">${procLine}</div>` : ''}
@@ -285,21 +297,35 @@ export function renderProjectPage() {
       ${presFact(p) ? `<div class="wide">${presFact(p)}</div>` : ''}
       ${p.lead_lawyer ? `<div><dt>承办</dt><dd>${esc(p.lead_lawyer)}</dd></div>` : ''}
       ${p.notes ? `<div class="wide"><dt>备注</dt><dd>${esc(p.notes)}</dd></div>` : ''}
-      <div class="wide"><dt>案卷位置</dt><dd class="path-line"><span class="path" title="${esc(p.root)}">${esc(p.root)}</span><button class="chip-btn" data-act="copy-path" data-id="${esc(p.id)}">复制</button></dd></div>
-    </dl>
+    </dl>` : ''}
     ${presBanner(p)}
-    ${kpiHtml}
-    <div class="actions proj-actions">
-      ${p.category === 'litigation' ? '<button class="btn xs outline" data-act="proc-open" data-id="ID">程序</button>' : ''}
-      <button class="btn xs outline" data-act="dl-open" data-id="ID">期限${dls.length ? `<span class="n">${dls.length}</span>` : ''}</button>
-      <button class="btn xs ghost" data-act="item-reveal" data-rel="" data-root="${esc(p.root)}">打开文件夹</button>
-      ${itemCard ? '<button class="btn xs ghost" data-act="item-new" data-id="ID">新建事项</button>' : ''}
-      <button class="btn xs outline" data-act="ask" data-id="ID">交给 AI</button>
-      <button class="btn xs outline" data-act="edit" data-id="ID">编辑信息</button>
-    </div>
   </div>
   ${grid}
   </div>`.replaceAll('data-id="ID"', `data-id="${esc(p.id)}"`));
+  if (itemCard) {
+    const qEl = $('item-q');
+    const listEl = $('items-list');
+    const clrEl = $('item-q-clear');
+    if (qEl && listEl) {
+      qEl.oninput = () => {
+        state.itemQuery = qEl.value;
+        if (clrEl) clrEl.hidden = !state.itemQuery;
+        setHtml(listEl, renderItemsListHtml(state.itemQuery));
+      };
+      qEl.onkeydown = (e) => {
+        if (e.key === 'Enter') {
+          const first = listEl.querySelector('[data-act="go-item"]');
+          if (first) { e.preventDefault(); first.click(); }
+        } else if (e.key === 'Escape' && qEl.value) {
+          e.preventDefault();
+          state.itemQuery = '';
+          qEl.value = '';
+          if (clrEl) clrEl.hidden = true;
+          setHtml(listEl, renderItemsListHtml(''));
+        }
+      };
+    }
+  }
   ensureWatchMaterials(p.id); // 材料索引在后台更新时盯着进度
 }
 
@@ -323,27 +349,22 @@ export function renderItemPage() {
     : '<div class="ag-empty">这个事项还没有会话</div>';
   const fmtDate = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); return m ? `${Number(m[1])}年${Number(m[2])}月${Number(m[3])}日` : ''; };
   const outputs = ws?.kind === 'ok' ? ws.outputs : [];
+  const itemMeta = [cat, info?.date ? fmtDate(info.date) : '', info?.files?.client ? `客户 ${info.files.client}` : '', info?.files?.work ? `成果 ${info.files.work}` : ''].filter(Boolean);
+  const drafts = draftsOfItem(p.id, state.itemRel);
   setHtml(el, `
   <div class="proj-page">
-  <div class="card proj-hero">
+  <div class="card proj-hero compact">
     <div class="proj-top">
-      <span class="cat-dot" style="background:var(--cat-${catKey(p.category)})"></span>
       <div class="proj-namebox"><b class="proj-name" title="${esc(label)}">${esc(label)}</b>
-        <div class="proj-meta">${esc(p.name)}</div></div>
+        ${itemMeta.length ? `<div class="proj-meta">${esc(itemMeta.join(' · '))}</div>` : ''}</div>
       ${p.running ? RUN_LABEL : ''}
-    </div>
-    <dl class="facts facts-grid">
-      <div><dt>事项类型</dt><dd>${esc(cat)}</dd></div>
-      ${draftsOfItem(p.id, state.itemRel).map((m) => `<div><dt>首轮初稿</dt><dd><button class="btn xs ${m.draft?.status === 'running' ? 'ghost' : 'outline'}" data-act="draft-open" data-id="${esc(m.id)}" title="${esc(m.subject || '')}">${esc(draftLabel(m.draft).replace(/^首轮初稿/, '') || '查看')}</button></dd></div>`).join('')}
-      ${info?.date ? `<div><dt>建立于</dt><dd>${esc(fmtDate(info.date))}</dd></div>` : ''}
-      ${info ? `<div><dt>客户文件</dt><dd>${info.files?.client || 0} 份</dd></div><div><dt>工作成果</dt><dd>${info.files?.work || 0} 份</dd></div>` : ''}
-    </dl>
-    <div class="actions proj-actions">
-      <button class="btn xs outline" data-act="go-back" data-to="proj">‹ 项目页</button>
-      <button class="btn xs ghost" data-act="item-reveal" data-id="${esc(p.id)}" data-rel="${esc(state.itemRel)}" data-root="${esc(p.root)}">打开文件夹</button>
-      <button class="btn xs ghost" data-act="item-rename" data-id="${esc(p.id)}" data-rel="${esc(state.itemRel)}">改名</button>
-      <button class="btn xs ghost" data-act="item-del" data-id="${esc(p.id)}" data-rel="${esc(state.itemRel)}">删除…</button>
-      <button class="btn xs outline" data-act="sess-new-item" data-id="${esc(p.id)}" data-root="${esc(p.root)}" data-rel="${esc(state.itemRel)}">＋ 新会话</button>
+      <div class="actions proj-actions inline">
+        <button class="btn xs primary" data-act="sess-new-item" data-id="${esc(p.id)}" data-root="${esc(p.root)}" data-rel="${esc(state.itemRel)}">＋ 新会话</button>
+        ${drafts.map((m) => `<button class="btn xs ${m.draft?.status === 'running' ? 'ghost' : 'outline'}" data-act="draft-open" data-id="${esc(m.id)}" title="${esc(m.subject || '')}">${esc(draftLabel(m.draft).replace(/^首轮初稿/, '') || '初稿')}</button>`).join('')}
+        <button class="btn xs ghost" data-act="item-reveal" data-id="${esc(p.id)}" data-rel="${esc(state.itemRel)}" data-root="${esc(p.root)}">文件夹</button>
+        <button class="btn xs ghost" data-act="item-rename" data-id="${esc(p.id)}" data-rel="${esc(state.itemRel)}">改名</button>
+        <button class="btn xs ghost danger" data-act="item-del" data-id="${esc(p.id)}" data-rel="${esc(state.itemRel)}">删除</button>
+      </div>
     </div>
   </div>
   <div class="proj-row">
@@ -414,6 +435,11 @@ function newSession(root, itemRel = '') {
 }
 
 on({
+  'item-q-clear': () => {
+    state.itemQuery = '';
+    const qEl = $('item-q');
+    if (qEl) { qEl.value = ''; qEl.dispatchEvent(new Event('input')); qEl.focus(); }
+  },
   'out-filter': (el) => { state.outFilter = el.dataset.v; renderSafe(() => (state.view === 'item' ? renderItemPage() : renderProjectPage())); },
   'pk-jump': (el) => {
     const t = document.getElementById(el.dataset.to);

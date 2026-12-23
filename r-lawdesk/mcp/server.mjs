@@ -20,7 +20,8 @@ import { mcpInventory, runDoctor, skillInventory, skillUsable, toggleSkill } fro
 import { applyResearchWhitelist, syncBudgetRules, tokenAudit } from './lib/token-opt.mjs';
 import { customizeBundled, restoreBundled, syncBundledOverrides } from './lib/skill-overrides.mjs';
 import { verifyIntegrity } from './lib/integrity.mjs';
-import { zcodeSessions, normRoot } from './lib/zcode-sessions.mjs';
+import { zcodeSessionTexts, zcodeSessionWrites, zcodeSessions, normRoot } from './lib/zcode-sessions.mjs';
+import { antigravityAttribution, antigravityBrainDir, antigravityConversations } from './lib/antigravity.mjs';
 import { digestDeps, digestDir, digestInfo } from './lib/digest.mjs';
 import { courtFetch, courtLog } from './lib/court.mjs';
 import { courtPlace, courtPrefill, courtUnplace } from './lib/court-intake.mjs';
@@ -35,7 +36,7 @@ import { replyContext, replyPreview, replySend, signaturePreview, styleCheck } f
 import { refreshUpdate, updateState, updateText } from './lib/update.mjs';
 import { PROVIDERS as QUOTA_PROVIDERS, importQuotaAccounts, quotaAccounts, quotaAll, quotaText, saveQuotaAccounts } from './lib/ai-quota.mjs';
 
-const SERVER_INFO = { name: 'r-lawdesk', version: '1.4.4' };
+const SERVER_INFO = { name: 'r-lawdesk', version: '1.4.5' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BOARD_URI = 'ui://r-lawdesk/board.html';
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -215,7 +216,7 @@ const TOOLS = [
   },
   {
     name: 'deadline_rules',
-    description: '查询 13 条诉讼法定期限规则（仅诉讼类可用；非诉讼直接自由填 date）。涉及传票/判决/裁定/保全/上诉/答辩/举证/再审/执行/时效时先查规则再调 deadline_save。',
+    description: '查询 13 条诉讼法定期限规则（仅诉讼类可用）。涉及传票/判决/裁定/保全/上诉/答辩/举证/再审/执行/时效等法院文书时先查规则再调 deadline_save。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -225,7 +226,7 @@ const TOOLS = [
   },
   {
     name: 'deadline_save',
-    description: '新增或修改项目期限（存 _case_state.json，带 id 改、不带 id 增）。rule 仅诉讼可用；按规则推算不顺延节假日；未经律师回原件核对一律 verified=false。',
+    description: '新增或修改项目期限（存 _case_state.json，带 id 改、不带 id 增）。仅诉讼项目可由传票/判决/裁定等法院文书自动登记；顾问/专项/其他项目禁止 AI 自动登记日程期限（合同核对日期、跟进提醒请记入笔记或审稿意见，不要填日程）。按规则推算不顺延节假日；未经律师回原件核对一律 verified=false。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -966,20 +967,59 @@ function doctorSummary() {
 
 /** 项目下的会话（带运行态与所属事项）：full=true 取该项目全部会话（项目页会话清单、移动会话用），
  *  否则只取最近 6 条（看板数据）。 */
-function sessionsFor(p, sess, links, runningMap, { full = false } = {}) {
+/** 事项卷项目的事项清单（相对路径）：归属对账与 Antigravity 对话归事项都要拿它核对「事项现在还在」。 */
+function itemRelsOf(p) {
+  return ['counsel', 'special'].includes(p.category) ? new Set(store.itemsOf(p).map((it) => it.rel)) : null;
+}
+
+/** 按会话首条消息写明的「工作目录」对一遍事项归属：挂错的改对、项目级开的会话归到事项（手动移动过的不动）。
+ *  每条会话在每个进程里只对一次；返回改动条数。 */
+function reconcileFootprints(p, sess = zcodeSessions()) {
+  try {
+    const itemRels = itemRelsOf(p);
+    if (!itemRels?.size || !(sess.byRootFull.get(normRoot(p.root)) || []).length) return 0;
+    const texts = zcodeSessionTexts(p.root);
+    // 首条消息没写明、又还没挂接的会话才用得上「文件写进了哪个事项」：只给这些会话查运行库
+    const links = store.sessionLinks();
+    const writes = zcodeSessionWrites([...texts.keys()].filter((tid) => !links[tid]));
+    return store.reconcileSessionFootprints(p.root, itemRels, texts, writes).length;
+  } catch { return 0; /* 勾稽表占用：下次轮询再对 */ }
+}
+
+/** 这个项目下的 Antigravity 对话（带事项归属）。task_id＝Antigravity 对话 id——它的钩子也用这个 id 记运行中 / 未读，正好对上。 */
+function antigravitySessionsFor(p, itemRels, runningMap) {
+  const rById = new Map((runningMap.get(store.pathKey(p.root)) || []).map((x) => [x.session_id, x]));
+  const out = [];
+  for (const conv of antigravityConversations().list) {
+    const a = antigravityAttribution(conv, p.root, itemRels);
+    if (!a.project) continue;
+    const r = rById.get(conv.task_id);
+    out.push({
+      task_id: conv.task_id, host: conv.host, title: conv.title, preview: conv.preview, updated_at: conv.updated_at, steps: conv.steps,
+      item_rel: a.item_rel, running: !!r, brain_dir: antigravityBrainDir(conv.task_id),
+    });
+  }
+  return out;
+}
+
+function sessionsFor(p, sess, links, runningMap, { full = false, itemRels = null } = {}) {
   const list = (full ? sess.byRootFull : sess.byRoot).get(normRoot(p.root)) || [];
-  if (!list.length) return null;
+  const others = antigravitySessionsFor(p, itemRels ?? itemRelsOf(p), runningMap);
+  if (!list.length && !others.length) return null;
   const rById = new Map((runningMap.get(store.pathKey(p.root)) || []).map((x) => [x.session_id, x]));
   // 勾稽：session-links.json 里挂到事项的会话带 item_rel（面板按事项分组）
-  return list.map((s) => {
-    const r = rById.get(s.task_id);
-    return {
-      ...s,
-      running: !!r,
-      ...(r?.subagents ? { running_subagents: r.subagents } : {}),
-      ...(links[s.task_id]?.item_rel ? { item_rel: links[s.task_id].item_rel } : {}),
-    };
-  });
+  return [
+    ...list.map((s) => {
+      const r = rById.get(s.task_id);
+      return {
+        ...s,
+        running: !!r,
+        ...(r?.subagents ? { running_subagents: r.subagents } : {}),
+        ...(links[s.task_id]?.item_rel ? { item_rel: links[s.task_id].item_rel } : {}),
+      };
+    }),
+    ...others,
+  ].sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0));
 }
 
 function boardData(args = {}) {
@@ -993,11 +1033,17 @@ function boardData(args = {}) {
   // 归属意图配对（事项页「＋新会话」→ 该工作区里意图之后新建的会话挂到该事项）。
   // 主路径是辅助服务每次轮询时配对；这里再兜一次——不经辅助服务的面板（原生侧栏面板）也能挂上。
   if (store.sessionIntents().length) store.resolveSessionIntents((root) => sess.byRootFull.get(normRoot(root)) || []);
+  // 首条消息写明的事项目录优先于按时间配对的结果：挂错的改对、项目级开的会话归到事项
+  for (const p of all) reconcileFootprints(p, sess);
   const links = store.sessionLinks();
   const runningMap = store.runningByProject(); // 会话级运行标记（面板会话行显示「运行中」）
   const withSessions = (p) => {
     const list = sessionsFor(p, sess, links, runningMap);
-    return list ? { ...p, sessions: list } : p;
+    // 顾问/专项卷附轻量事项清单（复用 store.itemsOf 10s 缓存），供分类页检索事项与 Ctrl+K 全局搜事项直达
+    const items = (p.category === 'counsel' || p.category === 'special')
+      ? store.itemsOf(p).map(({ rel, cat, label, date }) => ({ rel, cat, label, date }))
+      : undefined;
+    return { ...p, ...(list ? { sessions: list } : {}), ...(items ? { items } : {}) };
   };
   const projects = store.sortProjects(store.filterProjects(all, args)).map(withPending).map(withSessions);
   const staging_pending = Object.fromEntries(CATEGORIES.map((c) => {
@@ -1523,21 +1569,29 @@ async function handleCall(name, args = {}) {
       const p = store.resolveProject(args.project);
       const running = store.runningByProject().get(store.pathKey(p.root)) || [];
       for (const s of running) store.clearRunning(s.session_id);
+      // 没结算的回合还会被按 ZCode 台账推断顶回来：记下清除时刻，这一轮不再回弹
+      store.dismissRunning(running.map((s) => s.session_id));
       const n = store.clearUnread({ projectRoot: p.root });
       return ok(`已清除「${p.name}」的运行中标记（${running.length} 个会话）与未读标记（${n} 个）`, { cleared: running.length, unread_cleared: n });
     }
     case 'project_workspace': {
       const p = store.resolveProject(args.project);
+      const sessIdx = zcodeSessions();
+      reconcileFootprints(p, sessIdx); // 先对归属再读勾稽：事项的会话数、会话归属一次到位
+      const itemRels = itemRelsOf(p);
       const links = store.sessionLinks();
       const items = ['counsel', 'special'].includes(p.category) ? store.itemsOf(p, links) : [];
       const outputs = store.outputsOf(p, args.item_rel || '');
       // 该项目全部会话（看板数据每个项目只带最近 6 条）：项目页「会话」清单与移动会话要用全量
-      const sessions = sessionsFor(p, zcodeSessions(), links, store.runningByProject(), { full: true }) || [];
+      const sessions = sessionsFor(p, sessIdx, links, store.runningByProject(), { full: true, itemRels }) || [];
+      // 事项的会话数把 Antigravity 对话也算上（它们不进勾稽表：没有 ZCode 会话 id，挂不了也移不了）
+      for (const it of items) it.sessions += sessions.filter((s) => s.host === 'antigravity' && s.item_rel === it.rel).length;
       // 材料（2026-12-09）：索引概况、未登记的新文件数、各事项待处理数、正在跑的更新任务；前置工作：最近一轮的状态
       const materials = materialsSummary(p, args.item_rel || '');
       return ok('ok', {
         project: { id: p.id, name: p.name, category: p.category, root: p.root }, items, outputs, sessions,
         materials, prep: prepView(prepLatest(p.root, args.item_rel || '')),
+        antigravity: { available: antigravityConversations().available, reason: antigravityConversations().reason || '' },
       });
     }
     case 'material_scan': {
