@@ -465,16 +465,23 @@ export async function courtFetch(args = {}, { fetchImpl = globalThis.fetch, wait
   const strip = ({ rel, ...x }) => x;
   appendLog({ at: nowIso(), sdbh: params.sdbh, court, case_number: base.case_number, status, identity, folder,
     project: hit ? hit.folder : '', batch: collected?.batch || null, deadline: deadline?.id || null, documents: documents.map(strip) });
-  return { ...base, status, identity, court, staging_dir: stg, folder, documents: documents.map(strip), collected: collected && { batch: collected.batch, moved: collected.moved, project: hit.name }, deadline };
+  return { ...base, status, identity, court, staging_dir: stg, folder, documents: documents.map(strip), collected: collected && { batch: collected.batch, moved: collected.moved, project: hit.name, project_id: hit.id }, deadline };
 }
 
 /** courtFetch 的结果 → 收件条目里记的送达摘要（看板送达弹窗、留在中转站后的建项目/归入用）。 */
 export function courtMetaOf(r) {
+  const dupProjFolder = r.status === 'duplicate' ? (r.previous?.project || '') : '';
+  const matchedPrev = dupProjFolder
+    ? (r.match?.projects || []).find((x) => x.folder === dupProjFolder || x.name === dupProjFolder)
+    : null;
+  const project = r.collected?.project || matchedPrev?.name || dupProjFolder || '';
+  const projectId = r.collected?.project_id || matchedPrev?.id || '';
+  const batch = r.collected?.batch || (dupProjFolder ? r.previous?.batch || '' : '');
   return {
     status: r.status, court: r.court || r.sms?.court || '', case_number: r.case_number || '',
-    documents: (r.documents || []).length, project: r.collected?.project || '', batch: r.collected?.batch || '',
+    documents: (r.documents || []).length, project, project_id: projectId, batch,
     deadline: r.deadline ? `${r.deadline.date} ${r.deadline.title}` : '', notes: r.notes || [], error: r.error || '',
-    folder: r.collected ? '' : r.folder || r.previous?.folder || '',
+    folder: (r.collected || dupProjFolder) ? '' : r.folder || r.previous?.folder || '',
     match: r.match?.status || '', candidates: (r.match?.projects || []).map((x) => ({ id: x.id, name: x.name })),
   };
 }

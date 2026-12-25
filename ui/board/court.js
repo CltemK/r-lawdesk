@@ -4,7 +4,7 @@
 //   归入已有项目（项目选择器，新案号记进该项目 → 下次同案号自动对上）。
 // 归位后可撤销（court_place undo：文书退回中转站）。
 
-import { $, PROC_STAGES, call, esc, findProject, on, onChange, roleOptionsHtml, splitNames, state, toast, withBtn } from './core.js';
+import { $, PROC_STAGES, call, esc, findProject, on, onChange, rememberNext, roleOptionsHtml, splitNames, state, toast, withBtn } from './core.js';
 import { closeModal, modalHead, openModal } from './modal.js';
 import { go, refresh } from './nav.js';
 
@@ -216,6 +216,9 @@ on({
       args = { id: f.id, hearing, project: v.pid, advance: !!$('cf-advance') && v.advance !== false };
     }
     f.result = await call('court_place', args);
+    if (f.result?.project?.id) {
+      rememberNext({ pid: f.result.project.id, kind: f.result.created_project ? 'create' : 'court', count: f.result.moved || 1, dest: v.case_number || '' });
+    }
     renderCourtModal();
     refresh({ quiet: true, force: true });
   }),

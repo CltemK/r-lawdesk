@@ -35,8 +35,19 @@ import { replyContext, replyPreview, replySend, signaturePreview, styleCheck } f
 // 微信疑似任务（lib/wechat.mjs）2026-11-27 用户决定冻结：语音、电话等上下文不在微信里，AI 难以判断是否需要承办；工具不注册，代码与模块级自检保留
 import { refreshUpdate, updateState, updateText } from './lib/update.mjs';
 import { PROVIDERS as QUOTA_PROVIDERS, importQuotaAccounts, quotaAccounts, quotaAll, quotaText, saveQuotaAccounts } from './lib/ai-quota.mjs';
+import { checkContract, extractDocxContent } from './lib/contract-check.mjs';
+import { runDeliveryCheck } from './lib/delivery-gate.mjs';
+import { desensitizePack, desensitizeRestore, desensitizeScan } from './lib/desensitize.mjs';
+import { habitConfirm, habitDiffPropose, habitList, habitPromptBlock } from './lib/habits.mjs';
+import { feishuAgenda, feishuCalendarStatus, syncDeadlinesToFeishu } from './lib/feishu-calendar.mjs';
+import { kbCapture, kbIndex, kbRead, kbSearch, kbStatus, resolveKbRoot } from './lib/local-kb.mjs';
+import { auditZeroOutbound, renderCaseGraphHtml, renderCaseTimelineHtml } from './lib/visual-html.mjs';
+import { radarList, radarMark, radarRefresh, radarRules, radarToProject } from './lib/bid-radar/index.mjs';
+import { checkPdfEncrypted, extractDocxImages, extractQrHints, materialFingerprintCheck, retryPdfPages } from './lib/materials-extra.mjs';
+import { courierAdd, courierDelete, courierList, courierUpdate } from './lib/courier.mjs';
+import { getChecklist, listChecklists, searchChecklists } from './lib/checklists.mjs';
 
-const SERVER_INFO = { name: 'r-lawdesk', version: '1.4.5' };
+const SERVER_INFO = { name: 'r-lawdesk', version: '1.5.0' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BOARD_URI = 'ui://r-lawdesk/board.html';
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -113,7 +124,26 @@ const TOOLS = [
           description: '飞书 12368 短信群（mail_fetch 连带轮询）：app_id/app_secret＝读取用的飞书应用凭证（用户从开放平台「凭证与基础信息」复制，secret 只写不回显）、chat_id＝群 id（oc_ 开头，可用 inbox_channels list_chats=true 检测）、enabled＝是否启用（默认开）。兼容旧部署：config_path＝feishu_bot.json 绝对路径（直接凭证优先于文件）',
           properties: { app_id: S('飞书应用 App ID（cli_ 开头）；空字符串＝清除'), app_secret: S('App Secret；空字符串＝清除'), chat_id: S('群 id（oc_ 开头）'), enabled: { type: 'boolean', description: 'false＝停用该渠道' }, config_path: S('兼容模式：feishu_bot.json 绝对路径；空字符串＝清除') },
         },
-        tool_profile: { type: 'string', enum: ['minimal', 'standard', 'full'], description: '模型侧工具档位（写案件库 _lawdesk.json）：minimal 省流 8 工具 / standard 均衡 16 工具（默认）/ full 全量 40 工具' },
+        feishu_calendar: {
+          type: 'object',
+          description: '飞书日历同步（基于本机 lark-cli calendar）：enabled 开关、calendar_id 目标日历（默认 primary）、on_close（mark＝加[已办结] / delete＝删除）、auto_sync 自动增量同步',
+          properties: { enabled: { type: 'boolean' }, calendar_id: S('日历 ID，留空＝primary'), on_close: S('mark / delete', { enum: ['mark', 'delete'] }), auto_sync: { type: 'boolean' } },
+        },
+        kb_root: S('本地 Obsidian 知识库根目录（默认 D:\\LawDeskKB\\012_知识库）'),
+        bid_radar: {
+          type: 'object',
+          description: '招投标雷达配置：enabled 开关、sources 采集渠道（dfmc / alphalawyer）、legal_only 是否仅看法律相关（默认 true）、alpha_region AlphaLawyer 地区限定（留空=全国）、keywords 法律服务关键词列表、poll_minutes 自动轮询分钟数（0=仅手动）',
+          properties: {
+            enabled: { type: 'boolean' },
+            sources: { type: 'array', items: { type: 'string', enum: ['dfmc', 'alphalawyer'] } },
+            legal_only: { type: 'boolean' },
+            alpha_region: S('AlphaLawyer 地区限定，如 湖北省；留空表示全国'),
+            keywords: { type: 'array', items: { type: 'string' } },
+            poll_minutes: { type: 'number' },
+            rules: { type: 'object' },
+          },
+        },
+        tool_profile: { type: 'string', enum: ['minimal', 'standard', 'full'], description: '模型侧工具档位（写案件库 _lawdesk.json）：minimal 省流 8 工具 / standard 均衡 / full 全量' },
       },
     },
   },
@@ -785,6 +815,417 @@ const TOOLS = [
       required: ['action'],
     },
   },
+  // ---- v1.5–v1.8 升级工具集 ----
+  {
+    name: 'contract_host_check',
+    description: '确定性合同硬核验（WP-01）：对纯文本或 .docx 合同做 6 类零幻觉校验（金额加总、人民币大小写一致、比例=100%、条款号连续性与交叉引用、附件清单一致性、表格单价×数量与小计/合计）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: S('合同纯文本（与 filePath 二选一或同传）'),
+        filePath: S('本地 .docx / .txt / .md 合同文件绝对路径'),
+        attachments: { type: 'array', items: { type: 'string' }, description: '可选：实际交付附件清单' },
+      },
+    },
+  },
+  {
+    name: 'delivery_check',
+    description: '交付前硬闸门（WP-02）：校验声称已写入的交付文件是否存在且含预期片段（防假交付）、扫描 FACT-/ISS-/RA-/AA-/【待填】/工具名残留、并核对 matter.json 客户立场防写反。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        files: { type: 'array', items: { type: 'string' }, description: '待交付文件或目录绝对路径列表' },
+        expectedSnippets: { type: 'object', description: '可选：{ 文件路径: 预期关键片段或片段数组 }' },
+        matterDir: S('可选：案件根目录绝对路径（用于读取 matter.json 核对立场）'),
+        text: S('可选：直接检查纯文本内容'),
+      },
+    },
+  },
+  {
+    name: 'desensitize_pack',
+    description: '【严格按需手动触发】可逆脱敏打包（WP-03）：将敏感实体替换为占位符，映射表仅存本机 ~/.zcode/r-lawdesk/desensitize/，绝不自动运行。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: S('待脱敏原文（与 filePath 二选一）'),
+        filePath: S('本地 .docx / .md / .txt 文件绝对路径（按需读取生成脱敏副本）'),
+        vaultId: S('映射库 ID（复用同一 ID 保证跨文档占位符一致）'),
+        entities: { type: 'array', items: { type: 'object' }, description: '可选：显式指定需脱敏实体列表' },
+        autoDetect: { type: 'boolean', description: '是否自动识别常见公司/案号/证件/手机号（默认 true）' },
+      },
+    },
+  },
+  {
+    name: 'desensitize_scan',
+    description: '【严格按需手动触发】脱敏残留二次扫描（WP-03）：检查脱敏后文本是否残留原文、简称/变体或未处理的敏感号码。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: S('已脱敏文本'),
+        vaultId: S('对应映射库 ID'),
+      },
+      required: ['text', 'vaultId'],
+    },
+  },
+  {
+    name: 'desensitize_restore',
+    description: '【严格按需手动触发】脱敏原文还原（WP-03）：将外部返回结果中的占位符无损还原为真实实体。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: S('含占位符的文本'),
+        vaultId: S('对应映射库 ID'),
+      },
+      required: ['text', 'vaultId'],
+    },
+  },
+  {
+    name: 'calendar_feishu_sync',
+    description: '飞书日历单向幂等同步（WP-04）：通过本机 lark-cli 将工作台案件期限同步至飞书日历，绝不触碰未映射的个人日程；支持 dryRun 预演与 onClose(mark|delete)。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectRef: S('可选：仅同步单个项目（id/名称/路径）'),
+        calendarId: S('目标日历 ID（默认取设置或 primary）'),
+        dryRun: { type: 'boolean', description: 'true＝仅预演不写入飞书也不改账本' },
+        onClose: S('已办结期限策略：mark（加[已办结]）或 delete', { enum: ['mark', 'delete'] }),
+      },
+    },
+  },
+  {
+    name: 'calendar_feishu_agenda',
+    description: '只读拉取飞书日历近期议程（通过本机 lark-cli calendar +agenda）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        calendarId: S('日历 ID（默认 primary）'),
+        start: S('可选：起始时间 ISO 8601'),
+        end: S('可选：结束时间 ISO 8601'),
+      },
+    },
+  },
+  {
+    name: 'calendar_feishu_status',
+    description: '检查飞书日历同步状态、映射账本计数与可用日历列表。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        checkCli: { type: 'boolean', description: '是否探测 lark-cli 日历列表（默认 true）' },
+      },
+    },
+  },
+  {
+    name: 'kb_status',
+    description: '检查本地 Obsidian LLM Wiki 知识库（默认 D:\\LawDeskKB\\012_知识库）挂载与索引状态（严格只读）。',
+    inputSchema: { type: 'object', properties: { kbRoot: S('可选：覆盖知识库目录') } },
+  },
+  {
+    name: 'kb_index',
+    description: '增量构建或刷新本地知识库 SQLite FTS5 索引（按 mtime+size 跳过未改动页，绝不扫描 raw/）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kbRoot: S('可选：覆盖知识库目录'),
+        force: { type: 'boolean', description: 'true＝全量重建' },
+      },
+    },
+  },
+  {
+    name: 'kb_search',
+    description: '检索本地知识库（FTS5 + 别名展开），返回紧凑片段（≤8KB）与标签/双链。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: S('检索关键词'),
+        category: S('分类过滤：entities / topics / sources / comparisons / synthesis'),
+        tag: S('单个标签过滤'),
+        tags: { type: 'array', items: { type: 'string' }, description: '标签数组过滤' },
+        limit: { type: 'number', description: '最多返回条数（默认 10）' },
+        kbRoot: S('可选：覆盖知识库目录'),
+      },
+    },
+  },
+  {
+    name: 'kb_read',
+    description: '读取本地知识库单页正文 + 一跳出链（outlinks）与反链（backlinks）；禁止读取 raw/。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: S('相对路径或标题（与 target 等价）'),
+        target: S('相对路径或标题'),
+        maxChars: { type: 'number', description: '最大返回字数（默认 16000）' },
+        kbRoot: S('可选：覆盖知识库目录'),
+      },
+    },
+  },
+  {
+    name: 'kb_capture',
+    description: '办案沉淀入库：按 .wiki-schema.md 写入 wiki/{sources,topics,entities,comparisons,synthesis}/ 并同步更新 index.md 与 log.md，严格禁止写入 raw/。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: S('页面标题'),
+        content: S('Markdown 正文'),
+        summary: S('可选：一句话摘要'),
+        category: S('写入分类（与 targetDir 等价）：sources / topics / entities / comparisons / synthesis'),
+        targetDir: S('写入分类目录'),
+        tags: { type: 'array', items: { type: 'string' } },
+        sources: { type: 'array', items: { type: 'string' } },
+        related: { type: 'array', items: { type: 'string' } },
+        overwrite: { type: 'boolean' },
+        kbRoot: S('可选：覆盖知识库目录'),
+      },
+      required: ['title', 'content'],
+    },
+  },
+  {
+    name: 'visual_render_timeline',
+    description: '生成零外联单文件 HTML 交互式案件事实时间轴 + 争点对照矩阵，并自动通过零外联安全审计。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: S('标题'),
+        caseNumber: S('案号'),
+        subtitle: S('副标题'),
+        events: { type: 'array', items: { type: 'object' }, description: '时间轴事件数组' },
+        comparison: { type: 'array', items: { type: 'object' }, description: '争点对照矩阵数组' },
+        outputPath: S('可选：输出 .html 文件绝对路径'),
+      },
+    },
+  },
+  {
+    name: 'visual_render_graph',
+    description: '生成零外联单文件 HTML 交互式案件关系图 / 程序流程图（纯内联 SVG+JS），并自动通过零外联安全审计。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: S('标题'),
+        caseNumber: S('案号'),
+        subtitle: S('副标题'),
+        mode: S('relationship / procedure / mixed', { enum: ['relationship', 'procedure', 'mixed'] }),
+        nodes: { type: 'array', items: { type: 'object' } },
+        edges: { type: 'array', items: { type: 'object' } },
+        outputPath: S('可选：输出 .html 文件绝对路径'),
+      },
+    },
+  },
+  {
+    name: 'visual_read_html',
+    description: '读取案件库内单个 .html 成果文件并执行零外联审计（供面板沙箱 iframe 预览用）。',
+    inputSchema: {
+      type: 'object',
+      properties: { path: S('目标 .html 文件绝对路径（须在案件库目录内）') },
+      required: ['path'],
+    },
+    _meta: APP_ONLY,
+  },
+  {
+    name: 'bid_radar_refresh',
+    description: '拉取招投标雷达渠道（东风汽车非招标采购 dfmc / AlphaLawyer 法律招标 alphalawyer），支持按法律关键词过滤或全量拉取，返回透明拉取与过滤诊断明细。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sources: { type: 'array', items: { type: 'string', enum: ['dfmc', 'alphalawyer'] }, description: '采集渠道（默认 dfmc + alphalawyer）' },
+        keywords: { type: 'array', items: { type: 'string' }, description: '法律服务关键词列表' },
+        legalOnly: { type: 'boolean', description: 'true=仅看法律相关（默认），false=显示全部' },
+        alphaRegion: S('AlphaLawyer 地区限定（如 湖北省；留空=全国，不影响东风汽车）'),
+        pageSize: { type: 'number' },
+        timeoutMs: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'bid_radar_list',
+    description: '查询招投标雷达标讯列表、筛选项聚合、渠道诊断状态与统计概况。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: S('new / saved / ignored / converted'),
+        source: S('采集渠道（dfmc / alphalawyer）'),
+        region: S('地区筛选（如 湖北 / 广东）'),
+        procurementMethod: S('采购方式（如 询比采购 / 竞价采购 / 询价）'),
+        deadlineState: S('截止状态：active / soon7 / expired'),
+        publishDays: { type: 'number', description: '发布时间：3 / 7 / 30（0=不限）' },
+        query: S('筛选关键词（与 keyword 等价）'),
+        keyword: S('筛选关键词'),
+        legalOnly: { type: 'boolean', description: 'true=仅看法律相关，false=显示全部' },
+        minScore: { type: 'number' },
+        limit: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'bid_radar_rules',
+    description: '查看或更新招投标雷达筛选规则（支持直接传 keywords/regions/minBudget/excludeWords 更新主规则，或传 action=list/upsert/delete/reset_defaults）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: S('list / upsert / delete / reset_defaults'),
+        rule: { type: 'object' },
+        id: S('规则 ID'),
+        keywords: { type: 'array', items: { type: 'string' } },
+        regions: { type: 'array', items: { type: 'string' } },
+        minBudget: { type: 'number' },
+        excludeWords: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
+  {
+    name: 'bid_radar_mark',
+    description: '更新招投标标讯书签状态（new / saved / ignored / converted）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: S('标讯 ID（与 noticeId 等价）'),
+        noticeId: S('标讯 ID'),
+        status: S('new / saved / ignored / converted', { enum: ['new', 'saved', 'ignored', 'converted'] }),
+        note: S('备注'),
+      },
+      required: ['status'],
+    },
+  },
+  {
+    name: 'bid_radar_to_project',
+    description: '将标讯一键转为投标项目目录（含 00-标讯摘要.md、_bid_state.json 与标准子目录）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: S('标讯 ID（与 noticeId 等价）'),
+        noticeId: S('标讯 ID'),
+        projectName: S('可选：自定义项目名'),
+        targetRoot: S('可选：目标根目录'),
+      },
+    },
+  },
+  {
+    name: 'material_retry_pages',
+    description: '对 PDF 指定页码重新执行 OCR 并局部回填到已有 90_转换件/*.md（WP-08）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pdfPath: S('原 PDF 绝对路径'),
+        convertedMdPath: S('已有转换件 .md 绝对路径'),
+        pages: { type: 'array', items: { type: 'number' }, description: '要重试的正整数页码列表' },
+      },
+      required: ['pdfPath', 'convertedMdPath', 'pages'],
+    },
+  },
+  {
+    name: 'material_extract_docx_images',
+    description: '从 .docx 文件中提取 word/media/* 内嵌图片并按 SHA-256 去重（WP-08）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        docxPath: S('目标 .docx 绝对路径'),
+        destDir: S('可选：输出目录'),
+      },
+      required: ['docxPath'],
+    },
+  },
+  {
+    name: 'habit_diff_propose',
+    description: '对比 AI 初稿与律师手工定稿，提炼 1–3 条可复用写作/改稿偏好候选（WP-09）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        draftText: S('初稿正文'),
+        finalText: S('律师手工定稿正文'),
+        context: S('可选：文书类型或场景说明'),
+        maxProposals: { type: 'number' },
+      },
+      required: ['draftText', 'finalText'],
+    },
+  },
+  {
+    name: 'habit_list',
+    description: '列出已确认的律师个人写作与改稿习惯（附可直接注入起草指令的 promptBlock）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        category: S('可选：分类筛选'),
+        status: S('confirmed（默认）/ all'),
+      },
+    },
+  },
+  {
+    name: 'habit_confirm',
+    description: '确认或拒绝一条律师写作习惯候选并写入本地 lawyer-habits.json。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: S('已有习惯 ID'),
+        proposal: { type: 'object', description: 'habit_diff_propose 返回的候选对象' },
+        action: S('confirm（默认）/ reject / remove', { enum: ['confirm', 'reject', 'remove'] }),
+      },
+    },
+  },
+  {
+    name: 'courier_track_list',
+    description: '查询案卷快递追踪记录（WP-10），支持按 projectId / stage / status / keyword 过滤。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: S('关联项目 ID'),
+        stage: S('程序节点'),
+        status: S('created / in_transit / delivered / returned / exception'),
+        keyword: S('关键词'),
+      },
+    },
+  },
+  {
+    name: 'courier_track_add',
+    description: '新增一条案卷快递追踪记录（EMS/顺丰/中通等），支持同步写入案件 _case_state.json。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        carrier: S('承运商（EMS/SF/顺丰/ZTO/中通等，留空自动识别）'),
+        trackingNo: S('快递单号'),
+        projectId: S('关联项目 ID'),
+        stage: S('程序节点'),
+        recipient: S('收件人'),
+        address: S('收件地址'),
+        note: S('送达/签收备注'),
+      },
+      required: ['trackingNo'],
+    },
+  },
+  {
+    name: 'courier_track_update',
+    description: '更新案卷快递状态、签收人或送达凭证备注。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: S('快递记录 ID'),
+        status: S('created / in_transit / delivered / returned / exception'),
+        signedBy: S('签收人'),
+        proofNote: S('送达凭证备注'),
+        note: S('备注'),
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'checklist_list',
+    description: '列出谈案快线清单（WP-10：民间借贷/劳动争议/建设工程/股权公司/房屋买卖租赁）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        category: S('分类过滤'),
+        keyword: S('关键词过滤'),
+      },
+    },
+  },
+  {
+    name: 'checklist_get',
+    description: '读取单份谈案快线清单全文（必问事实 + 追问话术 + 法律关系要点 + 常见风险话术）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: S('清单 id、标题或关键词'),
+      },
+      required: ['id'],
+    },
+  },
 ];
 
 // ---------------------------------------------------------------- 工具分层（只影响模型侧）
@@ -835,6 +1276,38 @@ const TOOL_GROUPS = {
   reply_style_check: 'inbox',
   reply_preview: 'inbox',
   reply_send: 'inbox',
+  // v1.5–v1.8 升级工具（write 在 standard/full 可见，maintenance 在 full 或面板直调可见；minimal 保持精简 8 工具）
+  contract_host_check: 'write',
+  delivery_check: 'write',
+  kb_search: 'write',
+  kb_read: 'write',
+  kb_capture: 'write',
+  visual_render_timeline: 'write',
+  visual_render_graph: 'write',
+  kb_status: 'maintenance',
+  kb_index: 'maintenance',
+  desensitize_pack: 'maintenance',
+  desensitize_scan: 'maintenance',
+  desensitize_restore: 'maintenance',
+  calendar_feishu_sync: 'maintenance',
+  calendar_feishu_agenda: 'maintenance',
+  calendar_feishu_status: 'maintenance',
+  visual_read_html: 'maintenance',
+  bid_radar_refresh: 'maintenance',
+  bid_radar_list: 'maintenance',
+  bid_radar_rules: 'maintenance',
+  bid_radar_mark: 'maintenance',
+  bid_radar_to_project: 'maintenance',
+  material_retry_pages: 'maintenance',
+  material_extract_docx_images: 'maintenance',
+  habit_diff_propose: 'maintenance',
+  habit_list: 'maintenance',
+  habit_confirm: 'maintenance',
+  courier_track_list: 'maintenance',
+  courier_track_add: 'maintenance',
+  courier_track_update: 'maintenance',
+  checklist_list: 'maintenance',
+  checklist_get: 'maintenance',
 };
 const GROUP_LABELS = {
   maintenance: '管理/维护（设置、自检、版本、额度、事项类型、会话归口、收件渠道）',
@@ -1137,7 +1610,7 @@ async function handleCall(name, args = {}) {
     case 'board_data':
       return ok('ok', boardData(args));
     case 'lawdesk_settings': {
-      const has = args.library_root !== undefined || args.default_lawyer !== undefined || args.category_dirs !== undefined || args.allow_cloud_ocr !== undefined || args.digest_dir !== undefined || args.wechat_tool_dir !== undefined || args.check_update !== undefined || args.court_verify !== undefined || args.mail !== undefined || args.feishu !== undefined || args.tool_profile !== undefined;
+      const has = args.library_root !== undefined || args.default_lawyer !== undefined || args.category_dirs !== undefined || args.allow_cloud_ocr !== undefined || args.digest_dir !== undefined || args.wechat_tool_dir !== undefined || args.check_update !== undefined || args.court_verify !== undefined || args.mail !== undefined || args.feishu !== undefined || args.feishu_calendar !== undefined || args.kb_root !== undefined || args.bid_radar !== undefined || args.tool_profile !== undefined;
       const cfg = has ? store.setConfig(args) : store.getConfig();
       if (args.tool_profile !== undefined) {
         memOverrides.on.clear();
@@ -1686,6 +2159,379 @@ async function handleCall(name, args = {}) {
       return ok(`${enabledNow ? '已打开' : '已关闭'}「${GROUP_LABELS[group]}」${enabledNow ? `：${groupTools(group).join('、')}（若宿主下一轮才刷新工具表，下一轮即可直接调用）` : ''}`, {
         profile: prof, group, enabled: enabledNow, tools: groupTools(group),
       });
+    }
+    // ---- v1.5–v1.8 升级工具实现 ----
+    case 'contract_host_check': {
+      const r = checkContract({ text: args.text, filePath: args.filePath, attachments: args.attachments });
+      return ok(
+        r.ok
+          ? `合同确定性硬核验通过（检查 ${r.summary.checksRun.length} 项，0 处硬错误）`
+          : `合同确定性硬核验检出 ${r.summary.errorCount} 处错误、${r.summary.warningCount} 处提示：\n${r.issues.slice(0, 15).map((i) => `- [${i.category}] ${i.message}（${i.location}）`).join('\n')}`,
+        r,
+      );
+    }
+    case 'delivery_check': {
+      const r = runDeliveryCheck({
+        files: args.files || [],
+        expectedSnippets: args.expectedSnippets,
+        matterDir: args.matterDir,
+        text: args.text,
+      });
+      return ok(
+        r.passed
+          ? `交付前硬闸门通过（核验 ${r.summary.checkedFilesCount} 份文件，0 处阻断错误）`
+          : `交付前硬闸门拦截：发现 ${r.summary.errorCount} 处错误：\n${r.issues.slice(0, 15).map((i) => `- [${i.category}] ${i.message}`).join('\n')}`,
+        r,
+      );
+    }
+    case 'desensitize_pack': {
+      let rawText = args.text;
+      let sourceFile = '';
+      if (!rawText && args.filePath) {
+        const fp = path.resolve(String(args.filePath));
+        if (!fs.existsSync(fp)) throw new store.UserError(`文件不存在：${fp}`);
+        sourceFile = fp;
+        if (/\.docx$/i.test(fp)) {
+          rawText = extractDocxContent(fp).text;
+        } else {
+          rawText = fs.readFileSync(fp, 'utf8');
+        }
+      }
+      if (!rawText || !String(rawText).trim()) throw new store.UserError('缺少待脱敏文本或文件内容为空');
+      const r = desensitizePack({
+        text: rawText,
+        entities: args.entities,
+        vaultId: args.vaultId,
+        autoDetect: args.autoDetect !== false,
+      });
+      return ok(
+        `已完成按需脱敏（vaultId=${r.vaultId}，替换 ${r.replacedCount} 处，映射 ${r.mappingCount} 个实体；残留扫描：${r.residualScan.clean ? '通过' : `发现 ${r.residualScan.leakCount} 处疑似残留`}）`,
+        { ...r, masked: r.maskedText, count: r.replacedCount, sourceFile },
+      );
+    }
+    case 'desensitize_scan': {
+      const r = desensitizeScan({ text: args.text, vaultId: args.vaultId });
+      return ok(
+        r.clean ? `残留扫描通过（vaultId=${r.vaultId}，未发现原文/简称泄露）` : `残留扫描发现 ${r.leakCount} 处疑似泄露：${r.leaks.map((l) => l.matched).join('、')}`,
+        r,
+      );
+    }
+    case 'desensitize_restore': {
+      const r = desensitizeRestore({ text: args.text, vaultId: args.vaultId });
+      return ok(
+        `已完成脱敏还原（vaultId=${r.vaultId}，还原 ${r.replacedCount} 处${r.unresolvedPlaceholders.length ? `；未解析占位符：${r.unresolvedPlaceholders.join('、')}` : ''}）`,
+        { ...r, restored: r.restoredText },
+      );
+    }
+    case 'calendar_feishu_sync': {
+      const cfg = store.getConfig();
+      const fcal = cfg.feishu_calendar || {};
+      const r = await syncDeadlinesToFeishu({
+        projectRef: args.projectRef,
+        calendarId: args.calendarId || fcal.calendar_id || 'primary',
+        dryRun: args.dryRun === true,
+        onClose: args.onClose || fcal.on_close || 'mark',
+      });
+      const s = r.summary;
+      return ok(
+        `${r.dryRun ? '飞书日历同步预演' : '飞书日历同步完成'}：新增 ${s.created}、更新 ${s.updated}、办结标记 ${s.closed}、删除 ${s.deleted}${s.revoked ? `、撤销误同步 ${s.revoked}` : ''}、跳过 ${s.skipped}${s.failed ? `、失败 ${s.failed}` : ''}`,
+        { ...r, created: s.created, updated: s.updated, skipped: s.skipped, closed: s.closed, deleted: s.deleted, revoked: s.revoked },
+      );
+    }
+    case 'calendar_feishu_agenda': {
+      const cfg = store.getConfig();
+      const r = await feishuAgenda({
+        calendarId: args.calendarId || cfg.feishu_calendar?.calendar_id || 'primary',
+        start: args.start,
+        end: args.end,
+      });
+      return ok(r.ok ? `拉取飞书日历议程 ${r.count} 条` : `拉取飞书日历议程失败：${r.error}`, r);
+    }
+    case 'calendar_feishu_status': {
+      const cfg = store.getConfig();
+      const r = await feishuCalendarStatus({
+        calendarId: cfg.feishu_calendar?.calendar_id || 'primary',
+        checkCli: args.checkCli !== false,
+      });
+      return ok(
+        `飞书日历同步状态：已映射 ${r.mappedCount} 条期限；lark-cli ${r.cliAvailable ? `可用（${r.calendars.length} 个日历）` : `不可用（${r.error || '未检测'}）`}`,
+        r,
+      );
+    }
+    case 'kb_status': {
+      const r = kbStatus({ kbRoot: args.kbRoot });
+      return ok(`本地知识库（${r.kbRoot}）：${r.ok ? `共 ${r.wikiPageCount} 篇 wiki 页，已索引 ${r.indexedCount} 篇` : '目录未就绪'}`, r);
+    }
+    case 'kb_index': {
+      const r = kbIndex({ kbRoot: args.kbRoot, force: args.force === true });
+      return ok(
+        r.ok ? `知识库索引完成：共 ${r.total} 篇（新增 ${r.added}、更新 ${r.updated}、跳过 ${r.skipped}、移除 ${r.removed}，耗时 ${r.durationMs}ms）` : `索引失败：${r.error}`,
+        { ...r, indexed: r.total },
+      );
+    }
+    case 'kb_search': {
+      const tags = Array.isArray(args.tags) ? args.tags : (args.tag ? [args.tag] : []);
+      const kbRoot = resolveKbRoot(args.kbRoot);
+      const r = kbSearch({
+        kbRoot,
+        query: args.query || '',
+        category: args.category || '',
+        tags,
+        limit: args.limit || 20,
+      });
+      const results = (r.results || []).map((it) => ({ ...it, path: it.relPath }));
+      return ok(
+        r.ok ? `知识库检索「${r.query || '全部'}」命中 ${r.totalMatched} 篇（返回 ${results.length} 篇，${r.byteSize} B）` : `检索失败：${r.error}`,
+        { ...r, root: kbRoot, total: r.totalMatched, results },
+      );
+    }
+    case 'kb_read': {
+      const target = args.target || args.path || '';
+      const r = kbRead({ kbRoot: args.kbRoot, target, maxChars: args.maxChars });
+      if (!r.ok) return fail(r.error || `读取知识页失败：${target}`);
+      const parts = String(r.relPath || '').split('/');
+      const category = parts.length >= 3 ? parts[1] : 'wiki';
+      const updated = String(r.meta?.updated || r.meta?.created || '');
+      const page = {
+        ...r,
+        path: r.relPath,
+        category,
+        updated,
+        outlinks: (r.outlinks || []).map((o) => o.resolvedTitle || o.target),
+        backlinks: (r.backlinks || []).map((b) => b.title || b.relPath),
+        outlink_details: r.outlinks || [],
+        backlink_details: r.backlinks || [],
+      };
+      return ok(`知识页「${r.title}」（${r.relPath}）`, { ...page, page });
+    }
+    case 'kb_capture': {
+      const r = kbCapture({
+        kbRoot: args.kbRoot,
+        title: args.title,
+        content: args.content,
+        summary: args.summary,
+        targetDir: args.targetDir || args.category || 'sources',
+        tags: args.tags,
+        sources: args.sources,
+        related: args.related,
+        overwrite: args.overwrite === true,
+      });
+      return ok(`已沉淀写入本地知识库：${r.relPath}（index.md=${r.indexUpdated ? '已更新' : '不变'}，log.md=${r.logUpdated ? '已更新' : '不变'}）`, r);
+    }
+    case 'visual_render_timeline': {
+      const html = renderCaseTimelineHtml(args, { outputPath: args.outputPath });
+      const audit = auditZeroOutbound(html);
+      return ok(
+        `已生成零外联事实时间轴 HTML（${html.length} 字符，零外联审计：${audit.pass ? 'PASS' : `FAIL(${audit.violations.length})`}）${args.outputPath ? `\n路径：${args.outputPath}` : ''}`,
+        { ok: audit.pass, outputPath: args.outputPath || '', length: html.length, audit, html: args.outputPath ? undefined : html },
+      );
+    }
+    case 'visual_render_graph': {
+      const html = renderCaseGraphHtml(args, { outputPath: args.outputPath });
+      const audit = auditZeroOutbound(html);
+      return ok(
+        `已生成零外联案件关系图 HTML（${html.length} 字符，零外联审计：${audit.pass ? 'PASS' : `FAIL(${audit.violations.length})`}）${args.outputPath ? `\n路径：${args.outputPath}` : ''}`,
+        { ok: audit.pass, outputPath: args.outputPath || '', length: html.length, audit, html: args.outputPath ? undefined : html },
+      );
+    }
+    case 'visual_read_html': {
+      const target = String(args.path || '').trim();
+      if (!target || !path.isAbsolute(target)) throw new store.UserError('路径无效');
+      const resolved = path.resolve(target);
+      const ext = path.extname(resolved).toLowerCase();
+      if (!['.html', '.htm'].includes(ext)) throw new store.UserError('仅支持预览 .html / .htm 成果文件');
+      const cfg = store.getConfig();
+      const allowedRoots = [cfg.library_root, ...Object.values(cfg.category_dirs || {}), digestDir()]
+        .filter(Boolean).map((r) => path.resolve(r));
+      const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+      const resCmp = cmp(resolved);
+      const okRoot = allowedRoots.some((r) => {
+        const rc = cmp(r);
+        return resCmp === rc || resCmp.startsWith(rc + path.sep);
+      });
+      if (!okRoot) throw new store.UserError('只允许预览案件库或简报产物目录内的 HTML 文件');
+      if (!fs.existsSync(resolved)) throw new store.UserError(`文件不存在：${resolved}`);
+      const html = fs.readFileSync(resolved, 'utf8');
+      const audit = auditZeroOutbound(html);
+      return ok(`已读取 HTML 成果（零外联审计：${audit.pass ? 'PASS' : `检出 ${audit.violations.length} 处外联`}）`, { ok: true, path: resolved, html, audit });
+    }
+    case 'bid_radar_refresh': {
+      const cfg = store.getConfig();
+      const legalOnly = args.legalOnly !== undefined ? Boolean(args.legalOnly) : (cfg.bid_radar?.legal_only !== false);
+      const alphaRegion = args.alphaRegion !== undefined ? String(args.alphaRegion || '').trim() : (cfg.bid_radar?.alpha_region || '');
+      const keywords = Array.isArray(args.keywords) && args.keywords.length
+        ? args.keywords
+        : (cfg.bid_radar?.keywords || undefined);
+      const r = await radarRefresh({
+        sources: args.sources || cfg.bid_radar?.sources || ['dfmc', 'alphalawyer'],
+        keywords,
+        legalOnly,
+        alphaRegion,
+        pageSize: args.pageSize,
+        timeoutMs: args.timeoutMs,
+      });
+      return ok(
+        `招投标雷达刷新完成：原始拉取 ${r.fetched_notices} 条、保留入库 ${r.kept_notices} 条${r.rejected_notices ? `、过滤剔除 ${r.rejected_notices} 条` : ''}、折叠 ${r.folded_groups} 组`,
+        { ...r, added: r.kept_notices, folded: r.folded_groups },
+      );
+    }
+    case 'bid_radar_list': {
+      const cfg = store.getConfig();
+      const legalOnly = args.legalOnly !== undefined ? Boolean(args.legalOnly) : (cfg.bid_radar?.legal_only !== false);
+      const legalKeywords = cfg.bid_radar?.keywords || ['法律', '律师', '诉讼', '顾问', '合规', '知识产权', '尽调'];
+      const r = radarList({
+        status: args.status || '',
+        source: args.source || '',
+        region: args.region || '',
+        procurementMethod: args.procurementMethod || '',
+        deadlineState: args.deadlineState || '',
+        publishDays: Number(args.publishDays || 0),
+        keyword: args.keyword || args.query || '',
+        legalOnly,
+        legalKeywords,
+        minScore: args.minScore ?? null,
+        limit: args.limit || 100,
+      });
+      const rulesList = radarRules({ action: 'list' }).rules || [];
+      const primaryRule = rulesList[0];
+      const uiRules = {
+        keywords: legalKeywords,
+        excludeWords: primaryRule?.exclude_words || [],
+      };
+      const nowMs = Date.now();
+      const notices = (r.notices || []).map((n) => {
+        let days_left = null;
+        if (n.deadline && /^\d{4}-\d{2}-\d{2}/.test(n.deadline)) {
+          days_left = Math.ceil((new Date(`${n.deadline.slice(0, 10)}T23:59:59`).getTime() - nowMs) / 86400000);
+        }
+        return { ...n, days_left };
+      });
+      return ok(`招投标雷达共 ${r.total} 条标讯`, {
+        ...r,
+        notices,
+        rules: uiRules,
+        legal_only: legalOnly,
+        alpha_region: cfg.bid_radar?.alpha_region || '',
+        keywords: legalKeywords,
+      });
+    }
+    case 'bid_radar_rules': {
+      let action = args.action;
+      let rule = args.rule;
+      if (!action && (args.keywords !== undefined || args.regions !== undefined || args.minBudget !== undefined || args.excludeWords !== undefined)) {
+        action = 'upsert';
+        rule = {
+          id: args.id || 'rule-legal-core',
+          name: '核心法律服务标讯',
+          enabled: true,
+          keywords: args.keywords || [],
+          regions: args.regions || [],
+          min_budget: args.minBudget ? Number(args.minBudget) : null,
+          exclude_words: args.excludeWords || [],
+        };
+      }
+      const r = radarRules({ action: action || 'list', rule, id: args.id || '' });
+      return ok(`招投标雷达规则（共 ${r.rules.length} 条）`, r);
+    }
+    case 'bid_radar_mark': {
+      const r = radarMark({ noticeId: args.noticeId || args.id, status: args.status, note: args.note || '' });
+      return ok(`已标记标讯 ${r.notice_id} 为「${args.status}」`, r);
+    }
+    case 'bid_radar_to_project': {
+      const cfg = store.getConfig();
+      const targetRoot = args.targetRoot || (cfg.library_root ? path.join(cfg.library_root, '02招投标与入库') : '');
+      const r = radarToProject({ noticeId: args.noticeId || args.id, projectName: args.projectName || '', targetRoot });
+      const folder = path.basename(r.project_dir);
+      return ok(`已将标讯转为投标项目：${r.project_dir}`, { ...r, folder, project: { name: folder, root: r.project_dir } });
+    }
+    case 'material_retry_pages': {
+      const r = await retryPdfPages(args.pdfPath, args.convertedMdPath, args.pages);
+      return ok(`PDF 单页重试完成：成功 ${r.updatedPages.length} 页、失败 ${r.failedPages.length} 页`, r);
+    }
+    case 'material_extract_docx_images': {
+      const r = await extractDocxImages(args.docxPath, { destDir: args.destDir || '' });
+      return ok(`已提取 .docx 内嵌图片 ${r.count} 张（跳过 ${r.skipped.length} 项）→ ${r.destDir}`, r);
+    }
+    case 'habit_diff_propose': {
+      const readDoc = (fp) => {
+        if (!fp) return '';
+        const p = path.resolve(String(fp));
+        if (!fs.existsSync(p)) return '';
+        return /\.docx$/i.test(p) ? extractDocxContent(p).text : fs.readFileSync(p, 'utf8');
+      };
+      const draftText = args.draftText || readDoc(args.draftPath);
+      const finalText = args.finalText || readDoc(args.finalPath);
+      const r = habitDiffPropose({
+        draftText,
+        finalText,
+        context: args.context || '',
+        maxProposals: args.maxProposals || 3,
+      });
+      const proposals = (r.proposals || []).map((p) => ({ ...p, reason: p.rationale }));
+      return ok(
+        proposals.length ? `提炼出 ${proposals.length} 条律师写作偏好候选` : '未检测到显著可复用改稿差异',
+        { ...r, proposals },
+      );
+    }
+    case 'habit_list': {
+      const r = habitList({ category: args.category, status: args.status || 'confirmed' });
+      const promptBlock = habitPromptBlock({ category: args.category });
+      return ok(`已确认律师习惯 ${r.total} 条`, { ...r, items: r.habits, promptBlock });
+    }
+    case 'habit_confirm': {
+      const r = habitConfirm({ id: args.id, proposal: args.proposal, action: args.action || 'confirm' });
+      return ok(r.action === 'confirm' ? `已确认写入律师习惯库（共 ${r.total} 条）` : `已移除习惯（${r.removed} 条）`, r);
+    }
+    case 'courier_track_list': {
+      const r = courierList({
+        projectId: args.projectId || '',
+        stage: args.stage || '',
+        status: args.status || '',
+        keyword: args.keyword || '',
+      });
+      const items = (r.records || []).map((rec) => ({
+        ...rec,
+        trackingNo: rec.tracking_no,
+        projectId: rec.project_id,
+      }));
+      return ok(`案卷快递记录共 ${r.total} 条`, { ...r, items, couriers: items });
+    }
+    case 'courier_track_add': {
+      const carrierMap = { 顺丰: 'SF', 中通: 'ZTO', 圆通: 'YTO', 申通: 'STO', 韵达: 'YD', 京东: 'JD', 其他: 'OTHER' };
+      const carrier = carrierMap[args.carrier] || args.carrier || '';
+      let projectRoot = '';
+      if (args.projectId) {
+        try { projectRoot = store.resolveProject(args.projectId).root; } catch { /* */ }
+      }
+      const r = courierAdd({
+        projectId: args.projectId || '',
+        projectRoot,
+        carrier,
+        trackingNo: args.trackingNo,
+        stage: args.stage || '其他',
+        recipient: args.recipient || '',
+        address: args.address || '',
+        note: args.note || '',
+      });
+      return ok(`已登记案卷快递：${r.record.carrier_name} ${r.record.tracking_no}`, r);
+    }
+    case 'courier_track_update': {
+      const r = courierUpdate(args.id, {
+        status: args.status,
+        signedBy: args.signedBy,
+        proofNote: args.proofNote,
+        note: args.note,
+      });
+      return ok(`已更新快递记录 ${args.id}（状态：${r.record.status}）`, r);
+    }
+    case 'checklist_list': {
+      const list = listChecklists({ category: args.category || '', keyword: args.keyword || '' });
+      return ok(`谈案快线清单共 ${list.length} 份：${list.map((c) => c.title).join('、')}`, { checklists: list });
+    }
+    case 'checklist_get': {
+      const doc = getChecklist(args.id);
+      if (!doc) return fail(`未找到谈案快线清单：${args.id}`);
+      return ok(`谈案快线清单「${doc.title}」（${doc.sections.length} 个板块）`, { checklist: doc });
     }
     default:
       return fail(`未知工具：${name}`);

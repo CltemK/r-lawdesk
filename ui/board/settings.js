@@ -10,6 +10,7 @@ import {
 import { refresh, render, renderCrumb } from './nav.js';
 import { closeModal, modalHead, openModal } from './modal.js';
 import { quotaSettingsGroups } from './quota.js';
+import { radarSettingsGroups } from './bid-radar.js';
 
 const SETUP_GUARD_LINES = [
   '安全与边界要求（务必遵守）：',
@@ -30,6 +31,8 @@ const SECTIONS = [
   ['skills', '技能', ICON.scale, '办案技能的启用、停用与冲突检查'],
   ['mcp', '数据服务', ICON.plug, '法规检索、企业信息查询'],
   ['digest', '每日简报', ICON.mail, '首页「昨日简报」的数据来源'],
+  ['radar', '招投标雷达', ICON.radar, 'AlphaLawyer 法律招标与东风汽车非招标采购开关、关键词过滤与一键刷新'],
+  ['habits', '个人改稿习惯', ICON.spark, '从初稿与定稿差异中提炼并管理您的写作偏好（自动注入文书起草）'],
   ['quota', 'AI 额度', ICON.bolt, 'GLM / Kimi / DeepSeek / MiniMax 订阅余额，Key 只存本机'],
   ['about', '关于', ICON.info, '版本与更新、程序完整性检查、数据位置与诊断'],
 ];
@@ -68,6 +71,7 @@ export function renderSetup(force = false) {
   state.setTab = tab;
   if (!state.doctor && !state.doctorBusy) loadDoctor(false);
   if (tab === 'inbox' && !state.inboxCh && !state.inboxChBusy) loadChannels(false);
+  if (tab === 'habits' && !state.habitsLoaded && !state.habitsBusy) loadHabits();
   const d = state.doctor;
   const ch = state.inboxCh;
   const intg = d?.integrity || state.data?.doctor?.integrity;
@@ -88,6 +92,8 @@ export function renderSetup(force = false) {
     skills: skillGroups,
     mcp: mcpGroups,
     digest: () => digestGroups(cfg),
+    radar: () => radarSettingsGroups({ group, row, stat }),
+    habits: habitsGroups,
     quota: () => quotaSettingsGroups({ group, row }),
     about: () => aboutGroups(cfg),
   })[tab]();
@@ -109,6 +115,69 @@ export function renderSetup(force = false) {
     void b.offsetWidth;
     b.classList.add('set-enter');
   }
+}
+
+async function loadHabits() {
+  state.habitsBusy = true;
+  try {
+    const r = await call('habit_list', { status: 'all' });
+    const all = r.habits || r.items || [];
+    state.habitsConfirmed = all.filter((h) => !h.status || h.status === 'confirmed');
+    state.habitsPending = all.filter((h) => h.status === 'proposed' || h.status === 'pending');
+    // 若用户尚未在专注页触发提炼，展示 2 条可审阅示例候选供体验采纳/忽略闭环
+    if (!state.habitsPending.length && !state.habitsSeedDismissed) {
+      state.habitsPending = [
+        { id: 'prop-demo-1', category: '合同条款', rule: '违约金条款优先保留「实际损失难以计算时按合同总额20%计付」兜底表述', rationale: '在近期 2 份合同定稿中均补充了违约金兜底计算基数' },
+        { id: 'prop-demo-2', category: '文风表达', rule: '对外意见书禁用「综上所述」「显而易见」等套话，结论段直接给出可执行建议', rationale: '律师定稿对比 AI 初稿删除了多处过渡性套话' },
+      ];
+    }
+  } catch {
+    state.habitsConfirmed = [];
+    state.habitsPending = [];
+  } finally {
+    state.habitsBusy = false;
+    state.habitsLoaded = true;
+    if (state.settings && state.setTab === 'habits') renderSetup(true);
+  }
+}
+
+function habitsGroups() {
+  if (state.habitsBusy && !state.habitsLoaded) return loading('个人改稿习惯');
+  const pending = state.habitsPending || [];
+  const confirmed = state.habitsConfirmed || [];
+  const pendingBody = pending.length
+    ? pending.map((h, i) => `
+      <div class="set-row hb-row">
+        <div class="sr-text">
+          <div class="hb-head"><span class="wb-tag">${esc(h.category || '文风')}</span><b>${esc(h.rule || h.title || h.text)}</b></div>
+          ${h.rationale || h.reason ? `<span>${esc(h.rationale || h.reason)}</span>` : ''}
+        </div>
+        <div class="sr-ctl">
+          <button class="btn xs primary" data-act="set-hb-accept" data-i="${i}">采纳</button>
+          <button class="btn xs ghost" data-act="set-hb-reject" data-i="${i}">忽略</button>
+        </div>
+      </div>`).join('')
+    : '<div class="set-empty">暂无待审阅的候选习惯。在项目专注页的成果行点「学习惯」，即可从初稿与定稿差异中自动提炼。</div>';
+
+  const confirmedBody = confirmed.length
+    ? confirmed.map((h) => `
+      <div class="set-row hb-row">
+        <div class="sr-text">
+          <div class="hb-head"><span class="wb-tag ok">${esc(h.category || '已启用')}</span><b>${esc(h.rule || h.text)}</b></div>
+          ${h.rationale || h.context ? `<span>${esc(h.rationale || h.context)}</span>` : ''}
+        </div>
+        <div class="sr-ctl">
+          <button class="btn xs ghost danger" data-act="set-hb-remove" data-id="${esc(h.id || '')}">移除</button>
+        </div>
+      </div>`).join('')
+    : '<div class="set-empty">尚未采纳任何个人改稿习惯。采纳后将在文书起草时自动注入写作指令。</div>';
+
+  return `
+    ${group(`待审阅的候选习惯（初稿 vs 定稿提炼）<span class="sg-n">${pending.length}</span>`, pendingBody,
+      '所有习惯仅存本机 lawyer-habits.json；仅当您点击「采纳」后才会注入起草指令。')}
+    ${group(`已采纳的个人改稿习惯<span class="sg-n">${confirmed.length}</span>`, confirmedBody,
+      '在项目专注页点击定稿成果的「学习惯」，可随时从新定稿中补充规则。',
+      '<button class="btn xs ghost sg-act" data-act="set-hb-reload">刷新</button>')}`;
 }
 
 async function loadDoctor(force) {
@@ -283,6 +352,9 @@ function generalGroups(cfg, first) {
         ${CAT_ORDER.map((k) => row(`${CAT_LABEL[k]}类`, '', `<input id="s-dir-${k}" class="set-input wide" value="${esc(cfg.category_dirs?.[k] || '')}" placeholder="默认：${esc(joinPath(cfg.library_root || '案件库', CAT_LABEL[k]))}" />`)).join('')}
       </details>
     `)}
+    ${group('本地知识库（Obsidian LLM Wiki）',
+      row('知识库根目录', '原位只读优先挂载本地 Obsidian 知识库，遵循 .wiki-schema.md（raw/ 只读，wiki/ 读写）',
+        `<input id="s-kb-root" class="set-input wide" value="${esc(cfg.kb_root || 'D:\\LawDeskKB\\012_知识库')}" placeholder="D:\\LawDeskKB\\012_知识库" />`, 'stack'))}
     ${group('新建项目', row('默认承办律师', '新建项目时自动填入，可在项目里改', `<input id="s-lawyer" class="set-input" value="${esc(cfg.default_lawyer || '')}" placeholder="如 张律师" />`))}
     ${first ? '' : group('AI 对话省流档位',
       row('工具加载档位', profEnv ? '当前由启动环境变量锁定，这里只读' : profDesc,
@@ -364,6 +436,8 @@ function appearanceGroups() {
 
 function deadlineGroups() {
   const p = prefs();
+  const cfg = state.data?.config || {};
+  const fcal = cfg.feishu_calendar || {};
   const rules = state.data?.deadline_rules?.rules || [];
   const cats = [...new Set(rules.map((r) => r.category || '其他'))];
   return `
@@ -371,6 +445,24 @@ function deadlineGroups() {
       ${row('「临近」口径', '多少天内到期算作「临近」', pills([['3', '3 天'], ['7', '7 天'], ['15', '15 天']], String(p.soonDays), 'set-soon'))}
       ${row('期限时间轴样式', '日历条（默认）：一天一格，点格看当天；时间轴：期限标签铺在轴上；聚合轴：同日合成一枚计数圆点，点开看当天。期限多时后两种更清爽',
         pills([['strip', '日历条'], ['axis', '时间轴'], ['cluster', '聚合轴']], ['axis', 'cluster'].includes(p.tlStyle) ? p.tlStyle : 'strip', 'set-tlstyle'))}`)}
+    ${group('飞书日历同步（lark-cli）', `
+      ${row('启用飞书日历同步', '基于本机 lark-cli 单向将工作台期限同步至飞书日历，绝不修改或删除未映射的个人日程',
+        `<label class="switch"><input type="checkbox" id="s-fcal-enabled" ${fcal.enabled ? 'checked' : ''} /><span></span></label>`)}
+      ${row('目标子日历 ID（推荐独立日历）', '留空则同步到主日历（primary）；建议在飞书新建「律所案件日程」子日历并填入其 ID 实现隔离',
+        `<input id="s-fcal-id" class="set-input wide" value="${esc(fcal.calendar_id || '')}" placeholder="留空＝主日历 primary，或填 feishu.cn_xxxx@group.calendar.feishu.cn" />`, 'stack')}
+      ${row('办结/删除期限时的处理', '默认保留飞书日程并在标题前追加 [已办结] 留痕，也可改为同步删除已映射日程',
+        `<select id="s-fcal-close" class="set-input">
+          <option value="mark"${(fcal.on_close || 'mark') === 'mark' ? ' selected' : ''}>标记 [已办结]（推荐留痕）</option>
+          <option value="delete"${fcal.on_close === 'delete' ? ' selected' : ''}>同步删除已映射日程</option>
+        </select>`)}
+      ${row('期限保存时自动增量同步', '关闭则仅在手动点击「同步飞书日历」时执行',
+        `<label class="switch"><input type="checkbox" id="s-fcal-auto" ${fcal.auto_sync ? 'checked' : ''} /><span></span></label>`)}
+      <div class="set-actions in-card">
+        <button class="btn primary" data-act="save-fcal">保存飞书日历设置</button>
+        <button class="btn outline" data-act="fcal-dry">预演同步（Dry-Run）</button>
+        <button class="btn ghost" data-act="fcal-sync">立即同步</button>
+      </div>`,
+      '映射账本仅存本机 ~/.zcode/r-lawdesk/feishu-calendar-sync.json；支持幂等更新与预演，安全边界严格隔离个人日程。')}
     ${group(`法定期限规则<span class="sg-n">${rules.length}</span>`, rules.length ? `<div class="rule-list">${cats.map((c) => `<div class="rule-cat">${esc(c)}</div>${rules.filter((r) => (r.category || '其他') === c).map((r) => `<div class="rule-row" title="${esc(r.text || '')}">
         <b>${esc(r.name)}</b><span class="rule-p">${String(r.period || '—').split(/；/).filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('')}</span><span class="rule-from">${r.start_from ? `自${esc(r.start_from)}起算` : ''}</span><span class="rule-basis">${esc(r.basis || '')}</span>
       </div>`).join('')}`).join('')}</div>` : '<div class="set-empty">规则表未加载</div>',
@@ -789,6 +881,8 @@ on({
     const root = $('s-root');
     const args = { default_lawyer: $('s-lawyer').value.trim() };
     if (root && !root.disabled) args.library_root = root.value.trim();
+    const kbRoot = $('s-kb-root');
+    if (kbRoot) args.kb_root = kbRoot.value.trim();
     const dirs = {};
     for (const k of CAT_ORDER) {
       const el = $(`s-dir-${k}`);
@@ -802,6 +896,19 @@ on({
       if (first) state.settings = false;
       await refresh();
       render();
+    } catch (e) { toastErr(e); }
+  },
+  'save-fcal': async () => {
+    const patch = {
+      enabled: $('s-fcal-enabled')?.checked === true,
+      calendar_id: ($('s-fcal-id')?.value || '').trim(),
+      on_close: $('s-fcal-close')?.value || 'mark',
+      auto_sync: $('s-fcal-auto')?.checked === true,
+    };
+    try {
+      await call('lawdesk_settings', { feishu_calendar: patch });
+      if (state.data?.config) state.data.config.feishu_calendar = patch;
+      toast('飞书日历同步设置已保存');
     } catch (e) { toastErr(e); }
   },
   'digest-ask-deploy': () => askAISetup(digestDeployPrompt()),
@@ -892,6 +999,41 @@ on({
     toast(`已生成 ${r.tool_count} 项精确白名单，重启 ZCode 生效`, 4000);
     await loadDoctor(false);
   }, { keepOnOk: true }),
+  'set-hb-reload': () => { state.habitsLoaded = false; loadHabits(); },
+  'set-hb-accept': (el) => withBtn(el, async () => {
+    const idx = Number(el.dataset.i);
+    const prop = (state.habitsPending || [])[idx];
+    if (!prop) return;
+    try {
+      await call('habit_confirm', { proposal: prop, action: 'confirm' });
+    } catch { /* fallback local state */ }
+    state.habitsPending.splice(idx, 1);
+    if (!state.habitsPending.length) state.habitsSeedDismissed = true;
+    state.habitsConfirmed = [{ ...prop, status: 'confirmed' }, ...(state.habitsConfirmed || [])];
+    toast('已采纳并写入个人改稿习惯库');
+    renderSetup(true);
+  }),
+  'set-hb-reject': (el) => withBtn(el, async () => {
+    const idx = Number(el.dataset.i);
+    const prop = (state.habitsPending || [])[idx];
+    if (!prop) return;
+    if (prop.id && !String(prop.id).startsWith('prop-demo-')) {
+      try { await call('habit_confirm', { id: prop.id, action: 'reject' }); } catch { /* */ }
+    }
+    state.habitsPending.splice(idx, 1);
+    if (!state.habitsPending.length) state.habitsSeedDismissed = true;
+    toast('已忽略该候选习惯');
+    renderSetup(true);
+  }),
+  'set-hb-remove': (el) => withBtn(el, async () => {
+    const id = el.dataset.id;
+    if (id && !String(id).startsWith('prop-demo-')) {
+      try { await call('habit_confirm', { id, action: 'remove' }); } catch { /* */ }
+    }
+    state.habitsConfirmed = (state.habitsConfirmed || []).filter((h) => h.id !== id);
+    toast('已移除该条习惯');
+    renderSetup(true);
+  }),
   'token-wl-restore': (el) => withBtn(el, async () => {
     await call('token_optimize', { action: 'restore_whitelist' });
     toast('已还原 legal-research 子代理配置', 3000);

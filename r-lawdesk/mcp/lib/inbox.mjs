@@ -220,6 +220,7 @@ export async function feishuInbox({ seenSet = new Set(), courtImpl = courtFetch,
     let r;
     try { r = await courtImpl({ text: it.court.body }); } catch (err) { r = { status: 'error', error: err.message, documents: [] }; }
     meta.court = courtMetaOf(r);
+    meta.subject = [meta.court.court || '法院送达', meta.court.case_number].filter(Boolean).join(' · ');
     const filed = r.collected?.batch || (r.status === 'duplicate' && r.previous?.project);
     meta.status = filed ? 'done' : 'new';
     if (meta.status === 'done') meta.history.push({ at: nowIso(), action: 'court_done' });

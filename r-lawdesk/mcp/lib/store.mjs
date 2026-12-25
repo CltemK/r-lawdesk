@@ -266,6 +266,42 @@ export function getConfig() {
       chat_id: typeof cfg.feishu?.chat_id === 'string' ? cfg.feishu.chat_id : '',
       config_path: typeof cfg.feishu?.config_path === 'string' ? cfg.feishu.config_path : '',
     },
+    // 飞书日历同步（WP-04，基于本机 lark-cli calendar，严格只操作映射账本内的事件）
+    feishu_calendar: {
+      enabled: cfg.feishu_calendar?.enabled === true,
+      calendar_id: typeof cfg.feishu_calendar?.calendar_id === 'string' && cfg.feishu_calendar.calendar_id.trim()
+        ? cfg.feishu_calendar.calendar_id.trim() : 'primary',
+      on_close: cfg.feishu_calendar?.on_close === 'delete' ? 'delete' : 'mark',
+      auto_sync: cfg.feishu_calendar?.auto_sync === true,
+    },
+    // 本地知识库根目录（WP-05，默认 D:\LawDeskKB\012_知识库，可通过 LAWDESK_KB_ROOT 环境变量或配置覆盖）
+    kb_root: process.env.LAWDESK_KB_ROOT || (typeof cfg.kb_root === 'string' && cfg.kb_root.trim() ? cfg.kb_root.trim() : 'D:\\LawDeskKB\\012_知识库'),
+    // 招投标雷达配置（精简双渠道：dfmc / alphalawyer）
+    bid_radar: (() => {
+      const VALID_SOURCES = new Set(['dfmc', 'alphalawyer']);
+      const DEFAULT_KWS = ['法律', '律师', '诉讼', '顾问', '合规', '知识产权', '尽调'];
+      const rawSources = Array.isArray(cfg.bid_radar?.sources) ? cfg.bid_radar.sources : null;
+      let sources;
+      if (!rawSources) {
+        sources = ['dfmc', 'alphalawyer'];
+      } else {
+        const cleaned = [...new Set(rawSources.map((s) => String(s || '').trim()).filter((s) => VALID_SOURCES.has(s)))];
+        // 旧配置只有 ccgp/cebpub/ggzy/custom-rss 时平滑迁移到新双渠道；若用户显式清空 [] 则保留 []
+        sources = rawSources.length > 0 && cleaned.length === 0 ? ['dfmc', 'alphalawyer'] : cleaned;
+      }
+      const rawKws = Array.isArray(cfg.bid_radar?.keywords)
+        ? cfg.bid_radar.keywords.map((s) => String(s || '').trim()).filter(Boolean)
+        : null;
+      return {
+        enabled: cfg.bid_radar?.enabled !== false,
+        sources,
+        legal_only: cfg.bid_radar?.legal_only !== false,
+        alpha_region: typeof cfg.bid_radar?.alpha_region === 'string' ? cfg.bid_radar.alpha_region.trim() : '',
+        keywords: rawKws && rawKws.length ? [...new Set(rawKws)] : DEFAULT_KWS,
+        poll_minutes: Number.isFinite(Number(cfg.bid_radar?.poll_minutes)) ? Math.max(0, Math.min(1440, Math.round(Number(cfg.bid_radar.poll_minutes)))) : 60,
+        rules: cfg.bid_radar?.rules && typeof cfg.bid_radar.rules === 'object' ? cfg.bid_radar.rules : null,
+      };
+    })(),
     // 微信疑似任务：关注的会话（群名/联系人名，包含即算）；auto_clients＝在办项目的客户简称也算关注
     wechat: {
       chats: Array.isArray(cfg.wechat?.chats) ? cfg.wechat.chats.filter((x) => typeof x === 'string' && x.trim()) : [],
@@ -501,6 +537,56 @@ export function setConfig(patch) {
       }
       cur.feishu = next;
     }
+    if (patch.feishu_calendar !== undefined && patch.feishu_calendar && typeof patch.feishu_calendar === 'object') {
+      const next = { enabled: false, calendar_id: 'primary', on_close: 'mark', auto_sync: false, ...(cur.feishu_calendar || {}) };
+      if (patch.feishu_calendar.enabled !== undefined) next.enabled = patch.feishu_calendar.enabled === true;
+      if (patch.feishu_calendar.calendar_id !== undefined) {
+        next.calendar_id = String(patch.feishu_calendar.calendar_id || '').trim() || 'primary';
+      }
+      if (patch.feishu_calendar.on_close !== undefined) {
+        if (!['mark', 'delete'].includes(patch.feishu_calendar.on_close)) {
+          throw new UserError('feishu_calendar.on_close 只能是 mark 或 delete');
+        }
+        next.on_close = patch.feishu_calendar.on_close;
+      }
+      if (patch.feishu_calendar.auto_sync !== undefined) next.auto_sync = patch.feishu_calendar.auto_sync === true;
+      cur.feishu_calendar = next;
+    }
+    if (patch.kb_root !== undefined) {
+      const p = String(patch.kb_root || '').trim();
+      if (p && !path.isAbsolute(p)) throw new UserError(`本地知识库路径必须是绝对路径：${p}`);
+      cur.kb_root = p || 'D:\\LawDeskKB\\012_知识库';
+    }
+    if (patch.bid_radar !== undefined && patch.bid_radar && typeof patch.bid_radar === 'object') {
+      const VALID_SOURCES = new Set(['dfmc', 'alphalawyer']);
+      const DEFAULT_KWS = ['法律', '律师', '诉讼', '顾问', '合规', '知识产权', '尽调'];
+      const prev = cur.bid_radar || {};
+      const next = {
+        enabled: prev.enabled !== false,
+        sources: Array.isArray(prev.sources) ? prev.sources.filter((s) => VALID_SOURCES.has(s)) : ['dfmc', 'alphalawyer'],
+        legal_only: prev.legal_only !== false,
+        alpha_region: typeof prev.alpha_region === 'string' ? prev.alpha_region.trim() : '',
+        keywords: Array.isArray(prev.keywords) && prev.keywords.length ? prev.keywords : DEFAULT_KWS,
+        poll_minutes: Number.isFinite(Number(prev.poll_minutes)) ? prev.poll_minutes : 60,
+        rules: prev.rules ?? null,
+      };
+      if (patch.bid_radar.enabled !== undefined) next.enabled = patch.bid_radar.enabled !== false;
+      if (Array.isArray(patch.bid_radar.sources)) {
+        next.sources = [...new Set(patch.bid_radar.sources.map((s) => String(s || '').trim()).filter((s) => VALID_SOURCES.has(s)))];
+      }
+      if (patch.bid_radar.legal_only !== undefined) next.legal_only = patch.bid_radar.legal_only !== false;
+      if (patch.bid_radar.alpha_region !== undefined) next.alpha_region = String(patch.bid_radar.alpha_region || '').trim();
+      if (Array.isArray(patch.bid_radar.keywords)) {
+        const cleaned = [...new Set(patch.bid_radar.keywords.map((s) => String(s || '').trim()).filter(Boolean))].slice(0, 30);
+        next.keywords = cleaned.length ? cleaned : DEFAULT_KWS;
+      }
+      if (patch.bid_radar.poll_minutes !== undefined) {
+        const pm = Math.round(Number(patch.bid_radar.poll_minutes));
+        if (Number.isFinite(pm) && pm >= 0 && pm <= 1440) next.poll_minutes = pm;
+      }
+      if (patch.bid_radar.rules !== undefined) next.rules = patch.bid_radar.rules;
+      cur.bid_radar = next;
+    }
     if (patch.wechat !== undefined && patch.wechat && typeof patch.wechat === 'object') {
       const next = { chats: [], auto_clients: true, ...(cur.wechat || {}) };
       if (Array.isArray(patch.wechat.chats)) next.chats = [...new Set(patch.wechat.chats.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 200);
@@ -631,13 +717,21 @@ function* walkProjects(dir, depth) {
   }
 }
 
+/** 是否进入日程与飞书日历同步：
+ *  诉讼项目期限全部纳入；非诉讼项目（顾问/专项/其他）只纳入用户手动登记（source='manual'）或已核对条目，
+ *  避免历史 AI 自动写入顾问单位的合同核对日期塞满日程或同步到飞书日历。 */
+export function isScheduleDeadline(category, deadline) {
+  return category === 'litigation' || deadline?.source === 'manual' || Boolean(deadline?.verified);
+}
+
 /** 最近一条未办结期限（state＝已读出的 _case_state.json 内容，读不到传 null）。 */
-function nextDeadline(state) {
+function nextDeadline(state, category) {
   const list = Array.isArray(state?.deadlines) ? state.deadlines : [];
   const t = Date.parse(today());
   let best = null;
   for (const d of list) {
     if ((d.status || 'open') !== 'open' || !d.date) continue;
+    if (category && !isScheduleDeadline(category, d)) continue;
     const ms = Date.parse(d.date);
     if (Number.isNaN(ms)) continue;
     const days = Math.round((ms - t) / 86400000);
@@ -745,7 +839,7 @@ export function projectView(root, matter, libRoot) {
     closed_at: m.closed_at || '',
     root,
     rel: libRoot ? path.relative(libRoot, root) : root,
-    next_deadline: nextDeadline(caseState),
+    next_deadline: nextDeadline(caseState, category),
     deadlines: deadlineViews(caseState),
   };
 }

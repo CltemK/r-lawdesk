@@ -13,6 +13,9 @@ let prevFocus = null;
 const COMMANDS = [
   { id: 'cmd-new', label: '新建项目', icon: ICON.bolt, run: () => document.getElementById('btn-new')?.click() },
   { id: 'cmd-dl', label: '登记期限', icon: CAT_ICON.deadline, act: 'dl-new' },
+  { id: 'cmd-radar', label: '招投标雷达', icon: ICON.radar, run: () => go('radar', {}) },
+  { id: 'cmd-kb', label: '本地知识库', icon: ICON.book, run: () => go('kb', {}) },
+  { id: 'cmd-fcal', label: '同步期限到飞书日历', icon: ICON.calendarSync, act: 'fcal-sync' },
   { id: 'cmd-home', label: '回到看板', icon: ICON.grid, run: () => go('home', {}, { push: false }) },
 ];
 

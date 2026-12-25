@@ -421,15 +421,15 @@ try {
   assert.equal(await page.evaluate(() => window.__ows.length), 0, '案件行点击从不切工作区');
   assert.equal(await page.evaluate(() => window.__prompts), 0, '零确认弹窗');
 
-  // ③′ 看板「正在处理」精确直达当前会话；会话动态不再混入「接下来处理」
+  // ③′ 看板「运行中」精确直达当前会话；会话动态不再混入其他待办分组
   await exitFull();
   await openBoardHome();
-  await boardFrame.waitForSelector('.current-work .current-row', { timeout: 8000 });
-  assert.match(await boardFrame.$eval('.current-work', (e) => e.textContent), /运行中/, '项目运行标记对应会话不在索引时也保留运行中');
-  assert.match(await boardFrame.$eval('.current-work', (e) => e.textContent), /集团/, '正在处理显示所属项目');
-  assert.ok(!/买卖合同|起草答辩状|证据目录/.test(await boardFrame.$eval('.current-work', (e) => e.textContent)), '已完成且已查看的会话不再占正在处理');
-  assert.equal(await boardFrame.$$eval('.recommendations [data-kind="session"]', (e) => e.length), 0, '接下来处理不重复放会话动态');
-  await boardFrame.locator('.current-work .current-row', { hasText: '集团' }).click();
+  await boardFrame.waitForSelector('.pl-group[data-g="running"] .current-row', { timeout: 8000 });
+  assert.match(await boardFrame.$eval('.pl-group[data-g="running"]', (e) => e.textContent), /运行中/, '项目运行标记对应会话不在索引时也保留运行中');
+  assert.match(await boardFrame.$eval('.pl-group[data-g="running"]', (e) => e.textContent), /集团/, '运行中显示所属项目');
+  assert.ok(!/买卖合同|起草答辩状|证据目录/.test(await boardFrame.$eval('.pl-group[data-g="running"]', (e) => e.textContent)), '已完成且已查看的会话不再占运行中');
+  assert.equal(await boardFrame.$$eval('.pl-group:not([data-g="running"]) [data-kind="session"]', (e) => e.length), 0, '其他待办分组不重复放会话动态');
+  await boardFrame.locator('.pl-group[data-g="running"] .current-row', { hasText: '集团' }).click();
   await page.waitForFunction(() => document.getElementById('view').dataset.view === 'task:s_cou', null, { timeout: 6000 });
   await page.waitForFunction(() => !document.getElementById('lawdesk-drawer').classList.contains('open'), null, { timeout: 4000 });
   assert.equal(await page.evaluate(() => window.__prompts), 0, '直通对话零弹窗');
@@ -807,7 +807,7 @@ try {
   await b2.waitForFunction(() => !document.querySelector('.proj-name') && /诉讼/.test(document.querySelector('#crumb')?.textContent || ''), null, { timeout: 8000 });
   assert.ok(await b2.$('.item'), '⑨ 返回落在分类页（不是看板）');
   assert.match(await b2.$eval('.crumb-back', (e) => e.textContent), /看板/, '⑨ 分类页返回键＝看板');
-  assert.match(await litCard.locator('.meta').first().textContent(), /会话/, '⑨ 项目卡 meta 显示最近会话时间');
+  assert.match(await litCard.locator('.crm-c-sess .crm-time').first().textContent(), /\S+/, '⑨ 项目行显示最近会话时间');
   await b2.click('.crumb-back');
   await b2.waitForFunction(() => !!document.querySelector('.hero'), null, { timeout: 8000 });
   // 原生「新建任务」（ZCode 自己的导航按钮）→ 自动收起工作台
