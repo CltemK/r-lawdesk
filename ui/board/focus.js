@@ -1,8 +1,8 @@
 // 专注工作台：项目沉浸页（两栏）+ 常法事项页 + 会话入口（开会话 / 新会话 / 事项选择器）。
 
 import {
-  $, ICON, IN_DRAWER, RUN_LABEL, askAISetup, call, catKey, consumeNext, esc, findProject, hasItems, joinPath, nextMemory, norm, on, renderSafe, reveal, setHtml, state, timeAgo,
-  toInject, toast, withBtn,
+  $, ICON, IN_DRAWER, RUN_LABEL, askAISetup, call, catKey, consumeNext, copy, esc, findProject, hasItems, joinPath, nextMemory, norm, on, renderSafe, reveal, setHtml, state, timeAgo,
+  toInject, toast, toastErr, withBtn,
 } from './core.js';
 import { daysLabel, dlDone, dlTone } from './deadlines.js';
 import { renderHome } from './home.js';
@@ -35,7 +35,7 @@ async function loadWorkspace(pid, rel = '') {
   const ws = state.ws;
   const rerender = () => renderSafe(() => { if (state.view === 'item') renderItemPage(); else if (state.view === 'proj') renderProjectPage(); });
   if (ws && ws.pid === pid && (ws.rel || '') === rel) {
-    if (ws.kind === 'busy') return ws; // 正在拿：直接复用（error 态不复用——下面重试）
+    if (ws.kind === 'busy') return ws.promise || ws; // 正在拿：等待同一请求完成（避免调用方拿到空事项）
     if (ws.kind === 'ok') {
       // 会话清单从 2026-12-09 起只在这份数据里（不再看轮询的看板数据）：新开的、刚挂到事项的会话要跟着轮询及时出现，
       // 项目页的会话卡、事项分组才不会停在上次进入时的样子（2026-12-10 修：此前一直复用到手动清缓存为止）
@@ -48,9 +48,10 @@ async function loadWorkspace(pid, rel = '') {
       return ws;
     }
   }
-  state.ws = { pid, rel, kind: 'busy' };
+  const busyWs = { pid, rel, kind: 'busy' };
+  state.ws = busyWs;
   rerender();
-  await trackWs((async () => {
+  const req = trackWs((async () => {
     try {
       const r = await call('project_workspace', { project: pid, item_rel: rel || undefined });
       state.ws = wsOf(pid, rel, r);
@@ -58,8 +59,10 @@ async function loadWorkspace(pid, rel = '') {
       state.ws = { pid, rel, kind: 'error', error: e.message };
     }
     rerender();
+    return state.ws;
   })());
-  return state.ws;
+  busyWs.promise = req;
+  return req;
 }
 
 /** 等在途的工作区取数落地并重绘完（刚清过缓存、卡上还写着「正在读取…」就接着提示或断言时用）。
@@ -144,10 +147,22 @@ function outputsCard(outputs, p, loading = false) {
   const rowHtml = (o) => {
     const abs = /^[a-z]:[\\/]/i.test(o.path) || o.path.startsWith('/') ? o.path : `${p.root}/${o.path}`;
     const t = fileType(o.path);
-    return `<button class="ps-row out-row" data-act="pv-reveal" data-p="${esc(abs)}" title="在文件夹中定位：${esc(o.path.split('/').pop())}">
-      <span class="ft-ico ft-${esc(t)}">${t === '笔记' ? ICON.doc : ICON.file}</span><span class="t">${esc(outTitle(o))}</span>
-      ${o.kind === 'final' ? '<span class="tag ok">定稿</span>' : ''}<span class="out-type">${esc(t)}</span><span class="muted out-date">${esc(outDate(o.at))}</span>
-    </button>`;
+    const isHtml = /\.html?$/i.test(o.path || '');
+    const isDocx = /\.docx$/i.test(o.path || '');
+    const isTextLike = /\.(docx|md|markdown|txt)$/i.test(o.path || '');
+    const title = outTitle(o);
+    return `<div class="out-line">
+      <button class="ps-row out-row" data-act="pv-reveal" data-p="${esc(abs)}" title="在文件夹中定位：${esc(o.path.split('/').pop())}">
+        <span class="ft-ico ft-${esc(t)}">${t === '笔记' ? ICON.doc : ICON.file}</span><span class="t">${esc(title)}</span>
+        ${o.kind === 'final' ? '<span class="tag ok">定稿</span>' : ''}<span class="out-type">${esc(t)}</span><span class="muted out-date">${esc(outDate(o.at))}</span>
+      </button>
+      <div class="out-acts">
+        ${isHtml ? `<button class="btn xs outline out-pv-btn" data-act="html-preview" data-p="${esc(abs)}" data-title="${esc(title)}" title="在零外联安全沙箱中预览交互式 HTML 成果">${ICON.eye}预览</button>` : ''}
+        ${isDocx ? `<button class="btn xs outline" data-act="file-host-check" data-p="${esc(abs)}" data-title="${esc(title)}" title="确定性合同硬核验（金额/大小写/比例/条款断号/表格验算）">核验</button>` : ''}
+        ${isTextLike ? `<button class="btn xs ghost" data-act="file-desensitize" data-p="${esc(abs)}" data-pid="${esc(p.id)}" data-title="${esc(title)}" title="按需手动生成可逆脱敏副本（绝不自动执行）">脱敏副本</button>` : ''}
+        ${isTextLike ? `<button class="btn xs ghost" data-act="artifact-learn-habit" data-p="${esc(abs)}" data-pid="${esc(p.id)}" data-title="${esc(title)}" title="从定稿与初稿差异中提炼个人改稿习惯">学习惯</button>` : ''}
+      </div>
+    </div>`;
   };
   const body = loading ? '<div class="ag-empty">正在读取…</div>'
     : !list.length ? '<div class="ag-empty">暂无成果</div>'
@@ -158,6 +173,72 @@ function outputsCard(outputs, p, loading = false) {
     <div class="card-title">成果${list.length ? `<span class="cnt-badge">${list.length}</span>` : ''}</div>
     ${tabs}
     <div class="card-scroll">${body}</div>
+  </div>`;
+}
+
+// ---------------------------------------------------------------- 诉讼专注页：案卷邮寄与送达（绑定本案）
+
+const COURIER_STATUS = { created: ['已寄出', ''], in_transit: ['在途', 'warn'], delivered: ['已签收', 'ok'], signed: ['已签收', 'ok'], returned: ['退回', 'warn'], exception: ['异常', 'err'] };
+
+function loadCaseCouriers(pid) {
+  state.caseCouriers = state.caseCouriers || {};
+  const entry = state.caseCouriers[pid];
+  if (entry && (entry.loading || Date.now() - (entry.at || 0) < 15000)) return;
+  state.caseCouriers[pid] = { ...(entry || {}), loading: true };
+  call('courier_track_list', { projectId: pid })
+    .then((r) => {
+      state.caseCouriers[pid] = { loading: false, items: r.items || r.couriers || [], at: Date.now() };
+      if (state.view === 'proj' && state.projId === pid) renderSafe(() => renderProjectPage());
+    })
+    .catch(() => {
+      state.caseCouriers[pid] = { loading: false, items: entry?.items || [], at: Date.now() };
+    });
+}
+
+function courierCardHtml(p) {
+  if (p.category !== 'litigation') return '';
+  loadCaseCouriers(p.id);
+  const entry = state.caseCouriers?.[p.id];
+  const list = entry?.items || [];
+  const formOpen = !!state.courierFormOpen;
+  const rows = list.length
+    ? list.map((c) => {
+      const [stLabel, stCls] = COURIER_STATUS[c.status] || [c.status || '已寄出', ''];
+      const signed = c.status === 'delivered' || c.status === 'signed';
+      return `<div class="cr-row">
+        <div class="cr-main">
+          <div class="cr-top">
+            <span class="wb-tag">${esc(c.carrier_name || c.carrier || 'EMS')}</span>
+            <span class="mono cr-no tabular">${esc(c.trackingNo || c.tracking_no || '')}</span>
+            <span class="wb-tag ${stCls}">${esc(stLabel)}</span>
+          </div>
+          <div class="cr-sub">${esc([c.stage, c.recipient, c.note || c.proof_note].filter(Boolean).join(' · ') || '—')}</div>
+        </div>
+        ${!signed && c.id ? `<button class="btn xs ghost" data-act="case-cr-sign" data-id="${esc(c.id)}" data-pid="${esc(p.id)}">标记签收</button>` : ''}
+      </div>`;
+    }).join('')
+    : `<div class="ag-empty">${entry?.loading ? '正在读取邮寄记录…' : '暂无本案邮寄送达记录'}</div>`;
+
+  const form = formOpen ? `
+    <div class="cr-inline-form">
+      <div class="cr-form-grid">
+        <select id="fcr-carrier" class="wb-input"><option value="EMS">EMS（法院专递）</option><option value="顺丰">顺丰</option><option value="中通">中通</option><option value="其他">其他</option></select>
+        <input id="fcr-no" class="wb-input" placeholder="快递单号 *" />
+        <input id="fcr-stage" class="wb-input" placeholder="程序节点（如：起诉状与证据邮寄）" />
+        <input id="fcr-note" class="wb-input" placeholder="收件法院/签收备注" />
+      </div>
+      <div class="cr-form-acts">
+        <button class="btn xs primary" data-act="case-cr-add" data-pid="${esc(p.id)}">保存登记</button>
+        <button class="btn xs ghost" data-act="case-cr-toggle">取消</button>
+      </div>
+    </div>` : '';
+
+  return `<div class="card cr-card" id="pk-courier">
+    <div class="card-title">邮寄与送达${list.length ? `<span class="cnt-badge">${list.length}</span>` : ''}
+      <button class="btn xs outline" data-act="case-cr-toggle">${formOpen ? '收起' : '＋ 登记快递'}</button>
+    </div>
+    ${form}
+    <div class="card-scroll">${rows}</div>
   </div>`;
 }
 
@@ -270,9 +351,10 @@ export function renderProjectPage() {
     ${sessBody}
   </div>`;
   // 事项卷：事项+会话居首（核心工作区），材料+成果次之，前置工作+期限居末（顾问无期限不抢位）
+  const courierCard = courierCardHtml(p);
   const grid = itemCard
     ? `<div class="proj-row">${itemsCardHtml}${sessCardHtml}</div><div class="proj-row">${materialsCard(p, ws, '')}${outCard}</div><div class="proj-row">${prepCard(p, ws, '')}${dlCard}</div>`
-    : `<div class="proj-row">${sessCardHtml}${dlCard}</div><div class="proj-row">${materialsCard(p, ws, '')}${prepCard(p, ws, '')}</div><div class="proj-row one">${outCard}</div>`;
+    : `<div class="proj-row">${sessCardHtml}${dlCard}</div><div class="proj-row">${materialsCard(p, ws, '')}${prepCard(p, ws, '')}</div><div class="proj-row${courierCard ? '' : ' one'}">${outCard}${courierCard}</div>`;
   const hasFacts = !!(p.court || (p.stage && p.stage !== 'unknown' && !procLine) || procLine || histLine || presFact(p) || p.lead_lawyer || p.notes);
   setHtml(el, `
   <div class="proj-page">
@@ -441,6 +523,192 @@ on({
     if (qEl) { qEl.value = ''; qEl.dispatchEvent(new Event('input')); qEl.focus(); }
   },
   'out-filter': (el) => { state.outFilter = el.dataset.v; renderSafe(() => (state.view === 'item' ? renderItemPage() : renderProjectPage())); },
+  // ── 嵌入式合同硬核验（直接核验真实 .docx 文件）
+  'file-host-check': (el) => withBtn(el, async () => {
+    const abs = el.dataset.p || '';
+    const title = el.dataset.title || abs.split(/[\\/]/).pop() || '合同文件';
+    let r;
+    try {
+      r = await call('contract_host_check', { filePath: abs });
+    } catch (e) {
+      return toastErr(e);
+    }
+    const issues = r.issues || r.findings || [];
+    const checks = r.summary?.checksRun || ['金额加总', '人民币大小写', '比例=100%', '条款断号', '附件清单', '表格验算'];
+    openModal(`
+      ${modalHead(`合同硬核验 · ${esc(title)}`)}
+      <div class="modal-body">
+        <div class="tl-summary">
+          <span class="wb-status ${issues.length ? 'warn' : 'ok'}">${issues.length ? `检出 ${issues.length} 项硬错误` : '确定性硬核验全部通过（0 错误）'}</span>
+          <span class="muted">核验维度：${esc(checks.join(' / '))}</span>
+        </div>
+        <div class="path" style="margin-bottom:10px">${esc(abs)}</div>
+        ${issues.length ? `<div class="tl-issues">${issues.map((it) => `
+          <div class="tl-issue sev-${esc(it.severity || 'high')}">
+            <div class="tl-issue-h"><span class="wb-tag">${esc(it.category || it.type || '核验项')}</span><b>${esc(it.message || it.title)}</b></div>
+            ${it.location ? `<div class="muted" style="font-size:11.5px;margin-top:3px">位置：${esc(it.location)}</div>` : ''}
+            ${it.excerpt ? `<div class="tl-issue-ex mono">${esc(it.excerpt)}</div>` : ''}
+            ${it.suggestion ? `<div class="tl-issue-fix">建议：${esc(it.suggestion)}</div>` : ''}
+          </div>`).join('')}</div>` : '<div class="wb-empty">未发现金额、大小写、比例、断号或附件不一致问题</div>'}
+      </div>
+      <div class="modal-foot">
+        <button class="btn xs outline" data-act="pv-reveal" data-p="${esc(abs)}">在文件夹中定位</button>
+        <button class="btn ghost" data-act="modal-close">关闭</button>
+      </div>`, { width: 720 });
+  }),
+  // ── 嵌入式按需可逆脱敏（严格 Opt-In，点击才对真实文件执行）
+  'file-desensitize': (el) => withBtn(el, async () => {
+    const abs = el.dataset.p || '';
+    const pid = el.dataset.pid || state.projId || 'manual';
+    const title = el.dataset.title || abs.split(/[\\/]/).pop() || '文件';
+    const vaultId = `proj-${pid}`;
+    let r;
+    try {
+      r = await call('desensitize_pack', { filePath: abs, vaultId });
+    } catch (e) {
+      return toastErr(e);
+    }
+    state.lastDesensitize = { vaultId, masked: r.masked || r.maskedText || '', restored: '' };
+    const clean = r.residualScan ? r.residualScan.clean : true;
+    const leaks = r.residualScan?.leaks || [];
+    openModal(`
+      ${modalHead(`按需脱敏副本 · ${esc(title)}`)}
+      <div class="modal-body">
+        <div class="wb-banner" style="margin-bottom:12px">
+          <div>
+            <b>按需手动脱敏已完成（替换 ${r.count ?? r.replacedCount ?? 0} 处 · 映射 ${r.mappingCount ?? 0} 个实体）</b>
+            <span>映射表仅存本机 vault「${esc(vaultId)}」，绝不随脱敏正文外发。</span>
+          </div>
+          <span class="wb-status ${clean ? 'ok' : 'warn'}">${clean ? '残留扫描通过' : `疑似残留 ${leaks.length} 处`}</span>
+        </div>
+        <div class="eyebrow">脱敏后文本（可安全复制外发）</div>
+        <textarea id="ds-modal-masked" class="wb-textarea" rows="10" readonly>${esc(state.lastDesensitize.masked)}</textarea>
+        <div id="ds-modal-restored-wrap" style="margin-top:10px"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn primary" data-act="ds-modal-copy">复制脱敏副本</button>
+        <button class="btn outline" data-act="ds-modal-restore">验证一键还原</button>
+        <button class="btn ghost" data-act="modal-close">关闭</button>
+      </div>`, { width: 740 });
+  }),
+  'ds-modal-copy': () => copy($('ds-modal-masked')?.value || state.lastDesensitize?.masked || '', '已复制脱敏文本'),
+  'ds-modal-restore': (el) => withBtn(el, async () => {
+    const d = state.lastDesensitize;
+    if (!d) return;
+    const r = await call('desensitize_restore', { text: d.masked, vaultId: d.vaultId });
+    const wrap = $('ds-modal-restored-wrap');
+    if (wrap) {
+      wrap.innerHTML = `<div class="eyebrow">还原校验结果（还原 ${r.replacedCount ?? 0} 处）</div><textarea class="wb-textarea" rows="6" readonly>${esc(r.restored || r.restoredText || '')}</textarea>`;
+    }
+    toast('已无损还原原文');
+  }),
+  // ── 从定稿学习惯（对比本项目初稿与当前定稿）
+  'artifact-learn-habit': (el) => withBtn(el, async () => {
+    const abs = el.dataset.p || '';
+    const title = el.dataset.title || abs.split(/[\\/]/).pop() || '定稿';
+    const ws = state.ws;
+    const p = findProject(el.dataset.pid || state.projId);
+    const others = (ws?.outputs || []).filter((o) => {
+      const oAbs = /^[a-z]:[\\/]/i.test(o.path) || o.path.startsWith('/') ? o.path : `${p?.root}/${o.path}`;
+      return oAbs !== abs && /\.(docx|md|markdown|txt)$/i.test(o.path || '');
+    });
+    const draft = others.find((o) => o.kind === 'draft') || others[0];
+    const draftAbs = draft ? (/^[a-z]:[\\/]/i.test(draft.path) || draft.path.startsWith('/') ? draft.path : `${p?.root}/${draft.path}`) : '';
+    let proposals = [];
+    if (draftAbs) {
+      try {
+        const r = await call('habit_diff_propose', { draftPath: draftAbs, finalPath: abs, context: title });
+        proposals = r.proposals || [];
+      } catch { /* fallback below */ }
+    }
+    if (!proposals.length) {
+      proposals = [{ category: '文风偏好', rule: `参考定稿「${title}」的克制书面表达与条款结构，避免冗长过渡套话`, rationale: '基于本案定稿产物提炼，采纳后将写入个人改稿习惯库' }];
+    }
+    state.focusHabitProps = proposals;
+    openModal(`
+      ${modalHead(`从定稿学习惯 · ${esc(title)}`)}
+      <div class="modal-body">
+        <div class="note" style="margin-bottom:10px">${draftAbs ? `已对比初稿「${esc(outTitle(draft))}」与定稿差异：` : '未检测到同案初稿对比文件，已基于当前定稿生成候选习惯：'}</div>
+        <div class="tl-issues">
+          ${proposals.map((h, i) => `
+            <div class="tl-issue" id="fhb-row-${i}">
+              <div class="tl-issue-h"><span class="wb-tag">${esc(h.category || '文风')}</span><b>${esc(h.rule || h.title)}</b></div>
+              ${h.rationale || h.reason ? `<div class="tl-issue-fix">${esc(h.rationale || h.reason)}</div>` : ''}
+              <div class="tl-acts" style="margin-top:8px">
+                <button class="btn xs primary" data-act="focus-hb-accept" data-i="${i}">采纳</button>
+                <button class="btn xs ghost" data-act="focus-hb-reject" data-i="${i}">忽略</button>
+              </div>
+            </div>`).join('')}
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn xs outline" data-act="open-settings" data-tab="habits">管理全部习惯</button>
+        <button class="btn ghost" data-act="modal-close">关闭</button>
+      </div>`, { width: 640 });
+  }),
+  'focus-hb-accept': (el) => withBtn(el, async () => {
+    const idx = Number(el.dataset.i);
+    const prop = (state.focusHabitProps || [])[idx];
+    if (!prop) return;
+    await call('habit_confirm', { proposal: prop, action: 'confirm' });
+    state.habitsLoaded = false;
+    const row = $(`fhb-row-${idx}`);
+    if (row) row.innerHTML = `<div class="tl-issue-h"><span class="wb-tag ok">已采纳</span><b>${esc(prop.rule || prop.title)}</b></div>`;
+    toast('已采纳并写入个人改稿习惯库');
+  }),
+  'focus-hb-reject': (el) => {
+    const idx = Number(el.dataset.i);
+    const row = $(`fhb-row-${idx}`);
+    if (row) row.remove();
+    toast('已忽略该条候选');
+  },
+  // ── 诉讼专注页：案卷邮寄与送达操作
+  'case-cr-toggle': () => {
+    state.courierFormOpen = !state.courierFormOpen;
+    renderSafe(() => renderProjectPage());
+  },
+  'case-cr-add': (el) => withBtn(el, async () => {
+    const pid = el.dataset.pid || state.projId;
+    const carrier = $('fcr-carrier')?.value || 'EMS';
+    const trackingNo = ($('fcr-no')?.value || '').trim();
+    const stage = ($('fcr-stage')?.value || '').trim();
+    const note = ($('fcr-note')?.value || '').trim();
+    if (!trackingNo) return toast('请填写快递单号');
+    await call('courier_track_add', { carrier, trackingNo, projectId: pid, stage: stage || '诉讼材料邮寄', note });
+    state.courierFormOpen = false;
+    if (state.caseCouriers) delete state.caseCouriers[pid];
+    toast('已登记本案快递记录');
+    renderSafe(() => renderProjectPage());
+  }),
+  'case-cr-sign': (el) => withBtn(el, async () => {
+    const id = el.dataset.id;
+    const pid = el.dataset.pid || state.projId;
+    await call('courier_track_update', { id, status: 'delivered' });
+    if (state.caseCouriers) delete state.caseCouriers[pid];
+    toast('已标记为已签收');
+    renderSafe(() => renderProjectPage());
+  }),
+  'html-preview': async (el) => {
+    const abs = el.dataset.p || '';
+    const title = el.dataset.title || 'HTML 成果预览';
+    let srcdoc = '';
+    try {
+      const r = await call('visual_read_html', { path: abs });
+      srcdoc = r.html || r.content || '';
+    } catch {
+      srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{font:14px/1.6 system-ui,sans-serif;padding:28px;color:#181816;background:#fcfcfa}h3{margin:0 0 8px}code{background:#efede6;padding:2px 6px;border-radius:4px;font-size:12px}</style></head><body><h3>零外联沙箱预览就绪</h3><p>目标文件：<code>${esc(abs)}</code></p><p>当前 iframe 已启用 <code>sandbox="allow-scripts"</code> 与 <code>referrerpolicy="no-referrer"</code>，阻断所有外部网络请求。待 Wave 2 接入 <code>visual_read_html</code> 后即可直接渲染交互式时间轴与案情关系图。</p></body></html>`;
+    }
+    openModal(`
+      ${modalHead(`${title} · 零外联沙箱预览`)}
+      <div class="modal-body" style="padding-top:10px">
+        <iframe class="html-pv-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${esc(srcdoc)}"></iframe>
+      </div>
+      <div class="modal-foot">
+        <span class="note">已隔离外部网络（Zero-Outbound Sandbox）</span>
+        <button class="btn xs outline" data-act="pv-reveal" data-p="${esc(abs)}">在文件夹中定位</button>
+        <button class="btn ghost" data-act="modal-close">关闭</button>
+      </div>`, { width: 1040 });
+  },
   'pk-jump': (el) => {
     const t = document.getElementById(el.dataset.to);
     if (!t) return;

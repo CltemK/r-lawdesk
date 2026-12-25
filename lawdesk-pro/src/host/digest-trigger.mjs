@@ -130,21 +130,44 @@ function findCli() {
   return { error: '找不到无头 CLI（可用 LAWDESK_ZCODE_CLI 指到 zcode.cjs）' };
 }
 
-/** 盯产物：出了 PNG 置 done；超时置 timeout（进程不被杀，慢就让它慢慢跑完）。 */
-function watchCompletion(log, mod) {
+/** 盯产物与子进程：出了今日产物或子进程退出即收口，不再干等 45 分钟导致一直显示「生成中」。 */
+function watchCompletion(log, mod, { child = null, pid = null, force = false } = {}) {
   if (watchTimer) clearInterval(watchTimer);
   const t0 = Date.now();
-  watchTimer = setInterval(() => {
+  let settled = false;
+  const stop = () => {
+    settled = true;
+    if (watchTimer) { clearInterval(watchTimer); watchTimer = null; }
+  };
+  const onExit = (code = null) => {
+    if (settled) return;
+    stop();
     try {
       const d = mod.digestInfo();
       if (d.today_done) {
-        mod.updateDigestState({ phase: 'done', finished_at: Date.now() });
+        mod.updateDigestState({ phase: 'done', finished_at: Date.now(), error: '' });
+        log('简报进程已结束，今日产物已就绪');
+      } else {
+        const msg = code ? `简报进程异常退出（code ${code}）` : '简报进程已退出但未生成今日产物';
+        mod.updateDigestState({ phase: 'error', finished_at: Date.now(), error: msg });
+        log(`简报未生成今日产物：${msg}`);
+      }
+    } catch { /* */ }
+  };
+  child?.once?.('exit', (code) => onExit(code));
+  watchTimer = setInterval(() => {
+    if (settled) return;
+    try {
+      if (pid && runAlive(pid) === false) { onExit(null); return; }
+      const d = mod.digestInfo();
+      if (!force && d.today_done) {
+        stop();
+        mod.updateDigestState({ phase: 'done', finished_at: Date.now(), error: '' });
         log('简报产物已出，触发流程结束');
-        clearInterval(watchTimer); watchTimer = null;
       } else if (Date.now() - t0 > RUN_TIMEOUT_MS) {
+        stop();
         mod.updateDigestState({ phase: 'timeout' });
         log('简报 45 分钟未出产物（进程仍在跑，不再盯）');
-        clearInterval(watchTimer); watchTimer = null;
       }
     } catch { /* 扫描失败下轮再试 */ }
   }, WATCH_MS);
@@ -213,6 +236,7 @@ export async function maybeTriggerDailyDigest({ log = () => {}, force = false, d
   env.ZCODE_DATA_BASE_DIR = path.dirname(path.dirname(auto.dbFile));
 
   const stamp = new Date().toISOString();
+  let child = null;
   let pid = null;
   const fd = fs.openSync(LOG_FILE(), 'a');
   fs.writeSync(fd, `\n===== ${stamp} 首开触发 ${auto.row.title} =====\n`);
@@ -220,12 +244,12 @@ export async function maybeTriggerDailyDigest({ log = () => {}, force = false, d
     const argv = cli.isCjs
       ? [process.execPath, cli.exe, '--prompt', auto.row.prompt, '--cwd', auto.row.workspace_path, '--mode', plan.mode, '--json']
       : [cli.exe, '--prompt', auto.row.prompt, '--cwd', auto.row.workspace_path, '--mode', plan.mode, '--json'];
-    const child = spawn(argv[0], argv.slice(1), { detached: true, stdio: ['ignore', fd, fd], windowsHide: true, env });
+    child = spawn(argv[0], argv.slice(1), { detached: true, stdio: ['ignore', fd, fd], windowsHide: true, env });
     pid = child.pid;
     child.unref();
   } finally { try { fs.closeSync(fd); } catch { /* */ } }
   updateDigestState({ last_trigger: today, phase: 'running', started_at: Date.now(), pid, error: '' });
-  watchCompletion(log, { digestInfo, updateDigestState });
+  watchCompletion(log, { digestInfo, updateDigestState }, { child, pid, force });
   log(`已触发无头简报任务（工作区 ${auto.row.workspace_path}），日志 ${LOG_FILE()}`);
   return { action: 'triggered', ...plan };
 }

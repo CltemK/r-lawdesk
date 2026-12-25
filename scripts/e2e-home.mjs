@@ -243,9 +243,9 @@ try {
   await f.click('[data-act="create"]');
   await f.waitForFunction(() => /已新建/.test(document.querySelector('#modal-root .modal-head')?.textContent || ''), null, { timeout: 10000 });
   await f.click('#modal-root .modal-head [data-act="modal-close"]');
-  await f.waitForSelector('.recommendations .rec-row:has-text("推荐入口回归项目")', { timeout: 10000 });
-  assert.match(await f.$eval('.recommendations .rec-row:has-text("推荐入口回归项目")', (e) => e.textContent), /新建项目/, '推荐说明来自新建操作');
-  await f.click('.recommendations .rec-row:has-text("推荐入口回归项目")');
+  await f.waitForSelector('.bx-work .pl-row.rec-row:has-text("推荐入口回归项目")', { timeout: 10000 });
+  assert.match(await f.$eval('.bx-work .pl-row.rec-row:has-text("推荐入口回归项目")', (e) => e.textContent), /新建项目/, '推荐说明来自新建操作');
+  await f.click('.bx-work .pl-row.rec-row:has-text("推荐入口回归项目")');
   await f.waitForSelector('.proj-name', { timeout: 8000 });
   assert.match(await f.$eval('.proj-name', (e) => e.textContent), /推荐入口回归项目/, '推荐行一键进入项目');
 
@@ -270,7 +270,9 @@ try {
   await f.waitForFunction(() => /改名/.test(document.querySelector('#crumb .ct-main')?.textContent || ''), null, { timeout: 8000 });
   assert.match(await f.$eval('#toast', (e) => e.textContent), /名称 → 推荐入口回归项目（改名）/, '保存提示说清改了什么');
 
-  // ⑦ 长列表限高内滚：保留全部条目，不挤占日历；标题固定在滚动体外（.live-scroll），行永远滚不进标题区
+  // ⑦ 长列表分组折叠 + 展开后外层主栏内滚：宽屏下默认仅展示 3 条不挤占日程与额度条，展开后可滚动查看全部 20 条
+  await page.evaluate(() => { document.getElementById('wrap').style.width = '1180px'; });
+  await f.waitForFunction(() => matchMedia('(min-width: 1080px)').matches, null, { timeout: 3000 });
   await f.click('#crumb [data-act="go-back"]');
   await f.waitForSelector('.hero');
   await f.evaluate((pid) => {
@@ -278,12 +280,14 @@ try {
     const rows = Array.from({ length: 20 }, (_, i) => ({ pid, rel: `03_日常咨询/2611${String(i).padStart(2, '0')}_待处理事项${i}`, kind: 'item', at }));
     localStorage.setItem('lawdesk.next.v1', JSON.stringify(rows));
   }, couPid);
-  await f.waitForFunction(() => document.querySelectorAll('.recommendations .rec-row').length >= 20, null, { timeout: 12000 });
-  const scrollSel = '.recommendations .live-scroll';
+  await f.waitForSelector('.pl-group[data-g="other"] [data-act="home-more"]', { timeout: 12000 });
+  assert.equal(await f.$$eval('.pl-group[data-g="other"] .rec-row', (e) => e.length), 3, '默认折叠仅显示 3 条');
+  await f.click('.pl-group[data-g="other"] [data-act="home-more"]');
+  await f.waitForFunction(() => document.querySelectorAll('.pl-group[data-g="other"] .rec-row').length >= 20, null, { timeout: 8000 });
+  const scrollSel = '.bx-main-col';
   const scroll = await f.$eval(scrollSel, (e) => ({ height: e.clientHeight, content: e.scrollHeight, overflow: getComputedStyle(e).overflowY }));
-  assert.ok(scroll.content > scroll.height && scroll.height <= 196, `接下来处理限高内滚：${JSON.stringify(scroll)}`);
-  assert.equal(scroll.overflow, 'auto', '处理列表启用内部滚动');
-  assert.notEqual(await f.$eval('.recommendations .card-title', (e) => getComputedStyle(e).position), 'sticky', '标题固定在滚动容器外（根治滚动文字压过标题）');
+  assert.ok(scroll.content > scroll.height && scroll.height <= 500, `分组主栏限高内滚：${JSON.stringify(scroll)}`);
+  assert.equal(scroll.overflow, 'auto', '分组主栏启用内部滚动');
   await f.locator(scrollSel).hover();
   await page.mouse.wheel(0, 300);
   await f.waitForTimeout(300);

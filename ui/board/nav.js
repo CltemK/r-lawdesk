@@ -10,9 +10,11 @@ import { closeModal, modalOpen } from './modal.js';
 import { renderItemPage, renderProjectPage } from './focus.js';
 import { renderHome } from './home.js';
 import { openIntake, pokeIntake, renderIntakeTab } from './intake.js';
+import { renderKbView } from './kb.js';
 import { noticeDrafts } from './mail.js';
 import { noticePreps } from './prep.js';
 import { filtered, renderProjectList, renderProjectsTab } from './projects.js';
+import { renderRadarView } from './bid-radar.js';
 import { renderSetup } from './settings.js';
 
 export async function refresh({ quiet = false, force = false } = {}) {
@@ -35,6 +37,7 @@ export async function refresh({ quiet = false, force = false } = {}) {
       return;
     }
     if (state.settings) return;
+    if (state.view === 'kb' || state.view === 'radar') return;
     if (state.view === 'item') { if (!isTyping()) renderItemPage(); return; }
     if (state.view === 'proj') { if (!isTyping()) renderProjectPage(); return; }
     if (state.view === 'home') { if (!state.calDay) state.calDay = todayStr(); renderHome(); return; }
@@ -56,6 +59,8 @@ export function render() {
   if (!state.data?.configured) return renderSetup();
   if (state.settings) return renderSetup(true);
   saveLocation(); // 每次渲染顺手记位置（没变不写）：覆盖 go/goBack 之外直接改 state 的入口
+  if (state.view === 'kb') return renderKbView();
+  if (state.view === 'radar') return renderRadarView();
   if (state.view === 'item') return renderItemPage();
   if (state.view === 'proj') return renderProjectPage();
   if (state.view === 'home') return renderHome();
@@ -231,74 +236,96 @@ function backLabel() {
   return '看板';
 }
 
-/** 头部左侧：首页＝品牌；分类/项目/事项页＝面包屑「‹ 上一页 / 当前页」（0.4.24 起按导航栈回退，
- *  文案跟随实际去向）；设置页＝「‹ 返回 / 设置」（叠加态不走栈）。diff 渲染保节点稳定。 */
+/** 头部左侧：简洁原生应用面包屑（‹ 上一页 / 当前页 + 克制元信息）。 */
 export function renderCrumb() {
   const el = $('crumb');
   if (!el) return;
-  // Atlas v2 页头：左＝小灰字说明行（含返回）+ 大号细体标题；窄屏（无图标栏）时左侧补品牌方块
-  const logo = '<span class="brand-mark crumb-logo">R</span>';
-  const title = (meta, main, tip = '') => `${logo}<div class="crumb-title"><span class="ct-meta">${meta}</span><b class="ct-main crumb-cur${tip ? ' proj-crumb' : ''}"${tip ? ` title="${esc(tip)}"` : ''}>${main}</b></div>`;
+  const logo = '<span class="brand-mark crumb-logo">案</span>';
   const back = (to = '') => {
     const label = backLabel();
-    return `<button class="crumb-back" data-act="go-back"${to ? ` data-to="${to}"` : ''} title="返回${esc(label)}">‹ ${esc(label)}</button>`;
+    return `<button class="crumb-back" data-act="go-back"${to ? ` data-to="${to}"` : ''} title="返回${esc(label)}">‹ ${esc(label)}</button><span class="crumb-sep">/</span>`;
   };
   const projects = state.data?.projects || [];
   let html;
   if (state.settings) {
-    html = title('<button class="crumb-back" data-act="close-settings" title="返回">‹ 返回</button>', '设置');
+    html = `${logo}<div class="crumb-title"><button class="crumb-back" data-act="close-settings" title="返回">‹ 返回</button><span class="crumb-sep">/</span><b class="ct-main crumb-cur">设置</b></div>`;
+  } else if (state.view === 'kb' && state.data?.configured) {
+    html = `${logo}<div class="crumb-title">${back()}<b class="ct-main crumb-cur">本地知识库</b></div>`;
+  } else if (state.view === 'radar' && state.data?.configured) {
+    html = `${logo}<div class="crumb-title">${back()}<b class="ct-main crumb-cur">招投标雷达</b></div>`;
   } else if (state.view === 'cat' && state.data?.configured) {
-    html = title(`${back()}`, CAT_LABEL[state.cat]);
+    const activeN = projects.filter((p) => catKey(p.category) === state.cat && p.status === 'active').length;
+    html = `${logo}<div class="crumb-title">${back()}<span class="cat-dot" style="background:var(--cat-${state.cat})"></span><b class="ct-main crumb-cur">${CAT_LABEL[state.cat]}</b><span class="ct-meta tabular">${activeN} 在办</span></div>`;
   } else if (state.view === 'item' && state.data?.configured) {
     const p = findProject(state.projId);
-    html = title(`${back('proj')}<span>${esc(p?.name || '')}</span>`, esc(itemLabel(state.itemRel)), state.itemRel);
+    html = `${logo}<div class="crumb-title">${back('proj')}<span class="ct-parent" title="${esc(p?.name || '')}">${esc(p?.name || '')}</span><span class="crumb-sep">/</span><b class="ct-main crumb-cur proj-crumb" title="${esc(state.itemRel)}">${esc(itemLabel(state.itemRel))}</b></div>`;
   } else if (state.view === 'proj' && state.data?.configured) {
     const p = findProject(state.projId);
-    html = title(`${back()}`, esc(p?.name || '项目'), p?.name || '');
+    html = `${logo}<div class="crumb-title">${back()}<span class="cat-dot" style="background:var(--cat-${catKey(p?.category)})"></span><b class="ct-main crumb-cur proj-crumb" title="${esc(p?.name || '')}">${esc(p?.name || '项目')}</b></div>`;
   } else if (state.data?.configured) {
     const now = new Date();
     const t = todayStr();
-    html = title('', `${Number(t.slice(5, 7))}月${Number(t.slice(8, 10))}日 · 周${'日一二三四五六'[now.getDay()]}`);
+    html = `${logo}<div class="crumb-title"><b class="ct-main crumb-cur">概览看板</b><span class="ct-meta tabular">${Number(t.slice(5, 7))}月${Number(t.slice(8, 10))}日 周${'日一二三四五六'[now.getDay()]}</span></div>`;
   } else {
-    html = `${logo}<b class="brand-name">律所工作台</b>`;
+    html = `${logo}<b class="brand-name">律所案台</b>`;
   }
   setHtml(el, html);
   renderRail();
 }
 
-/** 左侧图标栏（宽屏）：看板 / 四分类 / 设置。节点只建一次，之后只切类名——激活态过渡不被重建打断。 */
-const RAIL_ITEMS = [['home', '看板'], ['litigation'], ['counsel'], ['special'], ['other']];
+/** 左侧结构化桌面导航栏（220px，对标 Twenty NavigationDrawer + Plane Sidebar）。 */
 export function renderRail() {
   const el = $('rail');
   if (!el) return;
   if (!el.dataset.built) {
     el.dataset.built = '1';
-    el.innerHTML = `<button class="rail-logo" data-act="go-home" title="回看板">R</button>
-      <div class="rail-group">${RAIL_ITEMS.map(([k, label]) => k === 'home'
-        ? `<button class="rail-btn" data-k="home" data-act="go-home" title="${label}" aria-label="${label}">${ICON.grid}<i class="rb-dot"></i></button>`
-        : `<button class="rail-btn" data-k="${k}" data-act="go-cat" data-cat="${k}" title="${CAT_LABEL[k]}" aria-label="${CAT_LABEL[k]}" style="--tc:var(--cat-${k})">${CAT_ICON[k]}<i class="rb-dot"></i></button>`).join('')}
-        <span class="rail-ind"></span></div>
-      <div class="rail-foot"><button class="rail-btn" data-k="settings" data-act="rail-settings" title="设置" aria-label="设置">${ICON.gear}<i class="rb-dot"></i></button></div>`;
+    el.innerHTML = `
+      <div class="rail-brand">
+        <button class="rail-logo" data-act="go-home" title="回到概览看板">案</button>
+        <div class="rail-brand-text"><b>律所案台</b><span>LawDesk</span></div>
+      </div>
+      <button class="rail-search" data-act="open-search" title="快速跳转与搜索（Ctrl/⌘+K）">
+        ${ICON.search}<span>搜索案卷、事项…</span><kbd>⌘K</kbd>
+      </button>
+      <div class="rail-sec">工作区</div>
+      <div class="rail-group">
+        <button class="rail-btn" data-k="home" data-act="go-home" title="概览看板" aria-label="概览看板">${ICON.grid}<span class="rb-label">概览看板</span><i class="rb-dot"></i></button>
+      </div>
+      <div class="rail-sec">业务卷宗</div>
+      <div class="rail-group">
+        ${['litigation', 'counsel', 'special', 'other'].map((k) =>
+          `<button class="rail-btn" data-k="${k}" data-act="go-cat" data-cat="${k}" title="${CAT_LABEL[k]}" aria-label="${CAT_LABEL[k]}" style="--tc:var(--cat-${k})">${CAT_ICON[k]}<span class="rb-label">${CAT_LABEL[k]}</span><i class="rb-dot"></i><span class="rb-cnt tabular" data-cnt="${k}"></span></button>`).join('')}
+      </div>
+      <div class="rail-sec">情报与知识</div>
+      <div class="rail-group">
+        <button class="rail-btn" data-k="radar" data-act="go-radar" title="招投标雷达" aria-label="招投标雷达">${ICON.radar}<span class="rb-label">招投标雷达</span><i class="rb-dot"></i></button>
+        <button class="rail-btn" data-k="kb" data-act="go-kb" title="本地知识库" aria-label="本地知识库">${ICON.book}<span class="rb-label">本地知识库</span><i class="rb-dot"></i></button>
+      </div>
+      <div class="rail-foot">
+        <button class="rail-btn" data-k="settings" data-act="rail-settings" title="设置" aria-label="设置">${ICON.gear}<span class="rb-label">工作台设置</span><i class="rb-dot"></i></button>
+      </div>`;
   }
-  const cur = state.settings ? 'settings' : state.view === 'home' ? 'home'
+  const cur = state.settings ? 'settings' : ['home', 'kb', 'radar'].includes(state.view) ? state.view
     : state.view === 'cat' ? state.cat : catKey(findProject(state.projId)?.category);
   const projects = state.data?.projects || [];
   el.querySelectorAll('.rail-btn').forEach((b) => {
     const k = b.dataset.k;
     b.classList.toggle('on', k === cur);
     const ps = projects.filter((p) => catKey(p.category) === k);
+    const activeN = ps.filter((p) => p.status === 'active').length;
+    const cntEl = b.querySelector('.rb-cnt');
+    if (cntEl) cntEl.textContent = activeN ? String(activeN) : '';
     const hot = ps.some((p) => p.running) ? 'run' : ps.some((p) => p.unread) ? 'ok' : (state.data?.staging_pending?.[k] ? 'warn' : '');
     b.dataset.hot = hot;
   });
-  const idx = RAIL_ITEMS.findIndex(([k]) => k === cur);
-  const ind = el.querySelector('.rail-ind');
-  if (ind) { ind.style.setProperty('--i', String(Math.max(idx, 0))); ind.classList.toggle('show', idx >= 0); }
 }
 
 on({
   'go-home': () => { state.nav.length = 0; go('home', {}, { push: false }); }, // 明确「回看板」＝清导航栈
   'go-back': (el) => goBack(el?.dataset?.to || 'home'),
   'go-cat': (el) => go('cat', { cat: el.dataset.cat, tab: el.dataset.tab || 'projects' }),
+  'go-kb': () => go('kb', {}),
+  'go-radar': () => go('radar', {}),
   'cat-tab': (el) => { state.catTab = el.dataset.v; render(); },
   'focus-proj': (el) => { const p = findProject(el.dataset.id); if (p) go('proj', { pid: p.id }); },
   'go-item': (el) => go('item', { pid: el.dataset.id, rel: el.dataset.rel }),

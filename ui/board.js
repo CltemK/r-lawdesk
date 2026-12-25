@@ -42,6 +42,8 @@ import './board/focus.js';
 import './board/quota.js';
 import './board/home.js';
 import './board/intake.js';
+import './board/kb.js';
+import './board/bid-radar.js';
 import './board/palette.js';
 import './board/settings.js';
 

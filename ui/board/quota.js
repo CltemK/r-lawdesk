@@ -93,19 +93,19 @@ export function quotaCardHtml() {
   if (cardHidden()) return '';
   ensureQuota(false);
   const q = state.quota;
-  const head = (sub, acts = '') => `<div class="bx-head"><div class="bh-t">AI 额度${sub ? `<span class="muted" style="font-size:11.5px;font-weight:400">${sub}</span>` : ''}</div>
-      <div class="qt-acts">${acts}<button class="pill" data-act="quota-manage">${ICON.gear}管理</button></div></div>`;
+  const head = (sub, acts = '') => `<div class="bx-head"><div class="bh-t">AI 额度${sub ? `<span class="muted tabular" style="font-size:11px;font-weight:400">${sub}</span>` : ''}</div>
+      <div class="qt-acts">${acts}<button class="btn xs ghost" data-act="quota-manage">${ICON.gear}管理</button></div></div>`;
   const refreshBtn = `<button class="icon-btn xs qt-refresh${state.quotaBusy ? ' spin' : ''}" data-act="quota-refresh" title="刷新额度" aria-label="刷新额度">${ICON.refresh}</button>`;
   if (!q) {
-    return `<section class="card bx-quota">${head('')}
-      <div class="qt-grid">${[0, 1, 2].map((i) => `<div class="qt-tile sk" style="--k:${i}"><i></i><i></i><i></i></div>`).join('')}</div></section>`;
+    return `<section class="bx-quota">${head('')}
+      <div class="qt-grid">${[0, 1, 2, 3].map((i) => `<div class="qt-tile sk" style="--k:${i}"><i></i><i></i><i></i></div>`).join('')}</div></section>`;
   }
   if (!q.configured) {
-    return `<section class="card bx-quota empty">${head('')}
+    return `<section class="bx-quota empty">${head('')}
       <div class="qt-empty">
         <div class="qt-marks">${PROV_ORDER.map((k) => `<span class="qt-mark p-${PROV[k].tone}">${PROV[k].mark}</span>`).join('')}</div>
-        <button class="btn sm primary" data-act="quota-manage">添加账号</button>
-        <button class="btn sm ghost" data-act="quota-hide" title="隐藏">隐藏</button>
+        <button class="btn xs primary" data-act="quota-manage">添加账号</button>
+        <button class="btn xs ghost" data-act="quota-hide" title="隐藏">隐藏</button>
       </div></section>`;
   }
   const list = q.accounts || [];
@@ -113,8 +113,8 @@ export function quotaCardHtml() {
   const sub = q.error ? `<span class="t-red">${esc(q.error)}</span>`
     : !list.length ? '已停用'
       : `${bad ? `<span class="t-red">${bad} 异常</span>` : ''}${q.fetched_at ? `${bad ? ' · ' : ''}${hm(q.fetched_at)}` : ''}`;
-  return `<section class="card bx-quota">${head(sub, refreshBtn)}
-    ${list.length ? `<div class="qt-grid">${list.map(tileHtml).join('')}</div>` : '<div class="bx-empty"><span>在 设置 → AI 额度 里启用账号</span></div>'}
+  return `<section class="bx-quota">${head(sub, refreshBtn)}
+    ${list.length ? `<div class="qt-grid">${list.map(tileHtml).join('')}</div>` : '<div class="muted">在 设置 → AI 额度 里启用账号</div>'}
   </section>`;
 }
 

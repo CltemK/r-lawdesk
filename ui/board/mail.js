@@ -66,16 +66,20 @@ export function mailRecs() {
       reason: `${draftLabel(m.draft)} · ${m.accepted?.project_name || ''}`, action: st === 'failed' ? '看日志' : '查看',
     };
   });
-  return [...replies, ...drafts, ...(state.data?.inbox?.items || []).map((m) => ({
-    kind: 'mail', mail: m.id, score: m.kind === 'court' ? 105 : 88, at: m.received_at || '',
-    name: m.subject || '（无主题）',
-    reason: m.kind === 'court'
-      ? `法院送达 · ${m.court?.case_number || ''}${m.court?.project ? '' : ' · 留在诉讼中转站'}`
-      : m.source === 'wechat'
-        ? `微信·疑似 · ${m.chat} · ${sender(m)}：${m.excerpt || ''}`
-        : `${sender(m)} · ${m.triage?.summary || (m.suggest ? `建议归入 ${m.suggest.project_name}` : m.excerpt || '')}`,
-    action: m.kind === 'court' ? '查看' : '确认',
-  }))];
+  return [...replies, ...drafts, ...(state.data?.inbox?.items || []).map((m) => {
+    const isCourt = m.kind === 'court';
+    const courtTitle = m.subject || [m.court?.court || '法院送达', m.court?.case_number].filter(Boolean).join(' · ');
+    return {
+      kind: isCourt ? 'court' : 'mail', mail: m.id, score: isCourt ? 105 : 88, at: m.received_at || '',
+      name: isCourt ? courtTitle : (m.subject || '（无主题）'),
+      reason: isCourt
+        ? `法院送达 · ${m.court?.case_number || ''}${m.court?.project ? ` · 已归入「${m.court.project}」` : ' · 留在诉讼中转站，待归位'}`
+        : m.source === 'wechat'
+          ? `微信·疑似 · ${m.chat} · ${sender(m)}：${m.excerpt || ''}`
+          : `${sender(m)} · ${m.triage?.summary || (m.suggest ? `建议归入 ${m.suggest.project_name}` : m.excerpt || '')}`,
+      action: isCourt ? '去归位' : '确认',
+    };
+  })];
 }
 
 // ---------------------------------------------------------------- 首轮初稿状态（运行中 / 疑似卡住 / 失败：看日志、重跑）
@@ -531,7 +535,10 @@ const hmOf = (iso) => {
 /** 法院送达一句话结果：归到哪了 / 为什么留在中转站。 */
 function courtWhere(c) {
   if (!c) return '';
-  if (c.project) return `已归入「${c.project}」`;
+  if (c.status === 'duplicate') {
+    return c.project ? `以前已自动归入「${c.project}」（不重复下载）` : '以前已下载过，文件在诉讼中转站（不重复下载）';
+  }
+  if (c.project) return `已自动归入「${c.project}」（不留在中转站）`;
   if (c.status === 'no_link') return '没认出送达链接，待你查看';
   if (c.match === 'multiple') return `案号对上 ${c.candidates?.length || '多'} 个项目，留在诉讼中转站待选`;
   if (c.status === 'error' || c.error) return '处理出错，留待你查看';
@@ -568,14 +575,16 @@ function detailOf(e) {
 
 function logRow(e, k, st) {
   const [tag, cls] = TYPE_TAG[e.type] || ['', ''];
-  const tagCls = e.type === 'court' && e.court?.project ? 'ok' : cls;
+  const isDupCourt = e.type === 'court' && e.court?.status === 'duplicate';
+  const tagCls = isDupCourt ? '' : e.type === 'court' && e.court?.project ? 'ok' : cls;
+  const tagText = isDupCourt ? '此前已收' : e.type === 'court' && e.court?.project ? '已归位' : tag;
   const open = st.expanded.has(k);
   const detail = detailOf(e);
   // 收完后，还在待处理的新条目给个入口直接去确认/查看（与「接下来处理」同一个弹窗）
   const act = !st.running && e.id && e.status === 'new' && (e.type === 'court' || e.type === 'mail')
     ? `<button class="btn xs ghost" data-act="fm-open" data-id="${esc(e.id)}">${e.type === 'court' ? '查看' : '确认'}</button>` : '';
   return `<div class="fm-row ${open ? 'open' : ''} ${detail ? 'has-more' : ''}" ${detail ? `data-act="fm-toggle" data-k="${k}"` : ''}>
-    <span class="tag ${tagCls}">${e.type === 'court' && e.court?.project ? '已归位' : tag}</span>
+    <span class="tag ${tagCls}">${tagText}</span>
     <div class="fm-main">
       <b>${esc(titleOf(e))}</b>
       <span>${esc(e.type === 'error' ? e.error || '' : subOf(e))}</span>
@@ -610,14 +619,23 @@ function channelCards(p) {
 function summaryLine(log) {
   const court = log.filter((e) => e.type === 'court');
   const mails = log.filter((e) => e.type === 'mail');
-  const filed = court.filter((e) => e.court?.project).length;
+  const dupCourt = court.filter((e) => e.court?.status === 'duplicate').length;
+  const filed = court.filter((e) => e.court?.status !== 'duplicate' && e.court?.project).length;
+  const pendingCourt = court.filter((e) => e.status === 'new').length;
   const atts = mails.reduce((a, e) => a + (e.attachments?.length || 0), 0);
   if (!court.length && !mails.length) return '这次没有新到的邮件或法院短信。';
   const parts = [];
-  if (court.length) parts.push(`法院送达 ${court.length} 条（已归位 ${filed}${court.length - filed ? `、待你处理 ${court.length - filed}` : ''}）`);
+  if (court.length) {
+    const sub = [
+      filed ? `已自动归入项目 ${filed}` : '',
+      dupCourt ? `此前已处理 ${dupCourt}` : '',
+      pendingCourt ? `留中转站待处理 ${pendingCourt}` : '',
+    ].filter(Boolean).join('、');
+    parts.push(`法院送达 ${court.length} 条${sub ? `（${sub}）` : ''}`);
+  }
   if (mails.length) parts.push(`普通邮件 ${mails.length} 封${atts ? `（附件 ${atts} 个）` : ''}`);
-  const todo = court.length - filed + mails.length;
-  return `新到 ${court.length + mails.length} 条：${parts.join('，')}。${todo ? `待处理的 ${todo} 条已进「接下来处理」，也可在下面直接点开。` : ''}`;
+  const todo = pendingCourt + mails.length;
+  return `新到 ${court.length + mails.length} 条：${parts.join('，')}。${todo ? `待处理的 ${todo} 条已同步到首页待办，也可在下面直接点开。` : ''}`;
 }
 
 function renderFetchModal() {
@@ -712,6 +730,12 @@ async function runFetchModal() {
   await st.job;
   if (state.fetchModal !== st) { refresh({ quiet: true, force: true }); return; }
   try { st.prog = await call('inbox_progress', {}); } catch { /* 用最后一次轮询到的 */ }
+  // 新自动归入项目的法院送达：记入「待开展与前置」，首页一眼能看到并直达项目
+  for (const e of st.prog?.log || []) {
+    if (e.type === 'court' && e.court?.status !== 'duplicate' && e.court?.project_id) {
+      rememberNext({ pid: e.court.project_id, kind: 'court', count: e.court.documents || 1, dest: e.court.case_number || '' });
+    }
+  }
   st.running = false;
   renderFetchModal();
   refresh({ quiet: true, force: true });

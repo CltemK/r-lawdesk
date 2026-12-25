@@ -30,6 +30,7 @@ function sumHtml(m) {
     c.converted ? `已转换 ${c.converted}` : '', c.pending ? `待识读 ${c.pending}` : '', c.indexed ? `待转换 ${c.indexed}` : '', c.failed ? `失败 ${c.failed}` : '',
     m.unregistered ? `未登记 ${m.unregistered}` : '',
   ].filter(Boolean).map((x) => `<span>${x}</span>`);
+  if (!m.running && !m.other_running && !chips.length && !m.updated_at) return '<div class="mat-sum" id="mat-prog" hidden></div>';
   return `<div class="mat-sum" id="mat-prog">${m.other_running ? `<span class="err-text">「${esc(m.other_running.project_name)}」的材料正在更新</span>` : ''}
     ${chips.length ? chips.join('<i>·</i>') : '<span class="muted">暂无登记</span>'}${m.updated_at ? `<span class="muted">${esc(timeAgo(Date.parse(m.updated_at)))}</span>` : ''}</div>`;
 }
@@ -38,13 +39,23 @@ function rowsHtml(p, m) {
   if (!m.rows.length) return '<div class="ag-empty">暂无已登记材料</div>';
   const row = (r) => {
     const out = r.out ? joinPath(p.root, r.out) : '';
-    const abs = out || joinPath(p.root, r.rel);
+    const origAbs = joinPath(p.root, r.rel);
+    const abs = out || origAbs;
     const [cls, label] = TAG[r.status] || ['', r.status];
     const where = r.item ? itemLabel(r.item) : r.dir;
-    return `<button class="ps-row mat-row" data-act="mat-open" data-p="${esc(abs)}" data-out="${out ? '1' : ''}" title="${esc(r.rel)}${r.note ? `\n${r.note}` : ''}${out ? '\n点击打开转换件（带页码锚点）' : '\n点击在文件夹中定位原件'}">
-      <span class="ft-ico ft-${FT[r.kind] || '文件'}">${r.kind === 'text' ? ICON.doc : ICON.file}</span><span class="t">${esc(nameOf(r.rel))}</span>
-      <span class="muted">${esc(where)}${r.pages ? ` · ${r.pages} 页` : ''}</span>${r.status === 'dup' ? '' : `<span class="tag ${cls}">${label}</span>`}
-    </button>`;
+    const isDocx = /\.docx$/i.test(r.rel || '');
+    const isTextLike = /\.(docx|md|markdown|txt)$/i.test(r.rel || '') || !!out;
+    const fname = nameOf(r.rel);
+    return `<div class="out-line mat-line">
+      <button class="ps-row mat-row" data-act="mat-open" data-p="${esc(abs)}" data-out="${out ? '1' : ''}" title="${esc(r.rel)}${r.note ? `\n${r.note}` : ''}${out ? '\n点击打开转换件（带页码锚点）' : '\n点击在文件夹中定位原件'}">
+        <span class="ft-ico ft-${FT[r.kind] || '文件'}">${r.kind === 'text' ? ICON.doc : ICON.file}</span><span class="t">${esc(fname)}</span>
+        <span class="muted">${esc(where)}${r.pages ? ` · ${r.pages} 页` : ''}</span>${r.status === 'dup' ? '' : `<span class="tag ${cls}">${label}</span>`}
+      </button>
+      ${isDocx || isTextLike ? `<div class="out-acts">
+        ${isDocx ? `<button class="btn xs outline" data-act="file-host-check" data-p="${esc(origAbs)}" data-title="${esc(fname)}" title="合同硬核验">核验</button>` : ''}
+        ${isTextLike ? `<button class="btn xs ghost" data-act="file-desensitize" data-p="${esc(abs)}" data-pid="${esc(p.id)}" data-title="${esc(fname)}" title="按需手动生成脱敏副本">脱敏副本</button>` : ''}
+      </div>` : ''}
+    </div>`;
   };
   const shown = [...m.rows.filter(isTodo), ...m.rows.filter((r) => !isTodo(r))].slice(0, MAX_ROWS);
   const group = (title, list) => (list.length ? `<div class="item-group-title">${title}<span>${list.length}</span></div>${list.map(row).join('')}` : '');

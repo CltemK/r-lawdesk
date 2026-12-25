@@ -167,9 +167,10 @@ try {
   // ③″ 回归（0.4.36）：在归集外新建事项后，「归集到…」弹窗立即可选新事项（打开前静默重扫去向）
   await frame.click('.cat-tabs button[data-v="projects"]');
   await frame.waitForSelector('.item [data-act="menu"]', { timeout: 5000 });
+  await frame.hover('.item'); // 悬停显示行内操作按钮（静止态 pointer-events: none）
   await frame.click('.item [data-act="menu"]'); // 打开「⋯」菜单
-  await frame.waitForSelector('.item .menu [data-act="item-new"]', { timeout: 3000 });
-  await frame.click('.item .menu [data-act="item-new"]');
+  await frame.waitForSelector('.menu [data-act="item-new"]', { timeout: 3000 });
+  await frame.click('.menu [data-act="item-new"]');
   await frame.waitForSelector('#item-name', { timeout: 3000 });
   await frame.fill('#item-name', '归集回归新事项');
   await frame.click('[data-act="item-create"]');

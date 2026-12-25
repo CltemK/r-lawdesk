@@ -3,8 +3,8 @@
 // ---------------------------------------------------------------- 常法事项 / 程序（专注弹窗）
 
 import {
-  $, CAT_LABEL, CAT_ORDER, CAUSE_LABEL, IN_DRAWER, NAME_LABEL, PROC_KINDS, PROC_STAGES, call, catKey, esc, roleOptionsHtml, rolesFor,
-  findProject, loadList, on, onChange, rememberNext, saveList, seg, splitNames, stageHints, state, toast, withBtn,
+  $, CAT_LABEL, CAT_ORDER, CAUSE_LABEL, IN_DRAWER, NAME_LABEL, PROC_KINDS, PROC_STAGES, askAISetup, call, catKey, esc, joinPath, roleOptionsHtml, rolesFor,
+  findProject, loadList, on, onChange, rememberNext, saveList, seg, splitNames, stageHints, state, toInject, toast, withBtn,
 } from './core.js';
 import { closeModal, modalHead, openModal, setModalBody } from './modal.js';
 import { refresh } from './nav.js';
@@ -31,23 +31,111 @@ export const itemCatsOf = (category) => {
 /** 新建事项弹窗里各类卷的示例事项名。 */
 const ITEM_NAME_HINT = { counsel: '如：租赁合同审查', special: '如：标的公司法律尽调' };
 
+// ---------------------------------------------------------------- 谈案快线清单（嵌入式：新建项目 / 新建事项时按案由自动匹配，可选带入新会话）
+const FALLBACK_CHECKLIST_SUMMARIES = [
+  { id: 'private-lending', title: '民间借贷纠纷', tags: ['借贷', '借款', '欠款', '民间借贷'] },
+  { id: 'labor-dispute', title: '劳动争议', tags: ['劳动', '辞退', '加班', '工伤', '社保'] },
+  { id: 'construction-contract', title: '建设工程施工合同纠纷', tags: ['建工', '工程', '施工', '建设工程', '优先受偿'] },
+  { id: 'corporate-equity', title: '股权与公司纠纷', tags: ['股权', '股东', '公司', '对赌', '代持', '决议'] },
+  { id: 'real-estate-lease', title: '房屋买卖与租赁纠纷', tags: ['房屋', '买卖', '租赁', '租房', '商品房'] },
+];
+
+function ensureChecklists(onLoaded) {
+  if (state.checklists) return state.checklists;
+  state.checklists = FALLBACK_CHECKLIST_SUMMARIES;
+  if (!state.checklistsLoading) {
+    state.checklistsLoading = true;
+    call('checklist_list', {})
+      .then((r) => {
+        if (Array.isArray(r.checklists) && r.checklists.length) state.checklists = r.checklists;
+        onLoaded?.();
+      })
+      .catch(() => {})
+      .finally(() => { state.checklistsLoading = false; });
+  }
+  return state.checklists;
+}
+
+function matchChecklistId(text) {
+  const s = String(text || '').trim().toLowerCase();
+  if (!s) return '';
+  const list = state.checklists || FALLBACK_CHECKLIST_SUMMARIES;
+  for (const c of list) {
+    const keys = [c.id, c.title, ...(c.tags || [])].filter(Boolean).map((x) => String(x).toLowerCase());
+    if (keys.some((k) => s.includes(k) || k.includes(s))) return c.id;
+  }
+  return '';
+}
+
+function checklistFieldHtml(pfx, selectedId, checked) {
+  const list = ensureChecklists();
+  return `<div class="full cl-embed-box">
+    <div class="cl-embed-top">
+      <label class="cl-check-label">
+        <input type="checkbox" id="${pfx}-cl-use" ${checked ? 'checked' : ''} />
+        <span>新会话带入谈案清单</span>
+      </label>
+      <select id="${pfx}-cl-id" class="cl-embed-sel">
+        <option value="">（按案由自动匹配或手动选择清单）</option>
+        ${list.map((c) => `<option value="${esc(c.id)}"${c.id === selectedId ? ' selected' : ''}>${esc(c.title)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="note">勾选后，建档并开启新会话时会自动将对应案由的必问事实、追问话术与风险清单预填进新会话。</div>
+  </div>`;
+}
+
+async function launchSessionWithChecklist(root, itemRel, checklistId, projName) {
+  let clText = '';
+  if (checklistId) {
+    try {
+      const r = await call('checklist_get', { id: checklistId });
+      const doc = r.checklist;
+      if (doc) {
+        clText = `\n\n【已带入谈案快线清单：${doc.title}】\n${doc.markdown || (doc.sections || []).map((s) => `## ${s.heading}\n${s.content}`).join('\n\n')}`;
+      }
+    } catch {
+      clText = `\n\n【请先调用 checklist_get(id="${checklistId}") 读取谈案快线清单并据此引导谈案】`;
+    }
+  }
+  const targetDir = itemRel ? joinPath(root, itemRel) : root;
+  const text = `请接手处理「${projName || '本项目'}」，工作目录：${targetDir}\n请先查看目录现状并结合以下谈案清单与我核对核心事实与风险要点。${clText}`;
+  if (IN_DRAWER) {
+    toInject({ type: 'lawdesk:compose-new', root, ...(itemRel ? { item_rel: itemRel } : {}), text });
+    toast('已带入谈案清单并开启新会话…', 2400);
+    return;
+  }
+  await askAISetup(text);
+}
+
 function openItemModal(id) {
   const p = findProject(id);
   if (!p) return;
   const cats = itemCatsOf(p.category);
+  const autoId = matchChecklistId(`${p.cause || ''} ${p.name || ''}`);
   openModal(`
     ${modalHead(`新建事项 · ${esc(p.name)}`)}
     <div class="modal-body">
       <div class="form">
         <div><label>事项类别<span class="req">*</span></label><select id="item-cat">${cats.map((c) => `<option>${c}</option>`).join('')}</select></div>
         <div><label>事项名<span class="req">*</span></label><input id="item-name" placeholder="${ITEM_NAME_HINT[p.category] || ''}" /></div>
+        ${checklistFieldHtml('item', autoId, false)}
       </div>
       <div class="note" style="margin-top:8px">会新建一个以今天日期开头的事项文件夹。</div>
     </div>
     <div class="modal-foot">
       <button class="btn primary" data-act="item-create" data-id="${esc(p.id)}">新建事项</button>
       <button class="btn ghost" data-act="modal-close">取消</button>
-    </div>`);
+    </div>`, { width: 560 });
+  $('item-name')?.addEventListener('input', (e) => {
+    const hit = matchChecklistId(e.target.value);
+    const sel = $('item-cl-id');
+    const chk = $('item-cl-use');
+    if (hit && sel && !sel.value) {
+      sel.value = hit;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      if (chk) chk.checked = true;
+    }
+  });
 }
 
 /** 程序弹窗（2026-11-25 重做）：当前程序（程序·阶段·该阶段我方地位·案号·机构）＋ 历经阶段（可补录/改/删）。
@@ -241,6 +329,7 @@ function projFields(f, cat, pfx, edit = null) {
         <div class="full"><label>${CAUSE_LABEL[cat]}</label><input id="${id('cause')}" value="${v('cause')}" placeholder="${CAUSE_HINT[cat]}" /></div>
         <div class="full"><label>${cat === 'other' ? '相对方（可空）' : '相对方 / 交易对方（可空）'}</label><input id="${id('opponents')}" value="${v('opponents')}" /></div>`}
         ${tail}
+        ${!edit ? checklistFieldHtml('f', f.checklist_id || matchChecklistId(f.cause), !!f.use_checklist) : ''}
         <div class="full"><label>备注</label><textarea id="${id('notes')}">${v('notes')}</textarea></div>`;
 }
 
@@ -249,15 +338,19 @@ export function renderCreate() {
   const cat = f.category || 'litigation';
   if (state.created) {
     const p = state.created.project;
+    const clId = state.created.checklist_id || '';
     setModalBody(`${modalHead(`<span class="status-dot" data-kind="ok" style="margin-right:6px"></span>已新建${esc(p.category_label)}项目`)}
       <div class="modal-body">
         <div class="title-lg">${esc(p.name)}</div>
         <div class="kv"><span>案卷</span><code>${esc(p.root)}</code></div>
         <div class="kv"><span>中转站</span><code>${esc(state.created.staging_dir)}</code></div>
+        ${clId ? `<div class="kv"><span>谈案清单</span><code>${esc(clId)}（开启新会话时自动带入）</code></div>` : ''}
         <div class="note" style="margin-top:6px">新收的材料放进中转站，再到「${esc(p.category_label)}」的「文件归集」里一键归位。</div>
       </div>
       <div class="modal-foot">
-        <button class="btn primary" data-act="sess-new" data-id="${esc(p.id)}" data-root="${esc(p.root)}">在此案件开新会话</button>
+        ${clId
+          ? `<button class="btn primary" data-act="sess-new-cl" data-id="${esc(p.id)}" data-root="${esc(p.root)}" data-cl="${esc(clId)}" data-name="${esc(p.name)}">带入谈案清单开新会话</button>`
+          : `<button class="btn primary" data-act="sess-new" data-id="${esc(p.id)}" data-root="${esc(p.root)}">在此案件开新会话</button>`}
         <button class="btn outline" data-act="copy-text" data-text="${esc(state.created.staging_dir)}">复制中转站路径</button>
         <button class="btn ghost" data-act="create-again">再建一个</button>
       </div>`);
@@ -276,6 +369,16 @@ export function renderCreate() {
   for (const k of ['f-name', 'f-client', 'f-year']) {
     $(k)?.addEventListener('input', () => { readForm(); const fe = $('f-folder_name'); if (fe) fe.placeholder = folderPreview(state.form); });
   }
+  $('f-cause')?.addEventListener('input', (e) => {
+    const hit = matchChecklistId(e.target.value);
+    const sel = $('f-cl-id');
+    const chk = $('f-cl-use');
+    if (hit && sel) {
+      sel.value = hit;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      if (chk) chk.checked = true;
+    }
+  });
 }
 
 function readForm() {
@@ -284,6 +387,10 @@ function readForm() {
     const el = $(`f-${k}`);
     if (el) f[k] = el.value.trim();
   }
+  const clUse = $('f-cl-use');
+  const clId = $('f-cl-id');
+  if (clUse) f.use_checklist = clUse.checked;
+  if (clId) f.checklist_id = clId.value;
   return f;
 }
 
@@ -292,14 +399,19 @@ async function doCreate(btn) {
   const cat = f.category || 'litigation';
   if (!f.name && cat !== 'counsel') return toast('请填写事项简称');
   if (!f.client && cat !== 'other') return toast('请填写客户');
+  const useCl = !!f.use_checklist;
+  const clId = useCl ? (f.checklist_id || matchChecklistId(f.cause || f.name)) : '';
   await withBtn(btn, async () => {
     const args = { ...f, category: cat, opponents: splitNames(f.opponents) };
     delete args.proc; // 兼容旧缓存状态
     delete args.hist;
+    delete args.use_checklist;
+    delete args.checklist_id;
     if (cat === 'litigation' && f.hist?.length) args.procedure_history = f.hist.filter((h) => h.kind || h.stage);
     for (const k of Object.keys(args)) if (args[k] === '') delete args[k];
     if (f.stage) saveList('lawdesk.stages', [...loadList('lawdesk.stages'), f.stage]);
     state.created = await call('project_create', args);
+    if (clId) state.created.checklist_id = clId;
     rememberNext({ pid: state.created.project.id, kind: 'create' });
     state.form = { category: cat };
     renderCreate();
@@ -323,7 +435,10 @@ on({
   'item-create': (el) => {
     const name = $('item-name')?.value.trim();
     if (!name) return toast('请填写事项名');
-    const cat = findProject(el.dataset.id)?.category; // 归集快照按该项目分类刷新
+    const p = findProject(el.dataset.id);
+    const cat = p?.category; // 归集快照按该项目分类刷新
+    const useCl = $('item-cl-use')?.checked === true;
+    const clId = useCl ? ($('item-cl-id')?.value || matchChecklistId(name)) : '';
     return withBtn(el, async () => {
       const r = await call('counsel_item_add', { project: el.dataset.id, category: $('item-cat').value, name });
       rememberNext({ pid: el.dataset.id, rel: r.rel, kind: 'item' });
@@ -332,8 +447,15 @@ on({
       toast(`已新建事项「${name}」`, 3500);
       closeModal();
       refresh({ quiet: true, force: true });
+      if (clId && p?.root) {
+        await launchSessionWithChecklist(p.root, r.rel, clId, `${p.name} / ${name}`);
+      }
     });
   },
+  'sess-new-cl': (el) => withBtn(el, async () => {
+    closeModal();
+    await launchSessionWithChecklist(el.dataset.root, '', el.dataset.cl, el.dataset.name);
+  }),
   'proc-open': (el) => openProcModal(el.dataset.id),
   // 「⋯」菜单里的编辑 / 删除：先收菜单再开弹窗
   edit: (el) => { state.menu = null; renderProjectList(); openEditModal(el.dataset.id); },

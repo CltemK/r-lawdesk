@@ -1,7 +1,7 @@
 // 期限：统一弹窗（诉讼按 13 项规则推算，也可切「自定义期限」自填类型；非诉讼自由填报）+ 期限的色阶 / 文案小工具。
 // 条目存 _case_state.json，与 lawdesk-casebench 同库。
 
-import { $, CAT_LABEL, CAT_ORDER, call, cnDate, esc, findProject, on, onChange, seg, state, toast, withBtn } from './core.js';
+import { $, CAT_LABEL, CAT_ORDER, ICON, call, cnDate, esc, findProject, on, onChange, seg, state, toast, withBtn } from './core.js';
 import { renderProjectPage } from './focus.js';
 import { renderHome } from './home.js';
 import { modalHead, modalOpen, openModal, setModalBody } from './modal.js';
@@ -44,7 +44,40 @@ export function daysLabel(d) {
   return n === null || n === undefined ? '' : n < 0 ? `逾期 ${-n} 天` : n === 0 ? '今天' : n === 1 ? '明天' : `${n} 天后`;
 }
 
-// ---------------------------------------------------------------- 期限（统一弹窗：只按 13 项期限规则登记）
+export function feishuSyncBadgeHtml() {
+  const st = state.feishuCal;
+  const label = st?.syncing ? '同步中…'
+    : st?.lastOk ? `飞书已同步`
+      : st?.error ? '同步失败'
+        : '同步飞书日历';
+  const cls = st?.lastOk ? 'ok' : st?.error ? 'warn' : '';
+  return `<button class="btn xs outline fcal-btn ${cls}" data-act="fcal-sync" title="通过本机 lark-cli 将案件期限单向同步到飞书日历（不修改未映射的个人日程）">${ICON.calendarSync}<span>${label}</span></button>`;
+}
+
+/** 飞书日历同步（支持 dryRun 预演）：调 calendar_feishu_sync，若后端尚未接入则给出清晰提示。 */
+export async function triggerFeishuCalendarSync(btn, { dryRun = false } = {}) {
+  state.feishuCal = { ...(state.feishuCal || {}), syncing: true, error: '' };
+  return withBtn(btn, async () => {
+    try {
+      const r = await call('calendar_feishu_sync', { dryRun });
+      const created = r.created ?? r.toCreate ?? 0;
+      const updated = r.updated ?? r.toUpdate ?? 0;
+      const skipped = r.skipped ?? 0;
+      state.feishuCal = { syncing: false, lastOk: true, at: Date.now(), summary: { created, updated, skipped } };
+      toast(dryRun
+        ? `预演结果：新增 ${created} 条、更新 ${updated} 条、跳过 ${skipped} 条（未写入飞书）`
+        : `飞书日历已同步：新增 ${created} 条、更新 ${updated} 条、跳过 ${skipped} 条`, 4200);
+    } catch (e) {
+      const msg = e?.message || String(e);
+      state.feishuCal = { syncing: false, lastOk: false, error: msg };
+      toast(/Unknown tool|未找到|not found/i.test(msg)
+        ? '飞书日历同步工具（calendar_feishu_sync）待 Wave 2 接线启用，可在 设置 → 期限与提醒 预配日历 ID'
+        : `飞书日历同步失败：${msg}`, 4600);
+    }
+    if (state.view === 'home' && !state.settings) renderHome();
+    else if (modalOpen() && state.dl) redrawDlModal();
+  });
+}
 
 function deadlineRules() { return state.data?.deadline_rules?.rules || []; }
 function ruleById(id) { return deadlineRules().find((r) => r.id === id) || null; }
@@ -142,7 +175,11 @@ function renderDlModal() {
         <div class="dl-line"><span class="note" id="dl-basis"></span><button class="btn primary" data-act="dl-rule-add" style="margin-left:auto">登记</button></div>`}
       </div>`}
     </div>
-    <div class="modal-foot"><button class="btn ghost" data-act="modal-close">关闭</button></div>`;
+    <div class="modal-foot">
+      ${feishuSyncBadgeHtml()}
+      <button class="btn xs ghost" data-act="fcal-dry" title="仅预览将新增/更新的日程，不实际写入飞书">预演同步</button>
+      <button class="btn ghost" data-act="modal-close" style="margin-left:auto">关闭</button>
+    </div>`;
 }
 
 /** 当前登记区是自由填报（非诉讼项目，或诉讼项目切到「自定义期限」）。 */
@@ -287,6 +324,8 @@ on({
     return saveDeadline(el, state.dl.pid, { id: el.dataset.dl, remove: true }, '已删除');
   },
   'dl-quick-done': (el) => saveDeadline(el, el.dataset.id, { id: el.dataset.dl, fields: { status: 'closed' } }, '已办结'),
+  'fcal-sync': (el) => triggerFeishuCalendarSync(el, { dryRun: false }),
+  'fcal-dry': (el) => triggerFeishuCalendarSync(el, { dryRun: true }),
 });
 
 onChange({

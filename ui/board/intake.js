@@ -670,7 +670,7 @@ export function renderIntakeTab() {
   const view = $('view');
   const treeTop = view?.querySelector('.ftree')?.scrollTop || 0;
   setHtml(view, `
-    ${catHead()}
+    <div class="cat-head">${catHead()}</div>
     ${body}`);
   if (treeTop) { const t = view.querySelector('.ftree'); if (t) t.scrollTop = treeTop; }
 }

@@ -22,6 +22,12 @@ export function localYmd(d = new Date()) {
 }
 const compactToYmd = (s) => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
 
+/** 触发状态里的进程是否仍存活（null＝旧 state 没记 pid）。 */
+function runAlive(pid) {
+  if (!pid || !Number.isInteger(pid)) return null;
+  try { process.kill(pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; }
+}
+
 /** 简报目录：只在设置里显式配置 digest_dir 才启用（未设置/空＝关闭），不内置任何默认路径。 */
 export function digestDir() {
   const { digest_dir } = getConfig();
@@ -336,18 +342,78 @@ export function digestInfo({ briefingMaxChars = 12000 } = {}) {
       .filter((e) => e.isDirectory() && /^(\d{8})-briefing$/.test(e.name))
       .map((e) => ({ name: e.name, dir: path.join(archRoot, e.name), run: compactToYmd(/^(\d{8})/.exec(e.name)[1]) }))
       .sort((a, b) => b.run.localeCompare(a.run));
-  } catch { return out; }
+  } catch { runs = []; }
+
+  const readTxt = (p) => { try { return fs.readFileSync(p, 'utf8').trim(); } catch { return ''; } };
+  // 兜底识别根目录里更新、但尚未生成 archive/<YYYYMMDD>-briefing/ 的 caption_MMDD.txt + briefing_MMDDfullday.txt
+  const findRootRun = (minRunYmd) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile()); } catch { return null; }
+    const caps = entries
+      .map((e) => {
+        const m = /^caption_(\d{4})\.txt$/i.exec(e.name);
+        if (!m) return null;
+        const p = path.join(dir, e.name);
+        let mt = 0;
+        try { mt = fs.statSync(p).mtimeMs; } catch { return null; }
+        const runYmd = mmddWithRunYear(m[1], localYmd(new Date(mt)));
+        return { name: e.name, path: p, mm: m[1], run: runYmd };
+      })
+      .filter((x) => x && (!minRunYmd || x.run > minRunYmd))
+      .sort((a, b) => b.run.localeCompare(a.run));
+    const latest = caps[0];
+    if (!latest) return null;
+    const caption = readTxt(latest.path);
+    if (!caption) return null;
+    const dPrev = new Date(`${latest.run}T12:00:00`);
+    dPrev.setDate(dPrev.getDate() - 1);
+    const prevYmd = localYmd(dPrev);
+    const prevMM = prevYmd.slice(5).replace(/-/g, '');
+    const briefingPath = path.join(dir, `briefing_${prevMM}fullday.txt`);
+    const briefing = readTxt(briefingPath);
+    return {
+      ...out,
+      available: true,
+      today_done: out.today_done || latest.run === today,
+      run_date: latest.run,
+      covers_date: prevYmd,
+      caption,
+      briefing: briefing.slice(0, briefingMaxChars),
+      briefing_truncated: briefing.length > briefingMaxChars,
+      briefing_path: briefing ? briefingPath : '',
+      has_png: false,
+      png_path: '',
+    };
+  };
+
   out.today_done = runs.some((r) => {
     if (r.run !== today) return false;
     try { return fs.readdirSync(r.dir).some((n) => /\.png$/i.test(n)); } catch { return false; }
   });
+  if (!out.today_done) {
+    const todayRoot = findRootRun('');
+    if (todayRoot?.run_date === today) out.today_done = true;
+  }
 
-  const readTxt = (p) => { try { return fs.readFileSync(p, 'utf8').trim(); } catch { return ''; } };
+  // 运行态自愈：无头进程已退出但 digest-state.json 仍停留在 running 时立即收口，避免首页永久卡在「生成中」
+  const reconcile = (res) => {
+    const st = res.state;
+    if (st?.phase === 'running' && runAlive(st.pid) === false) {
+      const next = res.today_done
+        ? { phase: 'done', finished_at: Date.now(), error: '' }
+        : { phase: 'error', finished_at: Date.now(), error: '简报进程已退出但未生成今日产物' };
+      try { res.state = updateDigestState(next); } catch { res.state = { ...st, ...next }; }
+    }
+    return res;
+  };
+
   for (const r of runs) {
     let files = [];
     try { files = fs.readdirSync(r.dir); } catch { continue; }
     const pngs = files.filter((n) => /^briefing_.*\.png$/i.test(n));
     if (!pngs.length && !files.some((n) => /\.timeline\.json$/i.test(n) || /\.archify\.md$/i.test(n))) continue;
+    const newerRoot = findRootRun(r.run);
+    if (newerRoot) return reconcile(newerRoot);
     const covers = coversDateOf(r.dir, r.run);
     const mm = r.run.slice(5).replace(/-/g, '');
     const png = pngs.sort((a, b) => {
@@ -363,7 +429,7 @@ export function digestInfo({ briefingMaxChars = 12000 } = {}) {
       const md = files.find((n) => /\.archify\.md$/i.test(n));
       if (md) { briefingPathUsed = path.join(r.dir, md); briefing = readTxt(briefingPathUsed); }
     }
-    return {
+    return reconcile({
       ...out,
       available: true,
       run_date: r.run,
@@ -374,9 +440,9 @@ export function digestInfo({ briefingMaxChars = 12000 } = {}) {
       briefing_path: briefingPathUsed,
       has_png: !!png,
       png_path: png ? path.join(r.dir, png) : '',
-    };
+    });
   }
-  return out;
+  return reconcile(findRootRun('') || out);
 }
 
 /** 微信账号目录（找聊天里收到的文件用）：wechat-decrypt 的 db_dir 上一级；没配工具时本机只有一个账号就用它。只返回路径，不读内容。 */
