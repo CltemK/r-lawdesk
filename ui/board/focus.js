@@ -219,13 +219,18 @@ function courierCardHtml(p) {
     }).join('')
     : `<div class="ag-empty">${entry?.loading ? '正在读取邮寄记录…' : '暂无本案邮寄送达记录'}</div>`;
 
+  const draft = state.courierDraft && state.courierDraft.pid === p.id
+    ? state.courierDraft
+    : { pid: p.id, carrier: 'EMS', no: '', stage: '', note: '' };
   const form = formOpen ? `
     <div class="cr-inline-form">
       <div class="cr-form-grid">
-        <select id="fcr-carrier" class="wb-input"><option value="EMS">EMS（法院专递）</option><option value="顺丰">顺丰</option><option value="中通">中通</option><option value="其他">其他</option></select>
-        <input id="fcr-no" class="wb-input" placeholder="快递单号 *" />
-        <input id="fcr-stage" class="wb-input" placeholder="程序节点（如：起诉状与证据邮寄）" />
-        <input id="fcr-note" class="wb-input" placeholder="收件法院/签收备注" />
+        <select id="fcr-carrier" class="wb-input" data-fcr-field="carrier" data-pid="${esc(p.id)}">
+          ${['EMS', '顺丰', '中通', '其他'].map((c) => `<option value="${c}"${draft.carrier === c ? ' selected' : ''}>${c === 'EMS' ? 'EMS（法院专递）' : c}</option>`).join('')}
+        </select>
+        <input id="fcr-no" class="wb-input" data-fcr-field="no" data-pid="${esc(p.id)}" placeholder="快递单号 *" value="${esc(draft.no)}" />
+        <input id="fcr-stage" class="wb-input" data-fcr-field="stage" data-pid="${esc(p.id)}" placeholder="程序节点（如：起诉状与证据邮寄）" value="${esc(draft.stage)}" />
+        <input id="fcr-note" class="wb-input" data-fcr-field="note" data-pid="${esc(p.id)}" placeholder="收件法院/签收备注" value="${esc(draft.note)}" />
       </div>
       <div class="cr-form-acts">
         <button class="btn xs primary" data-act="case-cr-add" data-pid="${esc(p.id)}">保存登记</button>
@@ -243,7 +248,24 @@ function courierCardHtml(p) {
 }
 
 /** 单项目管理页（0.4.22 两栏化）：左＝hero+事项(顾问/专项)/会话(诉讼、其他)；右＝期限+成果。 */
+function snapCourierDraft() {
+  const carrierEl = $('fcr-carrier');
+  const noEl = $('fcr-no');
+  const stageEl = $('fcr-stage');
+  const noteEl = $('fcr-note');
+  if (carrierEl || noEl || stageEl || noteEl) {
+    state.courierDraft = {
+      pid: noEl?.dataset?.pid || carrierEl?.dataset?.pid || state.projId,
+      carrier: carrierEl?.value || 'EMS',
+      no: noEl?.value || '',
+      stage: stageEl?.value || '',
+      note: noteEl?.value || '',
+    };
+  }
+}
+
 export function renderProjectPage() {
+  snapCourierDraft(); // 6 秒轮询重绘前先保存内联快递表单草稿
   const p = findProject(state.projId);
   if (!p) { state.view = 'home'; return renderHome(); }
   consumeNext(p.id, ''); // 已进入项目：消费项目级新建/归集推荐，事项级线索留到进入各事项时再消费
@@ -396,6 +418,7 @@ export function renderProjectPage() {
       };
       qEl.onkeydown = (e) => {
         if (e.key === 'Enter') {
+          if (e.isComposing || e.keyCode === 229) return;
           const first = listEl.querySelector('[data-act="go-item"]');
           if (first) { e.preventDefault(); first.click(); }
         } else if (e.key === 'Escape' && qEl.value) {
@@ -665,6 +688,7 @@ on({
   // ── 诉讼专注页：案卷邮寄与送达操作
   'case-cr-toggle': () => {
     state.courierFormOpen = !state.courierFormOpen;
+    if (!state.courierFormOpen) state.courierDraft = null;
     renderSafe(() => renderProjectPage());
   },
   'case-cr-add': (el) => withBtn(el, async () => {
@@ -676,6 +700,7 @@ on({
     if (!trackingNo) return toast('请填写快递单号');
     await call('courier_track_add', { carrier, trackingNo, projectId: pid, stage: stage || '诉讼材料邮寄', note });
     state.courierFormOpen = false;
+    state.courierDraft = null;
     if (state.caseCouriers) delete state.caseCouriers[pid];
     toast('已登记本案快递记录');
     renderSafe(() => renderProjectPage());
@@ -699,7 +724,7 @@ on({
       srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{font:14px/1.6 system-ui,sans-serif;padding:28px;color:#181816;background:#fcfcfa}h3{margin:0 0 8px}code{background:#efede6;padding:2px 6px;border-radius:4px;font-size:12px}</style></head><body><h3>零外联沙箱预览就绪</h3><p>目标文件：<code>${esc(abs)}</code></p><p>当前 iframe 已启用 <code>sandbox="allow-scripts"</code> 与 <code>referrerpolicy="no-referrer"</code>，阻断所有外部网络请求。待 Wave 2 接入 <code>visual_read_html</code> 后即可直接渲染交互式时间轴与案情关系图。</p></body></html>`;
     }
     openModal(`
-      ${modalHead(`${title} · 零外联沙箱预览`)}
+      ${modalHead(`${esc(title)} · 零外联沙箱预览`)}
       <div class="modal-body" style="padding-top:10px">
         <iframe class="html-pv-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${esc(srcdoc)}"></iframe>
       </div>

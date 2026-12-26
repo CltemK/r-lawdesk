@@ -31,13 +31,16 @@ function decodeXmlEntities(s) {
 
 function readZipEntryBuffer(zipBuf, entry) {
   const lo = entry.localOff;
-  if (zipBuf.readUInt32LE(lo) !== 0x04034b50) {
+  if (lo < 0 || lo + 30 > zipBuf.length || zipBuf.readUInt32LE(lo) !== 0x04034b50) {
     throw new Error(`docx 本地头损坏: ${entry.name}`);
   }
   const start = lo + 30 + zipBuf.readUInt16LE(lo + 26) + zipBuf.readUInt16LE(lo + 28);
+  if (start < 0 || start + entry.compSize > zipBuf.length) {
+    throw new Error(`docx 压缩数据越界损坏: ${entry.name}`);
+  }
   const raw = zipBuf.subarray(start, start + entry.compSize);
   if (entry.method === 0) return raw;
-  if (entry.method === 8) return zlib.inflateRawSync(raw, { maxOutputLength: Math.max(entry.size, 1) });
+  if (entry.method === 8) return zlib.inflateRawSync(raw, { maxOutputLength: Math.min(64 * 1024 * 1024, Math.max(entry.size, 1024 * 1024)) });
   throw new Error(`不支持的 zip 压缩方式 ${entry.method}`);
 }
 

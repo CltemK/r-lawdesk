@@ -7,6 +7,7 @@
 - `@modelcontextprotocol/client` —— Apache-2.0（https://spdx.org/licenses/Apache-2.0.html）
 - `zod`、`jose` —— MIT
 - `esbuild`（构建工具，不随产物分发）—— MIT
+- `Inter Variable`（Latin 子集）与 `JetBrains Mono Variable`（Latin 子集）字体（`ui/fonts/`，构建时内联进 `dist/board.html`）—— SIL Open Font License 1.1（OFL-1.1）
 - 面板 UI 的线描图标为 lucide（ISC）风格的自行绘制路径
 - 看板视觉参考 open-claude-ui（MIT, Copyright (c) 2026 Caho1），出处见 `ui/board.html` 头注释
 - 会话统计条（`lawdesk-pro/src/inject/stats-bar.js`、`lawdesk-pro/src/host/session-stats.mjs`）的统计口径与输入框锚定方法

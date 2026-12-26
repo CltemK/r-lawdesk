@@ -18,11 +18,25 @@ const js = built.outputFiles.map((f) => f.text).join('\n');
 const html = fs.readFileSync(path.join(root, 'ui', 'board.html'), 'utf8');
 const marker = '/*__APP_JS__*/';
 if (!html.includes(marker)) throw new Error('ui/board.html 缺少 /*__APP_JS__*/ 占位符');
+// 内联离线拉丁变量字体（Inter + JetBrains Mono，SIL OFL-1.1，单文件零外联）
+const inlineFont = (file) => {
+  const p = path.join(root, 'ui', 'fonts', file);
+  return fs.existsSync(p) ? `data:font/woff2;base64,${fs.readFileSync(p).toString('base64')}` : '';
+};
+const withFonts = html
+  .replace('/*__FONT_INTER__*/', () => {
+    const src = inlineFont('inter-latin-var.woff2');
+    return src ? `@font-face{font-family:"Inter Variable";font-style:normal;font-weight:100 900;font-display:swap;src:url(${src}) format("woff2");}` : '';
+  })
+  .replace('/*__FONT_JBMONO__*/', () => {
+    const src = inlineFont('jetbrains-mono-latin-var.woff2');
+    return src ? `@font-face{font-family:"JetBrains Mono Variable";font-style:normal;font-weight:100 800;font-display:swap;src:url(${src}) format("woff2");}` : '';
+  });
 // </script> 不能出现在内联脚本里
 const safeJs = js.replace(/<\/script/gi, '<\\/script');
 const out = path.join(root, 'r-lawdesk', 'dist', 'board.html');
 fs.mkdirSync(path.dirname(out), { recursive: true });
-fs.writeFileSync(out, html.replace(marker, () => safeJs));
+fs.writeFileSync(out, withFonts.replace(marker, () => safeJs));
 console.log(`built ${path.relative(root, out)} (${(fs.statSync(out).size / 1024).toFixed(1)} KB)`);
 
 // 律所工作台 Pro 抽屉宿主页（AppBridge 打包成单文件，辅助服务 /panel 内联）

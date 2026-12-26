@@ -18,9 +18,163 @@ import { fileURLToPath } from 'node:url';
 import {
   ALL_STAGING_DIRS, categoryLabel, categoryOf, ITEM_CATEGORIES, LEGACY_STAGING_DIRS, normCategory, sharedStagingName, normStatus, presetOf, STAGING_DIR, statusLabel,
 } from './presets.mjs';
+import { decryptSecret, encryptSecret } from './vault.mjs';
 import { OPEN_TURN_STALE_MS, zcodeActiveAgents, zcodeSessions, zcodeTurnLedger } from './zcode-sessions.mjs';
 
 export const HOME = process.env.LAWDESK_HOME || path.join(os.homedir(), '.zcode', 'r-lawdesk');
+const currentHome = () => process.env.LAWDESK_HOME || HOME;
+const PLUGIN_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const READONLY_DIR_RE = /[\\/](?:01_委托材料|01_客户文件|02_客户提供|06_对方提交|07_法院文件)(?:【只读】)?(?:[\\/]|$)/;
+const SENSITIVE_NAME_RE = /^(?:\.env(?:\..+)?|id_rsa.*|id_ed25519.*|config\.toml)$/i;
+const SENSITIVE_EXT_RE = /\.(?:pem|key|pfx|p12)$/i;
+
+/** 解析真实规范路径（不存在的文件向上回溯最近存在祖先 realpath，Windows 统一小写）。 */
+export function resolveRealPath(targetPath) {
+  const raw = String(targetPath || '').trim();
+  if (!raw || !path.isAbsolute(raw)) throw new UserError(`需要绝对路径：${raw || '（空）'}`);
+  const abs = path.resolve(raw);
+  const tail = [];
+  let cur = abs;
+  let real = abs;
+  for (;;) {
+    try {
+      real = path.join(fs.realpathSync(cur), ...tail);
+      break;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+    }
+  }
+  return real;
+}
+
+const cmpPath = (p) => (process.platform === 'win32' ? path.resolve(String(p || '')).toLowerCase() : path.resolve(String(p || '')));
+const isUnder = (root, target) => {
+  const r = cmpPath(root);
+  const t = cmpPath(target);
+  return t === r || t.startsWith(r + path.sep);
+};
+
+function isInTmpWorkspace(real) {
+  const tmp = resolveRealPath(os.tmpdir());
+  if (!isUnder(tmp, real)) return false;
+  // 即使 LAWDESK_HOME 位于 os.tmpdir() 下（单测环境），HOME 本身仍视为绝对禁区
+  if (isUnder(resolveRealPath(currentHome()), real)) return false;
+  return true;
+}
+
+function sensitiveRoots() {
+  const home = os.homedir();
+  const list = [
+    currentHome(),
+    path.join(home, '.zcode'),
+    path.join(home, '.gemini'),
+    path.join(home, '.claude'),
+    path.join(home, '.agents'),
+    path.join(home, '.ssh'),
+    path.join(home, '.aws'),
+    path.join(home, '.config'),
+    path.join(home, '.mineru'),
+    PLUGIN_ROOT_DIR,
+  ];
+  const siblingPro = path.join(path.dirname(PLUGIN_ROOT_DIR), 'lawdesk-pro');
+  list.push(siblingPro);
+  if (process.platform === 'win32') {
+    if (process.env.APPDATA) list.push(process.env.APPDATA);
+    if (process.env.LOCALAPPDATA) list.push(process.env.LOCALAPPDATA);
+    list.push('C:\\Windows', 'C:\\Program Files', 'C:\\Program Files (x86)', 'C:\\ProgramData');
+  } else {
+    list.push('/etc', '/usr', '/var', '/System', '/Library');
+  }
+  return list.filter(Boolean).map((p) => {
+    try { return resolveRealPath(p); } catch { return path.resolve(p); }
+  });
+}
+
+function assertNotSensitive(real, label = '文件') {
+  const base = path.basename(real);
+  const segs = real.split(path.sep);
+  if (segs.includes('.git') || SENSITIVE_NAME_RE.test(base) || SENSITIVE_EXT_RE.test(base)) {
+    throw new UserError(`安全限制：禁止访问敏感${label}（${base}）`);
+  }
+  // 最高优先级：即使位于 os.tmpdir()，当前 HOME（r-lawdesk 配置/凭据库）一律禁访
+  if (isUnder(resolveRealPath(currentHome()), real)) {
+    throw new UserError(`安全限制：禁止直接访问工作台配置与凭据目录（${label}）`);
+  }
+  if (isInTmpWorkspace(real)) return;
+  for (const sr of sensitiveRoots()) {
+    if (isUnder(sr, real)) {
+      throw new UserError(`安全限制：禁止访问系统、插件或凭据目录（${label}）`);
+    }
+  }
+}
+
+function hasMatterAncestor(real) {
+  let cur = real;
+  for (let i = 0; i < 6; i++) {
+    if (fs.existsSync(path.join(cur, 'matter.json'))) return true;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return false;
+}
+
+/** 校验只读路径：拒绝敏感凭据/配置/系统/插件目录，并可选限制扩展名。返回解析后的真实绝对路径。 */
+export function assertSafeReadPath(targetPath, { label = '路径', allowedExts = null } = {}) {
+  const real = resolveRealPath(targetPath);
+  assertNotSensitive(real, label);
+  if (Array.isArray(allowedExts) && allowedExts.length) {
+    const ext = path.extname(real).toLowerCase();
+    if (!allowedExts.includes(ext)) throw new UserError(`安全限制：${label}仅支持 ${allowedExts.join(' / ')} 格式`);
+  }
+  return real;
+}
+
+/** 校验写入路径：拒绝敏感目录、只读原件目录、raw/ 目录；限制扩展名与工作区边界。 */
+export function assertSafeWritePath(targetPath, { label = '输出路径', allowedExts = null, requireWorkspace = true } = {}) {
+  const real = resolveRealPath(targetPath);
+  assertNotSensitive(real, label);
+  if (READONLY_DIR_RE.test(real)) {
+    throw new UserError(`安全限制：禁止写入只读原件目录（${label}）`);
+  }
+  const segs = real.split(path.sep).map((s) => s.toLowerCase());
+  if (segs.includes('raw')) {
+    const kb = getConfig().kb_root;
+    if (kb && isUnder(resolveRealPath(kb), real)) throw new UserError('安全限制：禁止写入知识库 raw/ 只读区');
+  }
+  if (Array.isArray(allowedExts) && allowedExts.length) {
+    const ext = path.extname(real).toLowerCase();
+    if (!allowedExts.includes(ext)) throw new UserError(`安全限制：${label}仅支持 ${allowedExts.join(' / ')} 格式`);
+  }
+  if (requireWorkspace) {
+    const cfg = getConfig();
+    const roots = [cfg.library_root, ...Object.values(cfg.category_dirs || {})]
+      .filter(Boolean).map((p) => resolveRealPath(p));
+    const inAllowed = roots.some((r) => isUnder(r, real)) || hasMatterAncestor(real) || isInTmpWorkspace(real);
+    if (!inAllowed) {
+      throw new UserError(`安全限制：${label}必须位于案件库目录、有效案卷目录或系统临时目录内`);
+    }
+  }
+  return real;
+}
+
+/** 校验远程 HTTP(S) URL：生产模式下强制 https 且拒绝私网/回环/元数据地址（防 SSRF / Token 泄露）。 */
+export function assertSafeRemoteUrl(rawUrl, { allowLocalHttp = false } = {}) {
+  let u;
+  try { u = new URL(String(rawUrl || '').trim()); } catch { throw new UserError(`无效的远程地址：${rawUrl}`); }
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0';
+  if (allowLocalHttp && isLocal && (u.protocol === 'http:' || u.protocol === 'https:')) return u;
+  if (u.protocol !== 'https:') throw new UserError(`安全限制：远程地址必须使用 HTTPS 协议（${u.protocol}）`);
+  if (isLocal || host.endsWith('.local')) throw new UserError(`安全限制：拒绝访问本机回环地址（${host}）`);
+  if (/^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^0\./.test(host) || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) || /^(fc|fd|fe80)/i.test(host)) {
+    throw new UserError(`安全限制：拒绝访问内网或链路本地地址（${host}）`);
+  }
+  return u;
+}
 const RUNNING_TTL_MS = 3 * 60 * 60 * 1000; // 一轮回答超过 3 小时仍无 Stop，视为异常残留
 const SCAN_MAX_DEPTH = 3;
 
@@ -208,10 +362,9 @@ function patchSignature(cur, p) {
     if (!m) throw new UserError('logo 只支持 PNG、JPG、GIF 图片');
     img = { ext: LOGO_EXT[m[1]], data: Buffer.from(m[2], 'base64') };
   } else if (p.logo) {
-    const src = String(p.logo).trim();
+    const src = assertSafeReadPath(String(p.logo).trim(), { label: '署名 logo', allowedExts: ['.png', '.jpg', '.jpeg', '.gif'] });
     const ext = path.extname(src).toLowerCase().replace('.jpeg', '.jpg');
-    if (!path.isAbsolute(src) || !fs.existsSync(src)) throw new UserError(`logo 图片不存在：${src}`);
-    if (!Object.values(LOGO_EXT).includes(ext)) throw new UserError('logo 只支持 PNG、JPG、GIF 图片');
+    if (!fs.existsSync(src)) throw new UserError(`logo 图片不存在：${src}`);
     img = { ext, data: fs.readFileSync(src) };
   } else if (p.logo === '') {
     for (const e of Object.values(LOGO_EXT)) fs.rmSync(path.join(HOME, `signature-logo${e}`), { force: true });
@@ -235,8 +388,47 @@ export function getConfig() {
     library_root_source: envRoot ? 'env' : (cfg.library_root ? 'config' : 'unset'),
     default_lawyer: cfg.default_lawyer || '',
     category_dirs: cfg.category_dirs && typeof cfg.category_dirs === 'object' ? cfg.category_dirs : {},
-    // 云端 OCR（mineru）一次授权长期有效（用户 2026-11-10 定）：未开启时 /ocr 须先向用户说明「云端识别＝外发」并征得同意
+    // 云端 OCR 一次授权长期有效：开启后所选云端引擎（PaddleOCR / MinerU）可直接上传识别，不再逐次询问
     allow_cloud_ocr: cfg.allow_cloud_ocr === true,
+    // OCR 多引擎优先级与配置（云端 PaddleOCR / 云端 MinerU / 本地 MinerU）；令牌只写不回显
+    ocr: (() => {
+      const VALID = ['cloud_paddle', 'cloud_mineru', 'local_mineru'];
+      const DEFAULT_ORDER = ['local_mineru', 'cloud_paddle', 'cloud_mineru'];
+      const raw = cfg.ocr && typeof cfg.ocr === 'object' ? cfg.ocr : {};
+      const pad = raw.paddle && typeof raw.paddle === 'object' ? raw.paddle : {};
+      const envToken = String(process.env.PADDLEOCR_ACCESS_TOKEN || process.env.PADDLEOCR_MCP_AISTUDIO_ACCESS_TOKEN || process.env.AISTUDIO_TOKEN || '').trim();
+      const cfgToken = decryptSecret(String(pad.token || '').trim());
+      const token = cfgToken || envToken;
+      const tokenHint = token ? (token.length <= 8 ? '已保存' : `${token.slice(0, 4)}…${token.slice(-4)}`) : '';
+      const rawPrimary = VALID.includes(raw.primary) ? raw.primary : '';
+      const rawOrder = Array.isArray(raw.order) ? [...new Set(raw.order.filter((k) => VALID.includes(k)))] : [];
+      const order = [];
+      if (rawPrimary) order.push(rawPrimary);
+      for (const k of rawOrder) if (!order.includes(k)) order.push(k);
+      for (const k of DEFAULT_ORDER) if (!order.includes(k)) order.push(k);
+      const primary = rawPrimary || order[0];
+      const maxPages = Number.isInteger(Number(pad.max_pages_per_doc)) ? Math.max(1, Math.min(1000, Number(pad.max_pages_per_doc))) : 100;
+      const dailyLimit = Number.isInteger(Number(pad.daily_limit)) ? Math.max(1, Math.min(10_000_000, Number(pad.daily_limit))) : 60000;
+      return {
+        primary,
+        primary_set: !!rawPrimary,
+        fallback: raw.fallback !== false,
+        order,
+        paddle: {
+          endpoint: typeof pad.endpoint === 'string' && pad.endpoint.trim()
+            ? pad.endpoint.trim().replace(/\/+$/, '') : 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs',
+          model: typeof pad.model === 'string' && pad.model.trim() ? pad.model.trim() : 'PaddleOCR-VL-1.8',
+          token_set: !!token,
+          token_source: cfgToken ? 'config' : envToken ? 'env' : '',
+          token_hint: tokenHint,
+          max_pages_per_doc: maxPages,
+          daily_limit: dailyLimit,
+          use_orientation: pad.use_orientation === true,
+          use_unwarping: pad.use_unwarping === true,
+          use_chart: pad.use_chart === true,
+        },
+      };
+    })(),
     // 每日简报产物目录：null/''=未启用（不内置任何默认路径）、字符串=指定目录
     digest_dir: cfg.digest_dir === undefined ? null : cfg.digest_dir,
     // 微信记录读取工具目录（简报依赖自检用）：''＝自动查找
@@ -244,7 +436,7 @@ export function getConfig() {
     // 新版本检查（到 GitHub 查发布仓库版本号）：默认开，设置「关于」可关
     check_update: cfg.check_update !== false,
     // 法院送达核验（zxfw 要求输入受送达人手机号或证件号后四位）：只回「是否已设置」，值本身只在 courtVerifyCode() 里读
-    court_verify: { type: cfg.court_verify?.type === 'zjhm' ? 'zjhm' : 'sjhm', set: /^[0-9Xx]{4}$/.test(String(cfg.court_verify?.last4 || '')) },
+    court_verify: { type: cfg.court_verify?.type === 'zjhm' ? 'zjhm' : 'sjhm', set: /^[0-9Xx]{4}$/.test(decryptSecret(String(cfg.court_verify?.last4 || ''))) },
     // 邮件收件（himalaya）：账号名 ''＝用 himalaya 的默认账号（与每日简报同一个）；只收这一个邮箱的这一个文件夹
     mail: {
       account: typeof cfg.mail?.account === 'string' ? cfg.mail.account : '',
@@ -262,7 +454,7 @@ export function getConfig() {
     feishu: {
       enabled: cfg.feishu?.enabled !== false,
       app_id: typeof cfg.feishu?.app_id === 'string' ? cfg.feishu.app_id : '',
-      app_secret_set: !!String(cfg.feishu?.app_secret || '').trim(),
+      app_secret_set: !!decryptSecret(String(cfg.feishu?.app_secret || '').trim()),
       chat_id: typeof cfg.feishu?.chat_id === 'string' ? cfg.feishu.chat_id : '',
       config_path: typeof cfg.feishu?.config_path === 'string' ? cfg.feishu.config_path : '',
     },
@@ -485,6 +677,65 @@ export function setConfig(patch) {
     }
     if (patch.default_lawyer !== undefined) cur.default_lawyer = String(patch.default_lawyer || '').trim();
     if (patch.allow_cloud_ocr !== undefined) cur.allow_cloud_ocr = patch.allow_cloud_ocr === true;
+    if (patch.ocr !== undefined && patch.ocr && typeof patch.ocr === 'object') {
+      const VALID = ['cloud_paddle', 'cloud_mineru', 'local_mineru'];
+      const prev = cur.ocr && typeof cur.ocr === 'object' ? cur.ocr : {};
+      const next = { ...prev };
+      if (patch.ocr.primary !== undefined) {
+        if (!VALID.includes(patch.ocr.primary)) throw new UserError(`ocr.primary 只能是 ${VALID.join(' / ')}`);
+        next.primary = patch.ocr.primary;
+      }
+      if (patch.ocr.fallback !== undefined) next.fallback = patch.ocr.fallback !== false;
+      if (Array.isArray(patch.ocr.order)) {
+        const cleaned = [...new Set(patch.ocr.order.filter((k) => VALID.includes(k)))];
+        for (const k of VALID) if (!cleaned.includes(k)) cleaned.push(k);
+        next.order = cleaned;
+        if (patch.ocr.primary === undefined && cleaned.length) next.primary = cleaned[0];
+      } else if (next.primary) {
+        const rest = (Array.isArray(next.order) ? next.order : VALID).filter((k) => VALID.includes(k) && k !== next.primary);
+        for (const k of VALID) if (k !== next.primary && !rest.includes(k)) rest.push(k);
+        next.order = [next.primary, ...rest];
+      }
+      if (patch.ocr.paddle && typeof patch.ocr.paddle === 'object') {
+        const pp = patch.ocr.paddle;
+        const pnext = { ...(prev.paddle || {}) };
+        if (pp.endpoint !== undefined) {
+          const ep = String(pp.endpoint || '').trim().replace(/\/+$/, '');
+          if (ep) {
+            assertSafeRemoteUrl(ep);
+            pnext.endpoint = ep;
+          } else {
+            delete pnext.endpoint;
+          }
+        }
+        if (pp.model !== undefined) {
+          const md = String(pp.model || '').trim().slice(0, 80);
+          if (md) pnext.model = md; else delete pnext.model;
+        }
+        if (pp.clear_token === true) {
+          delete pnext.token;
+        } else if (pp.token !== undefined) {
+          const tk = String(pp.token || '').trim().replace(/^bearer\s+/i, '');
+          if (/\s/.test(tk)) throw new UserError('PaddleOCR 令牌里不能包含空格或换行，请重新复制');
+          if (tk) pnext.token = encryptSecret(tk);
+        }
+        if (pp.max_pages_per_doc !== undefined) {
+          const n = Math.round(Number(pp.max_pages_per_doc));
+          if (!Number.isInteger(n) || n < 1 || n > 1000) throw new UserError('单文档页数上限须为 1–1000 的整数');
+          pnext.max_pages_per_doc = n;
+        }
+        if (pp.daily_limit !== undefined) {
+          const n = Math.round(Number(pp.daily_limit));
+          if (!Number.isInteger(n) || n < 1 || n > 10_000_000) throw new UserError('每日页数上限须为正整数');
+          pnext.daily_limit = n;
+        }
+        if (pp.use_orientation !== undefined) pnext.use_orientation = pp.use_orientation === true;
+        if (pp.use_unwarping !== undefined) pnext.use_unwarping = pp.use_unwarping === true;
+        if (pp.use_chart !== undefined) pnext.use_chart = pp.use_chart === true;
+        next.paddle = pnext;
+      }
+      cur.ocr = next;
+    }
     if (patch.check_update !== undefined) cur.check_update = patch.check_update !== false;
     if (patch.court_verify !== undefined && patch.court_verify && typeof patch.court_verify === 'object') {
       const next = { ...(cur.court_verify || {}) };
@@ -495,7 +746,7 @@ export function setConfig(patch) {
       if (patch.court_verify.last4 !== undefined) {
         const v = String(patch.court_verify.last4 || '').trim().toUpperCase();
         if (v && !/^[0-9X]{4}$/.test(v)) throw new UserError('后四位须为 4 位数字（证件号末位可为 X）');
-        if (v) next.last4 = v; else delete next.last4;
+        if (v) next.last4 = encryptSecret(v); else delete next.last4;
       }
       cur.court_verify = next;
     }
@@ -527,7 +778,7 @@ export function setConfig(patch) {
       }
       if (patch.feishu.app_secret !== undefined) {
         const v = String(patch.feishu.app_secret || '').trim();
-        if (v) next.app_secret = v; else delete next.app_secret;
+        if (v) next.app_secret = encryptSecret(v); else delete next.app_secret;
       }
       if (patch.feishu.chat_id !== undefined) next.chat_id = String(patch.feishu.chat_id || '').trim();
       if (patch.feishu.config_path !== undefined) {
@@ -635,6 +886,7 @@ export function setConfig(patch) {
       cur.category_dirs = next;
     }
     writeJsonAtomic(CONFIG_FILE(), cur);
+    try { fs.chmodSync(CONFIG_FILE(), 0o600); } catch { /* Windows 无权限位 */ }
     if (patch.tool_profile !== undefined) {
       const targetRoot = process.env.LAWDESK_LIBRARY_ROOT || cur.library_root || '';
       saveLibraryToolProfile(targetRoot, patch.tool_profile);
@@ -646,8 +898,15 @@ export function setConfig(patch) {
 /** 法院送达核验码（本机配置原值）：{type: sjhm|zjhm, last4} 或 null。只给 court.mjs 用，不进任何返回值。 */
 export function courtVerifyCode() {
   const v = (readJson(CONFIG_FILE(), {}) || {}).court_verify;
-  const last4 = String(v?.last4 || '');
+  const last4 = decryptSecret(String(v?.last4 || ''));
   return /^[0-9X]{4}$/.test(last4) ? { type: v.type === 'zjhm' ? 'zjhm' : 'sjhm', last4 } : null;
+}
+
+/** 百度飞桨 PaddleOCR 访问令牌（仅内部调用 ocr.mjs 使用，不进任何返回值）。 */
+export function paddleToken() {
+  const cfg = readJson(CONFIG_FILE(), {}) || {};
+  return decryptSecret(String(cfg.ocr?.paddle?.token || '').trim())
+    || String(process.env.PADDLEOCR_ACCESS_TOKEN || process.env.PADDLEOCR_MCP_AISTUDIO_ACCESS_TOKEN || process.env.AISTUDIO_TOKEN || '').trim();
 }
 
 /** 某类项目的存放文件夹（默认 <库根>/<分类>，可在设置里改）。 */
@@ -874,7 +1133,7 @@ export function feishuSettings() {
   return {
     enabled: raw.enabled !== false,
     app_id: typeof raw.app_id === 'string' ? raw.app_id : '',
-    app_secret: typeof raw.app_secret === 'string' ? raw.app_secret : '',
+    app_secret: typeof raw.app_secret === 'string' ? decryptSecret(raw.app_secret) : '',
     chat_id: typeof raw.chat_id === 'string' ? raw.chat_id : '',
     config_path: typeof raw.config_path === 'string' ? raw.config_path : '',
   };

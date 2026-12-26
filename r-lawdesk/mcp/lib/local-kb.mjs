@@ -245,6 +245,7 @@ function openDb(dbPath) {
   const db = new DatabaseSync(dbPath);
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 3000;
     PRAGMA synchronous = NORMAL;
     CREATE TABLE IF NOT EXISTS meta (
       key TEXT PRIMARY KEY,
@@ -553,8 +554,8 @@ export function kbSearch(options = {}) {
       params.push(category);
     }
     for (const tg of filterTags) {
-      whereClauses.push('p.tags_text LIKE ?');
-      params.push(`%${tg}%`);
+      whereClauses.push('EXISTS (SELECT 1 FROM json_each(p.tags_json) WHERE json_each.value = ?)');
+      params.push(tg);
     }
 
     // 区分 ≥3 字符（走 FTS5 trigram）与 1-2 字符（走 LIKE）
@@ -790,7 +791,10 @@ export function kbCapture(options = {}) {
     throw new Error(`目标页面已存在：${relPath}（如需覆盖请传 overwrite: true）`);
   }
 
-  // 生成符合 .wiki-schema.md 的 Markdown
+  // 生成符合 .wiki-schema.md 的 Markdown（清洗标题/摘要/双链中的换行、| 与 ]]，防止破坏 Obsidian 双链格式）
+  const cleanInline = (s) => String(s || '').replace(/[\r\n]+/g, ' ').replace(/\]\]/g, '］］').replace(/\|/g, '｜').trim();
+  const safeHead = cleanInline(title);
+  const safeSummary = cleanInline(summary);
   const fmLines = [
     '---',
     `tags: [${tags.map((t) => JSON.stringify(t)).join(', ')}]`,
@@ -799,16 +803,17 @@ export function kbCapture(options = {}) {
     `sources: [${sources.map((s) => JSON.stringify(s)).join(', ')}]`,
     '---',
     '',
-    `# ${title}`,
+    `# ${safeHead}`,
     '',
-    `> ${summary}`,
+    `> ${safeSummary}`,
     '',
     content,
   ];
   if (related.length > 0) {
     fmLines.push('', '## 相关页面', '');
     for (const r of related) {
-      fmLines.push(`- ${r.startsWith('[[') ? r : `[[${r}]]`}`);
+      const cleanedRel = cleanInline(r.replace(/^\[\[|\]\]$/g, ''));
+      if (cleanedRel) fmLines.push(`- [[${cleanedRel}]]`);
     }
   }
   fmLines.push('');
@@ -820,7 +825,7 @@ export function kbCapture(options = {}) {
   // 追加 index.md
   let indexUpdated = false;
   const indexPath = path.join(kbRoot, 'index.md');
-  const indexLine = `- [[${relPath}|${title}]] — ${summary.slice(0, 80)}（${date}）`;
+  const indexLine = `- [[${relPath}|${safeHead}]] — ${safeSummary.slice(0, 80)}（${date}）`;
   if (fs.existsSync(indexPath)) {
     let idxContent = fs.readFileSync(indexPath, 'utf8');
     if (!idxContent.includes(relPath)) {
@@ -842,11 +847,11 @@ export function kbCapture(options = {}) {
   const logPath = path.join(kbRoot, 'log.md');
   const logEntry = [
     '',
-    `## ${date} — 沉淀入库：${title}`,
+    `## ${date} — 沉淀入库：${safeHead}`,
     '',
     `- **操作**：通过 r-lawdesk 沉淀写入 \`${relPath}\``,
-    tags.length ? `- **标签**：${tags.join('、')}` : '',
-    `- **摘要**：${summary.slice(0, 120)}`,
+    tags.length ? `- **标签**：${tags.map(cleanInline).join('、')}` : '',
+    `- **摘要**：${safeSummary.slice(0, 120)}`,
     `- **状态**：完成`,
     '',
   ].filter((x, i, a) => !(x === '' && a[i - 1] === '')).join('\n');

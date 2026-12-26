@@ -10,6 +10,7 @@
 // fail-open 不阻断正常对话。导出 decide() 供自检直接调用。
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -72,6 +73,30 @@ function patchTargets(input) {
   return out;
 }
 
+/** 展开命令中的常见家目录/环境变量缩写，防止通过 ~ / $env:USERPROFILE / %USERPROFILE% / %LOCALAPPDATA% 绕过。 */
+function expandShellVars(cmd, env = process.env) {
+  const home = env.USERPROFILE || env.HOME || os.homedir();
+  const localApp = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  return String(cmd || '')
+    .replace(/\$env:USERPROFILE\b|%USERPROFILE%|\$\{HOME\}|\$HOME\b/gi, home)
+    .replace(/\$env:LOCALAPPDATA\b|%LOCALAPPDATA%/gi, localApp)
+    .replace(/\$env:APPDATA\b|%APPDATA%/gi, appData)
+    .replace(/(^|[\s"'`=:(])~(?=[\\/]|$)/g, `$1${home}`);
+}
+
+/** 从命令文本提取可能的路径 token（含 ../ 相对路径），用于按 shellCwd 解析比对。 */
+function extractCmdTokens(cmd) {
+  const out = [];
+  for (const m of String(cmd || '').matchAll(/"([^"]+)"|'([^']+)'|([^\s;&|<>()]+)/g)) {
+    const raw = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+    if (!raw || raw.startsWith('-')) continue;
+    const cleaned = raw.replace(/^.*=/, '').trim();
+    if (cleaned && (/[\\/]/.test(cleaned) || cleaned.startsWith('.'))) out.push(cleaned);
+  }
+  return out;
+}
+
 /** 判定：返回 '' 放行，否则返回拦截原因。 */
 export function decide(payload, env = process.env, opts = {}) {
   const roots = protectedRoots(env, opts);
@@ -103,13 +128,19 @@ export function decide(payload, env = process.env, opts = {}) {
   if (SHELL_TOOL.test(name)) {
     const cmd = String(input.CommandLine || input.command || input.cmd || input.script || input.commandLine || '');
     if (!cmd || !SHELL_MUTATE.test(cmd)) return '';
-    const cmdNorm = process.platform === 'win32' ? cmd.toLowerCase().replace(/\//g, '\\') : cmd;
+    const expanded = expandShellVars(cmd, env);
+    const cmdNorm = process.platform === 'win32' ? expanded.toLowerCase().replace(/\//g, '\\') : expanded;
     const shellCwd = String(input.Cwd || input.cwd || cwd);
-    // ① 命令本身直接写到了受保护目录路径
+    const tokens = extractCmdTokens(expanded);
+    // ① 命令本身直接写到了受保护目录路径（含展开环境变量/家目录后匹配）
     for (const r of roots) {
       const rn = normCmp(r);
       if (cmdNorm.includes(rn)) return why(r);
-      // 相对路径写操作：若当前 cwd 本身就在受保护目录内
+      // ② 命令行相对路径（如 ../plugins/r-lawdesk/...）按 shellCwd 解析后再比对
+      for (const tok of tokens) {
+        if (within(r, tok, shellCwd)) return why(tok);
+      }
+      // ③ 若当前 cwd 本身就在受保护目录内
       if (within(r, shellCwd, shellCwd)) return why(shellCwd);
     }
   }

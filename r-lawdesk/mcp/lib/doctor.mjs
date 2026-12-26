@@ -11,6 +11,7 @@ import path from 'node:path';
 
 import { PRESETS, STAGING_DIR } from './presets.mjs';
 import { getConfig, readJson } from './store.mjs';
+import { findBin, ocrTools, readOcrUsage, resolveOcrOrder } from './ocr.mjs';
 import { BUNDLED_DEPS, BUNDLED_SKILLS, bundledSkills, isBundledDir, setBundledDisabled, syncBundledOverrides } from './skill-overrides.mjs';
 
 const MAX_FILE = 400 * 1024;
@@ -238,7 +239,7 @@ function checkCommands() {
 // ---------------------------------------------------------------- 技能清单 / MinerU / MCP（设置页「技能」「MCP 服务」「文档识别」）
 
 const LEGAL_RE = /法律|律师|律所|案件|案卷|诉讼|仲裁|合同|证据|判决|裁判|裁定|检索|尽调|合规|文书|起诉|答辩|法规|类案|执行|工商|企业信息|legal|lawyer|\blaw\b|contract|litigation|court|casebench/i;
-const DOC_RE = /mineru|\bocr\b|pdf|docx|xlsx|pptx|word|excel|文档|扫描|表格|图表|可视化/i;
+const DOC_RE = /mineru|paddleocr|\bocr\b|pdf|docx|xlsx|pptx|word|excel|文档|扫描|表格|图表|可视化/i;
 /** 用户可停用的技能根：只限用户级与工作区的 .zcode/skills、.agents/skills（其他插件的技能由各自插件管理，不动）。 */
 const TOGGLE_SCOPES = new Set(['用户', '工作区']);
 const disabledRootOf = (skillsRoot) => path.join(path.dirname(skillsRoot), 'skills-disabled');
@@ -340,7 +341,7 @@ export function skillUsable(name, libraryRoot = getConfig().library_root) {
 function which(bin) {
   const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
   const extra = process.platform === 'win32'
-    ? [process.env.APPDATA && path.join(process.env.APPDATA, 'npm'), process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Python')]
+    ? [process.env.APPDATA && path.join(process.env.APPDATA, 'npm'), process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Python'), path.join(os.homedir(), '.local', 'bin')]
     : [path.join(os.homedir(), '.npm-global', 'bin'), path.join(os.homedir(), '.local', 'bin'), '/usr/local/bin', '/opt/homebrew/bin'];
   const dirs = [...String(process.env.PATH || '').split(path.delimiter), ...extra].filter(Boolean);
   for (const d of dirs) {
@@ -352,7 +353,7 @@ function which(bin) {
   return '';
 }
 
-/** MinerU 就绪情况：技能（mineru）、云端客户端 mineru-open-api、本机解析 mineru、云端 token。 */
+/** MinerU 就绪情况（保留旧字段兼容）：技能、云端客户端 mineru-open-api、本机解析 mineru、云端 token。 */
 export function mineruStatus(skills) {
   const skill = (skills || []).find((s) => /mineru/i.test(s.name) && !s.disabled) || null;
   const cli = which('mineru-open-api');
@@ -366,6 +367,100 @@ export function mineruStatus(skills) {
   };
 }
 
+/** 三引擎 OCR 综合就绪快照（云端 PaddleOCR / 云端 MinerU / 本地 MinerU）。 */
+export function ocrStatus(skills, mcpServers = null) {
+  const cfg = getConfig();
+  const mu = mineruStatus(skills);
+  const t = ocrTools();
+  const pad = cfg.ocr?.paddle || {};
+  const usage = readOcrUsage();
+  const order = resolveOcrOrder({ ...t, fallback: true });
+  const effectiveOrder = resolveOcrOrder(t);
+  const uvxBin = findBin('uvx');
+  const srvs = Array.isArray(mcpServers) ? mcpServers : [];
+  const paddleMcp = srvs.find((s) => /paddleocr/i.test(`${s.name} ${s.target}`) && !s.disabled)
+    || srvs.find((s) => /paddleocr/i.test(`${s.name} ${s.target}`))
+    || null;
+
+  const cloudPaddleReady = !!(pad.token_set && t.cloud_allowed);
+  const cloudMineruReady = !!(mu.cli && t.cloud_allowed);
+  const localMineruReady = !!mu.local;
+
+  const engines = {
+    cloud_paddle: {
+      id: 'cloud_paddle',
+      label: '云端 PaddleOCR',
+      kind: 'cloud',
+      status: cloudPaddleReady ? 'ready' : pad.token_set ? 'needs_cloud_switch' : 'unconfigured',
+      configured: !!pad.token_set,
+      allowed: !!t.cloud_allowed,
+      ready: cloudPaddleReady,
+      endpoint: pad.endpoint,
+      model: pad.model,
+      token_set: !!pad.token_set,
+      token_source: pad.token_source || '',
+      token_hint: pad.token_hint || '',
+      max_pages_per_doc: pad.max_pages_per_doc || 100,
+      daily_limit: pad.daily_limit || 60000,
+      today_pages: usage.cloud_paddle || 0,
+      mcp: {
+        uvx: !!uvxBin,
+        uvx_bin: uvxBin,
+        installed: !!(paddleMcp && !paddleMcp.disabled),
+        server: paddleMcp ? { name: paddleMcp.name, scope: paddleMcp.scope, disabled: !!paddleMcp.disabled } : null,
+      },
+      reason: cloudPaddleReady
+        ? `已就绪 · ${pad.model}（单文档 ≤ ${pad.max_pages_per_doc || 100} 页自动分片）`
+        : pad.token_set
+          ? '已保存令牌，开启「允许上传云端 OCR」即可启用'
+          : '未配置飞桨星河社区 Access Token',
+    },
+    cloud_mineru: {
+      id: 'cloud_mineru',
+      label: '云端 MinerU',
+      kind: 'cloud',
+      status: cloudMineruReady ? 'ready' : mu.cli ? 'needs_cloud_switch' : mu.skill ? 'partial' : 'unconfigured',
+      configured: !!mu.cli,
+      allowed: !!t.cloud_allowed,
+      ready: cloudMineruReady,
+      skill: mu.skill,
+      cli: mu.cli,
+      token: mu.token,
+      today_pages: usage.cloud_mineru || 0,
+      reason: cloudMineruReady
+        ? (mu.token ? '已就绪 · 已配置云端 Token' : '已就绪 · 免费额度（20 页 / 10 MB）')
+        : mu.cli
+          ? '已安装组件，开启「允许上传云端 OCR」即可启用'
+          : mu.skill ? '已装技能，缺 mineru-open-api 命令行' : '未安装 mineru-open-api 命令行',
+    },
+    local_mineru: {
+      id: 'local_mineru',
+      label: '本地 MinerU',
+      kind: 'local',
+      status: localMineruReady ? 'ready' : 'unconfigured',
+      configured: localMineruReady,
+      allowed: true,
+      ready: localMineruReady,
+      bin: mu.local,
+      today_pages: usage.local_mineru || 0,
+      reason: localMineruReady ? '已就绪 · 本机离线解析，不上传文件' : '本机未安装 mineru CLI',
+    },
+  };
+
+  const anyReady = effectiveOrder.some((id) => engines[id]?.ready);
+  return {
+    primary: order[0],
+    primary_set: !!cfg.ocr?.primary_set,
+    fallback: t.fallback !== false,
+    order,
+    cloud_allowed: !!t.cloud_allowed,
+    ready: anyReady,
+    active_engine: effectiveOrder.find((id) => engines[id]?.ready) || '',
+    engines,
+    usage,
+  };
+}
+
 function mcpFiles(libraryRoot) {
   const files = [];
   for (const h of homeRoots()) {
@@ -374,6 +469,7 @@ function mcpFiles(libraryRoot) {
       ['.zcode', 'cli', 'mcp.json'], ['.zcode', 'cli', 'settings.json'], ['.zcode', 'cli', 'config.json'], ['.zcode', 'cli', '.claude.json'],
       ['.zcode.json'],
     ]) files.push({ file: path.join(h, ...rel), scope: '用户' });
+    files.push({ file: path.join(h, '.gemini', 'antigravity', 'mcp_config.json'), scope: 'Antigravity' });
     const cache = path.join(h, '.zcode', 'cli', 'plugins', 'cache');
     for (const m of safeDirs(cache)) for (const p of safeDirs(m)) {
       // 同一插件可能缓存了多个版本：取最近修改的那个
@@ -442,9 +538,12 @@ export function runDoctor({ force = false } = {}) {
   issues.push(...checkCommands().map((f) => ({ skill: '（命令）', scope: '用户', ...f })));
   const order = { conflict: 0, warn: 1, info: 2 };
   issues.sort((a, b) => order[a.level] - order[b.level]);
+  const allSkills = [...skills, ...safeDirs(BUNDLED_SKILLS).map((d) => ({ name: path.basename(d), dir: d, scope: '工作台自带' }))];
+  const mcpInv = mcpInventory(libraryRoot);
   const data = {
     checked_at: new Date().toISOString(),
-    mineru: mineruStatus([...skills, ...safeDirs(BUNDLED_SKILLS).map((d) => ({ name: path.basename(d), dir: d, scope: '工作台自带' }))]),
+    mineru: mineruStatus(allSkills),
+    ocr: ocrStatus(allSkills, mcpInv.servers),
     skills: skills.map((s) => ({ name: s.name, scope: s.scope, dir: s.dir })),
     issues,
     counts: { conflict: issues.filter((i) => i.level === 'conflict').length, warn: issues.filter((i) => i.level === 'warn').length, info: issues.filter((i) => i.level === 'info').length },

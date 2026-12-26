@@ -14,10 +14,8 @@ export const ALPHALAWYER_PAGE_URL = `${ALPHALAWYER_ORIGIN}/alpha-tool/#/app/bid-
 export const ALPHALAWYER_DETAIL_TEMPLATE = `${ALPHALAWYER_ORIGIN}/alpha-tool/#/app/bid-detail/{id}`;
 export const DEFAULT_LAWMCP_DIR = path.join(os.homedir(), '.alphalawyer-mcp');
 
-const MISSING_ENDPOINT_ERROR =
-  '本机 AlphaLawyer 配置（alphalawyer.json）缺少 endpoints.searchLegalBids 端点配置，暂无法拉取法律招标。';
-const AUTH_EXPIRED_ERROR =
-  'AlphaLawyer 未登录或登录态已失效，请重新授权后再一键刷新。';
+const MISSING_ENDPOINT_ERROR = '本机 AlphaLawyer 配置缺少 endpoints.searchLegalBids 端点配置，暂无法拉取法律招标。';
+const AUTH_EXPIRED_ERROR = 'AlphaLawyer 未登录或登录态已失效，请重新授权后再一键刷新。';
 
 const AWARD_TYPES = new Set(['成交', '中标', '中选']);
 

@@ -57,64 +57,63 @@ const cardHidden = () => prefs().quotaCard === false;
 
 // ---------------------------------------------------------------- 首页卡
 
-function meterRow(w) {
-  const left = Math.max(0, 100 - w.percentUsed);
-  const tone = toneOf(left);
-  return `<div class="qt-win${w.aux ? ' aux' : ''}" title="${esc(`${w.label}：已用 ${pctText(w.percentUsed)}%${w.resetAt ? `，${resetIn(w.resetAt)}（${new Date(w.resetAt).toLocaleString()}）` : ''}`)}">
-      <span class="qt-wl">${esc(w.label)}</span>
-      <span class="qt-bar t-${tone}"><i style="--w:${left.toFixed(1)}%"></i></span>
-      <span class="qt-wv t-${tone}"><b>${pctText(left)}</b>%</span>
-      ${w.resetAt ? `<span class="qt-reset">${esc(resetIn(w.resetAt))}</span>` : '<span class="qt-reset"></span>'}
-    </div>`;
-}
-
-function tileHtml(a, i) {
-  const p = PROV[a.provider] || { label: a.provider, mark: '?', tone: 'other' };
-  const head = `<div class="qt-top">
-      <span class="qt-mark p-${p.tone}">${p.mark}</span>
-      <span class="qt-name" title="${esc(a.label)}">${esc(a.label)}</span>
-      ${a.plan ? `<span class="qt-plan">${esc(String(a.plan).toUpperCase())}</span>` : `<span class="qt-kind">${a.balance ? '余额' : '套餐'}</span>`}
-    </div>`;
-  let body;
+/** 首页右轨底部极简 4 行 AI 额度条（B 风格：去大彩块、去虚线红框，只留圆点+细条+等宽读数）。 */
+function railQuotaRow(a, i) {
+  const p = PROV[a.provider] || { label: a.provider, tone: 'other' };
+  const name = a.label || p.label;
   if (!a.ok) {
     const keyIssue = /Key|HTTP 40[13]/.test(a.error || '');
-    body = `<div class="qt-err"><span>${esc(a.error || '查询失败')}</span>${keyIssue ? '<button class="btn xs ghost" data-act="quota-manage">检查 Key</button>' : ''}</div>`;
-  } else if (a.balance) {
-    body = `<div class="qt-bal${a.available === false ? ' t-red' : ''}"><b>${esc(money(a.balance))}</b><span>${a.available === false ? '余额不足，已停用' : esc(a.note || '按量计费余额')}</span></div>
-      ${a.balance.granted ? `<div class="qt-sub">其中赠送 ${esc(money({ ...a.balance, amount: a.balance.granted }))}</div>` : ''}`;
-  } else {
-    body = `<div class="qt-wins">${(a.windows || []).map(meterRow).join('')}</div>`;
+    const msg = /HTTP 401|无效|过期/.test(a.error || '') ? 'Key 过期 (401)' : /HTTP 403/.test(a.error || '') ? '鉴权失败 (403)' : String(a.error || '异常').slice(0, 12);
+    return `<div class="qr-row is-bad" style="--k:${i}" title="${esc(a.error || '查询失败')}">
+      <span class="qr-name"><i class="qr-dot t-red"></i><span>${esc(name)}</span></span>
+      <span class="qr-err">${esc(msg)}</span>
+      ${keyIssue ? '<button class="qr-act" data-act="quota-manage">检查</button>' : '<span class="qr-val">异常</span>'}
+    </div>`;
   }
-  return `<div class="qt-tile${a.ok ? '' : ' bad'}" style="--k:${i}">${head}${body}</div>`;
+  if (a.balance) {
+    const tone = a.available === false ? 'red' : 'ok';
+    return `<div class="qr-row" style="--k:${i}" title="${esc(`${name}：${a.note || '按量计费余额'}${a.balance.granted ? `（含赠送 ${money({ ...a.balance, amount: a.balance.granted })}）` : ''}`)}">
+      <span class="qr-name"><i class="qr-dot t-${tone}"></i><span>${esc(name)}</span></span>
+      <span class="qr-sub">${a.available === false ? '余额不足' : '按量余额'}</span>
+      <span class="qr-val tabular${a.available === false ? ' t-red' : ''}">${esc(money(a.balance))}</span>
+    </div>`;
+  }
+  const wins = a.windows || [];
+  // 取剩余最紧的一格展示在细轨里，悬浮看全部窗口与重置时间
+  const tight = wins.reduce((min, w) => (!min || w.percentUsed > min.percentUsed ? w : min), null);
+  const left = tight ? Math.max(0, 100 - tight.percentUsed) : 100;
+  const tone = toneOf(left);
+  const tip = wins.map((w) => `${w.label} 剩 ${pctText(Math.max(0, 100 - w.percentUsed))}%${w.resetAt ? `（${resetIn(w.resetAt)}）` : ''}`).join('\n');
+  return `<div class="qr-row" style="--k:${i}" title="${esc(tip || name)}">
+    <span class="qr-name"><i class="qr-dot t-${tone}"></i><span>${esc(name)}</span></span>
+    <span class="qr-bar t-${tone}"><i style="--w:${left.toFixed(1)}%"></i></span>
+    <span class="qr-val tabular${tone === 'red' ? ' t-red' : tone === 'orange' ? ' t-orange' : ''}">${pctText(left)}%</span>
+  </div>`;
 }
 
-/** 首页卡 HTML；不显示（用户关了）返回空串。 */
+/** 首页卡 HTML（停靠右轨底部）；不显示（用户关了）返回空串。 */
 export function quotaCardHtml() {
   if (cardHidden()) return '';
   ensureQuota(false);
   const q = state.quota;
-  const head = (sub, acts = '') => `<div class="bx-head"><div class="bh-t">AI 额度${sub ? `<span class="muted tabular" style="font-size:11px;font-weight:400">${sub}</span>` : ''}</div>
-      <div class="qt-acts">${acts}<button class="btn xs ghost" data-act="quota-manage">${ICON.gear}管理</button></div></div>`;
-  const refreshBtn = `<button class="icon-btn xs qt-refresh${state.quotaBusy ? ' spin' : ''}" data-act="quota-refresh" title="刷新额度" aria-label="刷新额度">${ICON.refresh}</button>`;
+  const refreshBtn = `<button class="icon-btn xs qt-refresh${state.quotaBusy ? ' spin' : ''}" data-act="quota-refresh" title="刷新剩余额度" aria-label="刷新剩余额度">${ICON.refresh}</button>`;
+  const head = (sub, acts = '') => `<div class="qr-head"><div class="qr-title">AI 剩余额度${sub ? `<span class="qr-meta tabular">${sub}</span>` : ''}</div>
+      <div class="qt-acts">${acts}<button class="qr-link" data-act="quota-manage">管理</button></div></div>`;
   if (!q) {
-    return `<section class="bx-quota">${head('')}
-      <div class="qt-grid">${[0, 1, 2, 3].map((i) => `<div class="qt-tile sk" style="--k:${i}"><i></i><i></i><i></i></div>`).join('')}</div></section>`;
+    return `<section class="bx-quota quota-rail">${head('')}
+      <div class="qr-list">${[0, 1, 2].map(() => '<div class="qr-row sk"><i></i><i></i><i></i></div>').join('')}</div></section>`;
   }
   if (!q.configured) {
-    return `<section class="bx-quota empty">${head('')}
-      <div class="qt-empty">
-        <div class="qt-marks">${PROV_ORDER.map((k) => `<span class="qt-mark p-${PROV[k].tone}">${PROV[k].mark}</span>`).join('')}</div>
-        <button class="btn xs primary" data-act="quota-manage">添加账号</button>
-        <button class="btn xs ghost" data-act="quota-hide" title="隐藏">隐藏</button>
-      </div></section>`;
+    return `<section class="bx-quota quota-rail empty">${head('')}
+      <div class="qr-empty"><span>未配置账号</span><button class="qr-link" data-act="quota-manage">添加账号</button><button class="qr-link" data-act="quota-hide">隐藏</button></div></section>`;
   }
   const list = q.accounts || [];
   const bad = list.filter((a) => !a.ok).length;
-  const sub = q.error ? `<span class="t-red">${esc(q.error)}</span>`
+  const sub = q.error ? `<span class="t-red">异常</span>`
     : !list.length ? '已停用'
-      : `${bad ? `<span class="t-red">${bad} 异常</span>` : ''}${q.fetched_at ? `${bad ? ' · ' : ''}${hm(q.fetched_at)}` : ''}`;
-  return `<section class="bx-quota">${head(sub, refreshBtn)}
-    ${list.length ? `<div class="qt-grid">${list.map(tileHtml).join('')}</div>` : '<div class="muted">在 设置 → AI 额度 里启用账号</div>'}
+      : bad ? `<span class="t-red">· ${bad} 异常</span>` : (q.fetched_at ? `更新于 ${hm(q.fetched_at)}` : '');
+  return `<section class="bx-quota quota-rail">${head(sub, refreshBtn)}
+    ${list.length ? `<div class="qr-list">${list.map(railQuotaRow).join('')}</div>` : '<div class="qr-empty">在设置中启用账号</div>'}
   </section>`;
 }
 

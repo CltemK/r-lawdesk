@@ -14,6 +14,24 @@ import path from 'node:path';
 
 const DPAPI_PREFIX = 'enc:dpapi:v1:';
 const AES_PREFIX = 'enc:aes256gcm:v1:';
+const DECRYPT_CACHE_MAX = 512;
+const decryptCache = new Map();
+
+function cacheKeyOf(cipherText, keyPath) {
+  return `${keyPath || ''}::${cipherText}`;
+}
+
+function cacheGet(cipherText, keyPath) {
+  return decryptCache.get(cacheKeyOf(cipherText, keyPath));
+}
+
+function cacheSet(cipherText, plainText, keyPath) {
+  if (decryptCache.size >= DECRYPT_CACHE_MAX) {
+    const first = decryptCache.keys().next().value;
+    if (first !== undefined) decryptCache.delete(first);
+  }
+  decryptCache.set(cacheKeyOf(cipherText, keyPath), plainText);
+}
 
 export function defaultVaultKeyPath() {
   const home = process.env.LAWDESK_HOME || path.join(os.homedir(), '.zcode', 'r-lawdesk');
@@ -111,7 +129,130 @@ function aesUnprotect(cipherText, keyPath) {
   return dec.toString('utf8');
 }
 
+function dpapiProtectBatch(plaintexts) {
+  const script = [
+    '[Console]::InputEncoding = [System.Text.Encoding]::UTF8',
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    'Add-Type -AssemblyName System.Security',
+    '$arr = [Console]::In.ReadToEnd() | ConvertFrom-Json',
+    '$res = @()',
+    'foreach ($raw in $arr) {',
+    '  $s = [string]$raw',
+    '  if (-not $s) { $res += ""; continue }',
+    '  $bytes = [System.Text.Encoding]::UTF8.GetBytes($s)',
+    '  $enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
+    '  $res += [Convert]::ToBase64String($enc)',
+    '}',
+    '[Console]::Out.Write(($res | ConvertTo-Json -Compress))',
+  ].join('; ');
+  const out = execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    { input: JSON.stringify(plaintexts), encoding: 'utf8', windowsHide: true, timeout: 20000 },
+  );
+  const parsed = JSON.parse(out.trim() || '[]');
+  const list = Array.isArray(parsed) ? parsed : [parsed];
+  return list.map((b64) => (b64 ? `${DPAPI_PREFIX}${String(b64).trim()}` : ''));
+}
+
+function dpapiUnprotectBatch(cipherTexts) {
+  const b64List = cipherTexts.map((c) => c.slice(DPAPI_PREFIX.length).trim());
+  const script = [
+    '[Console]::InputEncoding = [System.Text.Encoding]::UTF8',
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    'Add-Type -AssemblyName System.Security',
+    '$arr = [Console]::In.ReadToEnd() | ConvertFrom-Json',
+    '$res = @()',
+    'foreach ($b64 in $arr) {',
+    '  $s = [string]$b64',
+    '  if (-not $s) { $res += ""; continue }',
+    '  $enc = [Convert]::FromBase64String($s)',
+    '  $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
+    '  $res += [System.Text.Encoding]::UTF8.GetString($bytes)',
+    '}',
+    '[Console]::Out.Write(($res | ConvertTo-Json -Compress))',
+  ].join('; ');
+  const out = execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    { input: JSON.stringify(b64List), encoding: 'utf8', windowsHide: true, timeout: 20000 },
+  );
+  const parsed = JSON.parse(out.trim() || '[]');
+  const list = Array.isArray(parsed) ? parsed : [parsed];
+  return list.map((x) => String(x ?? ''));
+}
+
 // ------------------------------------------------------------------ 公开 API
+
+/**
+ * 批量加密敏感字符串（Windows DPAPI 合并为单次 PowerShell 调用并填充解密缓存）。
+ */
+export function encryptSecretsBatch(plaintexts = [], options = {}) {
+  const { backend = 'auto', keyPath } = options;
+  const out = new Array(plaintexts.length);
+  const pendingIdx = [];
+  const pendingVals = [];
+  for (let i = 0; i < plaintexts.length; i++) {
+    const v = plaintexts[i];
+    if (v === null || v === undefined) { out[i] = v; continue; }
+    const s = String(v);
+    if (!s || isEncryptedValue(s)) { out[i] = s; continue; }
+    pendingIdx.push(i);
+    pendingVals.push(s);
+  }
+  if (!pendingVals.length) return out;
+  const useDpapi = backend === 'dpapi' || (backend === 'auto' && process.platform === 'win32');
+  if (useDpapi && pendingVals.length > 1) {
+    try {
+      const encList = dpapiProtectBatch(pendingVals);
+      pendingIdx.forEach((origIdx, j) => {
+        out[origIdx] = encList[j];
+        if (encList[j]) cacheSet(encList[j], pendingVals[j], keyPath);
+      });
+      return out;
+    } catch (err) {
+      if (backend === 'dpapi') throw err;
+    }
+  }
+  pendingIdx.forEach((origIdx, j) => {
+    out[origIdx] = encryptSecret(pendingVals[j], options);
+  });
+  return out;
+}
+
+/**
+ * 批量解密凭据字符串（优先命中进程内缓存；未命中的 DPAPI 密文合并为单次 PowerShell 调用）。
+ */
+export function decryptSecretsBatch(values = [], options = {}) {
+  const { keyPath } = options;
+  const out = new Array(values.length);
+  const dpapiIdx = [];
+  const dpapiVals = [];
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (typeof v !== 'string' || !v) { out[i] = v; continue; }
+    if (!isEncryptedValue(v)) { out[i] = v; continue; }
+    const cached = cacheGet(v, keyPath);
+    if (cached !== undefined) { out[i] = cached; continue; }
+    if (v.startsWith(DPAPI_PREFIX)) {
+      dpapiIdx.push(i);
+      dpapiVals.push(v);
+    } else {
+      const dec = decryptSecret(v, options);
+      out[i] = dec;
+    }
+  }
+  if (dpapiVals.length === 1) {
+    out[dpapiIdx[0]] = decryptSecret(dpapiVals[0], options);
+  } else if (dpapiVals.length > 1) {
+    const plains = dpapiUnprotectBatch(dpapiVals);
+    dpapiIdx.forEach((origIdx, j) => {
+      out[origIdx] = plains[j];
+      cacheSet(dpapiVals[j], plains[j], keyPath);
+    });
+  }
+  return out;
+}
 
 /**
  * 加密敏感字符串。
@@ -127,13 +268,17 @@ export function encryptSecret(plaintext, { backend = 'auto', keyPath } = {}) {
   const useDpapi = backend === 'dpapi' || (backend === 'auto' && process.platform === 'win32');
   if (useDpapi) {
     try {
-      return dpapiProtect(str);
+      const enc = dpapiProtect(str);
+      cacheSet(enc, str, keyPath);
+      return enc;
     } catch (err) {
       if (backend === 'dpapi') throw err;
       // auto 模式下 DPAPI 不可用时安全降级到本地 AES-256-GCM
     }
   }
-  return aesProtect(str, keyPath);
+  const enc = aesProtect(str, keyPath);
+  cacheSet(enc, str, keyPath);
+  return enc;
 }
 
 /**
@@ -143,14 +288,17 @@ export function encryptSecret(plaintext, { backend = 'auto', keyPath } = {}) {
  */
 export function decryptSecret(value, { keyPath } = {}) {
   if (typeof value !== 'string' || !value) return value;
+  if (!isEncryptedValue(value)) return value;
+  const cached = cacheGet(value, keyPath);
+  if (cached !== undefined) return cached;
+  let plain = value;
   if (value.startsWith(DPAPI_PREFIX)) {
-    return dpapiUnprotect(value);
+    plain = dpapiUnprotect(value);
+  } else if (value.startsWith(AES_PREFIX)) {
+    plain = aesUnprotect(value, keyPath);
   }
-  if (value.startsWith(AES_PREFIX)) {
-    return aesUnprotect(value, keyPath);
-  }
-  // 明文兼容
-  return value;
+  cacheSet(value, plain, keyPath);
+  return plain;
 }
 
 /**

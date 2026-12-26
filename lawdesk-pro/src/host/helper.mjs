@@ -114,22 +114,38 @@ export async function startHelper({ port, token, log = () => {} }) {
   // 预览只开给中转站内的文件；reveal（资源管理器定位）放宽到案件库内任意路径 + 简报产物目录（成果卡/事项页/简报卡用）。
   // 路径限定防止 helper 变成任意文件读取口：一切以「落在库根/分类文件夹/简报目录内」为界。
   const STAGING_NAMES = new Set(ALL_STAGING_DIRS);
+  const DANGEROUS_OPEN_EXTS = new Set(['.exe', '.bat', '.cmd', '.ps1', '.psm1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.hta', '.lnk', '.url', '.msi', '.msp', '.scr', '.com', '.pif', '.reg', '.cpl', '.jar', '.chm']);
+  const canonPath = (p) => {
+    const abs = path.resolve(String(p || ''));
+    let real = abs;
+    const tail = [];
+    let cur = abs;
+    for (;;) {
+      try { real = path.join(fs.realpathSync(cur), ...tail); break; } catch {
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        tail.unshift(path.basename(cur));
+        cur = parent;
+      }
+    }
+    return process.platform === 'win32' ? real.toLowerCase() : real;
+  };
   const libraryRoots = () => {
     const cfg = store.getConfig();
-    return [cfg.library_root, ...Object.values(cfg.category_dirs || {})].filter(Boolean).map((r) => path.resolve(r));
+    return [cfg.library_root, ...Object.values(cfg.category_dirs || {})].filter(Boolean).map((r) => canonPath(r));
   };
   const inLibrary = (p) => {
-    const resolved = path.resolve(String(p || ''));
-    return libraryRoots().some((r) => resolved === r || resolved.startsWith(r + path.sep));
+    const target = canonPath(p);
+    return libraryRoots().some((r) => target === r || target.startsWith(r + path.sep));
   };
   // reveal 的根集合：案件库 + 简报产物目录（digestDir() 已处理 config 三态：'' 关闭 → 空、null 自动 → 默认目录）
   const inReveal = (p) => {
-    const resolved = path.resolve(String(p || ''));
-    const roots = [...libraryRoots(), digest.digestDir()].filter(Boolean).map((r) => path.resolve(r));
-    return roots.some((r) => resolved === r || resolved.startsWith(r + path.sep));
+    const target = canonPath(p);
+    const roots = [...libraryRoots(), digest.digestDir()].filter(Boolean).map((r) => canonPath(r));
+    return roots.some((r) => target === r || target.startsWith(r + path.sep));
   };
   // 中转站内＝先在案件库内，且路径上有一段是中转站目录名（新旧名都认）
-  const inStaging = (p) => inLibrary(p) && path.resolve(String(p || '')).split(path.sep).some((seg) => STAGING_NAMES.has(seg));
+  const inStaging = (p) => inLibrary(p) && canonPath(p).split(path.sep).some((seg) => STAGING_NAMES.has(seg));
   const PREVIEW_TYPES = {
     '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
     '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
@@ -170,11 +186,20 @@ export async function startHelper({ port, token, log = () => {} }) {
     return cache.data;
   }
 
-  const send = (res, code, body, type = 'application/json; charset=utf-8', extraHeaders = {}) => {
+  const allowOriginFor = (origin) => {
+    const o = String(origin || '').trim();
+    if (!o) return '';
+    if (o === 'null') return '';
+    if (/^(file|app|vscode-webview):\/\//i.test(o)) return o;
+    if (/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(o)) return o;
+    return '';
+  };
+  const send = (res, code, body, type = 'application/json; charset=utf-8', extraHeaders = {}, reqOrigin = '') => {
+    const allowed = allowOriginFor(reqOrigin || res.__reqOrigin || '');
     res.writeHead(code, {
       'content-type': type,
       'cache-control': 'no-store',
-      'access-control-allow-origin': '*',
+      ...(allowed ? { 'access-control-allow-origin': allowed, vary: 'Origin' } : {}),
       'access-control-allow-headers': 'content-type, x-lawdesk-token',
       'access-control-allow-methods': 'GET, POST, OPTIONS',
       ...extraHeaders,
@@ -195,6 +220,7 @@ export async function startHelper({ port, token, log = () => {} }) {
 <script>window.__LAWDESK_TOKEN__=${JSON.stringify(t)};</script><script>${hostJs.replace(/<\/script/gi, '<\\/script')}</script></body></html>`;
 
   const server = http.createServer(async (req, res) => {
+    res.__reqOrigin = String(req.headers.origin || '');
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
       if (req.method === 'OPTIONS') return send(res, 204, '');
@@ -242,13 +268,18 @@ export async function startHelper({ port, token, log = () => {} }) {
           // 打开与置顶都交给 reveal.ps1：Alt 键技巧绕前台锁 + SW_RESTORE 还原最小化。
           // macOS / Linux 暂不支持（走到 catch 报「打开失败」）。
           const target = path.resolve(p);
-          try { fs.statSync(target); } catch { return send(res, 200, { error: `路径不存在：${target}` }); }
+          let stTarget;
+          try { stTarget = fs.statSync(target); } catch { return send(res, 200, { error: `路径不存在：${target}` }); }
           if (process.platform !== 'win32') return send(res, 200, { error: '打开文件夹目前只支持 Windows' });
+          const wantOpen = url.searchParams.get('open') === '1' && !stTarget.isDirectory();
+          if (wantOpen && DANGEROUS_OPEN_EXTS.has(path.extname(target).toLowerCase())) {
+            return send(res, 200, { error: '安全限制：不允许直接运行可执行或脚本文件，请仅在文件夹中定位查看' });
+          }
           try {
             // ⚠ detached:true 的 powershell 在 Windows 上立即 EXIT 0 且不执行命令
             //（2026-11-20 spawn 矩阵实测），必须普通 spawn + unref；explorer 旧写法无此问题。
             const c = spawn('powershell.exe',
-              ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', path.join(here, 'reveal.ps1'), '-Target', target, ...(url.searchParams.get('open') === '1' ? ['-Open'] : [])],
+              ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', path.join(here, 'reveal.ps1'), '-Target', target, ...(wantOpen ? ['-Open'] : [])],
               { stdio: 'ignore', windowsHide: true });
             c.unref();
             return send(res, 200, { ok: true });
@@ -376,9 +407,12 @@ export async function startHelper({ port, token, log = () => {} }) {
       if (url.pathname === '/api/prefs') {
         if (req.method === 'POST') {
           const body = await readBody(req);
-          const next = { ...getPrefs() };
-          for (const k of Object.keys(DEFAULT_PREFS)) if (typeof body[k] === 'boolean') next[k] = body[k];
-          store.writeJsonAtomic(prefsFile, next);
+          const next = store.withFileLock(prefsFile, () => {
+            const cur = { ...DEFAULT_PREFS, ...(store.readJsonStrict(prefsFile) || {}) };
+            for (const k of Object.keys(DEFAULT_PREFS)) if (typeof body[k] === 'boolean') cur[k] = body[k];
+            store.writeJsonAtomic(prefsFile, cur);
+            return cur;
+          });
           cache.at = 0;
           return send(res, 200, next);
         }

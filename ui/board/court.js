@@ -71,9 +71,9 @@ function readNote(pre) {
   const parts = [];
   if (r.unread.length) {
     parts.push(`<div class="note">读不出文字：${r.unread.map(esc).join('、')}（法院的 PDF 常没有文字层）。当事人、案由、开庭时间请对照文书填写，或
-      <button class="btn ghost sm" data-act="cf-ocr">用 MinerU 识别后补全</button></div>`);
+      <button class="btn ghost sm" data-act="cf-ocr">用 OCR 识别后补全</button></div>`);
   }
-  if (r.needs_auth) parts.push('<div class="note">本机没有 MinerU，只有云端版：云端识别会把文书上传到 mineru.net，同意的话在 设置 → 文档识别 里开启后再点识别。</div>');
+  if (r.needs_auth) parts.push('<div class="note">当前已配置云端 OCR，但尚未开启「允许上传云端」：到 设置 → 文档识别 打开开关后再点识别。</div>');
   for (const e of r.errors) parts.push(`<div class="err-text">${esc(e)}</div>`);
   return parts.join('');
 }

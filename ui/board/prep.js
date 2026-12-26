@@ -18,6 +18,7 @@ export function prepLabel(v) {
   if (v.status === 'running') return v.interactive ? '前置工作进行中（对话会话）' : `前置工作运行中 · 已 ${v.minutes} 分钟`;
   if (v.status === 'stuck') return `前置工作疑似卡住 · 已跑 ${v.minutes} 分钟`;
   if (v.status === 'done') return '前置工作已完成';
+  if (v.interactive) return '前置工作失败：超过 12 小时没有写出小结';
   return v.outputs?.length ? `前置工作失败：写了 ${v.outputs.length} 个文件，但没有小结` : '前置工作失败：会话结束了，什么都没写出来';
 }
 
@@ -27,7 +28,7 @@ export function prepRecs() {
     const p = findProject(v.project_id);
     return p && {
       kind: 'prep', prep: v.id, p, rel: v.item_rel || '', cat: p.category, score: v.status === 'failed' ? 96 : v.status === 'stuck' ? 94 : 57,
-      at: v.started_at || '', name: whereOf(v), reason: prepLabel(v), action: v.status === 'failed' ? '看日志' : '查看',
+      at: v.started_at || '', name: whereOf(v), reason: prepLabel(v), action: v.status === 'failed' && !v.interactive ? '看日志' : '查看',
     };
   }).filter(Boolean);
 }
@@ -67,7 +68,7 @@ export function prepCard(p, ws, rel = '') {
       ? `<button class="btn xs primary" data-act="prep-session" data-id="${esc(p.id)}" data-rel="${esc(v.item_rel || '')}" data-at="${esc(v.started_at || '')}">打开会话</button>`
       : v.status === 'done'
         ? `${fileBtn('查看小结', v.summary, true)}<button class="btn xs ghost" data-act="prep-session" data-id="${esc(p.id)}" data-rel="${esc(v.item_rel || '')}" data-at="${esc(v.started_at || '')}">打开会话</button>`
-        : `<button class="btn xs primary" data-act="prep-log" data-id="${esc(p.id)}" data-rel="${esc(v.item_rel || '')}">看日志</button><button class="btn xs ghost" data-act="prep-session" data-id="${esc(p.id)}" data-rel="${esc(v.item_rel || '')}" data-at="${esc(v.started_at || '')}">打开会话</button>`;
+        : `${v.interactive ? '' : `<button class="btn xs primary" data-act="prep-log" data-id="${esc(p.id)}" data-rel="${esc(v.item_rel || '')}">看日志</button>`}<button class="btn xs ${v.interactive ? 'primary' : 'ghost'}" data-act="prep-session" data-id="${esc(p.id)}" data-rel="${esc(v.item_rel || '')}" data-at="${esc(v.started_at || '')}">打开会话</button>`;
     const metaParts = [
       v.focus || '',
       v.tier && v.tier !== 'auto' ? (TIER_NAME[v.tier] || v.tier) : '',
@@ -141,7 +142,10 @@ function openPrepStatusModal(v) {
       <div class="note"><b>${esc(prepLabel(v))}</b>${v.started_at ? ` · ${esc(timeAgo(Date.parse(v.started_at)))}开始` : ''}</div>
       ${v.status === 'stuck' ? '<div class="note" style="margin-top:6px">工作台不会自动结束它：先打开会话看是不是卡在某一步，确实卡住就在任务管理器里结束该进程，这里会变成「失败」，再点重跑。</div>' : ''}
       ${v.outputs?.length ? `<div class="note" style="margin-top:6px">已写出：${v.outputs.map(esc).join('、')}</div>` : ''}
-      ${ended ? `<div style="margin-top:10px"><label>本轮日志（末尾）</label>
+      ${ended && v.interactive
+        ? '<div class="note" style="margin-top:6px">这一轮在对话会话里跑：可能当时新会话没开出来、指令没发出去，或者会话中途停了、没有按任务书写出小结。要继续就重跑。</div>'
+        : ''}
+      ${ended && !v.interactive ? `<div style="margin-top:10px"><label>本轮日志（末尾）</label>
         <pre class="note" style="white-space:pre-wrap;word-break:break-all;margin-top:4px;max-height:260px;overflow:auto">${esc(v.log_tail || '（日志里没有这一轮的内容）')}</pre>
         <div class="note">完整日志：${esc(v.log || '')}</div></div>` : ''}
     </div>

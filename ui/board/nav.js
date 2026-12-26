@@ -74,21 +74,9 @@ export function render() {
   renderProjectsTab();
 }
 
-/** Atlas 3D 翻屏（2026-11-25 落地）：视图切换时白板旋出→换内容→旋入；轮询刷新不触发。
- *  快速连点由 flipTimer 收敛（只保留最后一次），reduced-motion 直接渲染。 */
-let flipTimer = 0;
+/** B+A 视图切换：取消 3D 翻屏重动画与 200ms 延迟，切页利落即达。 */
 function renderWithFlip() {
-  const sheet = document.querySelector('.atlas-sheet');
-  if (!sheet || reducedMotion()) return render();
-  clearTimeout(flipTimer);
-  sheet.classList.remove('atlas-flip-in');
-  sheet.classList.add('atlas-flip-out');
-  flipTimer = setTimeout(() => {
-    render();
-    sheet.classList.remove('atlas-flip-out');
-    sheet.classList.add('atlas-flip-in');
-    flipTimer = setTimeout(() => sheet.classList.remove('atlas-flip-in'), 620);
-  }, 200);
+  render();
 }
 
 export function go(view, { cat, tab, openId, pid, rel } = {}, { push = true } = {}) {
@@ -265,7 +253,7 @@ export function renderCrumb() {
   } else if (state.data?.configured) {
     const now = new Date();
     const t = todayStr();
-    html = `${logo}<div class="crumb-title"><b class="ct-main crumb-cur">概览看板</b><span class="ct-meta tabular">${Number(t.slice(5, 7))}月${Number(t.slice(8, 10))}日 周${'日一二三四五六'[now.getDay()]}</span></div>`;
+    html = `${logo}<div class="crumb-title">${ICON.grid}<b class="ct-main crumb-cur">概览看板</b><span class="crumb-sep">/</span><span class="ct-meta tabular">${Number(t.slice(5, 7))}月${Number(t.slice(8, 10))}日 周${'日一二三四五六'[now.getDay()]}</span></div>`;
   } else {
     html = `${logo}<b class="brand-name">律所案台</b>`;
   }
@@ -285,11 +273,12 @@ export function renderRail() {
         <div class="rail-brand-text"><b>律所案台</b><span>LawDesk</span></div>
       </div>
       <button class="rail-search" data-act="open-search" title="快速跳转与搜索（Ctrl/⌘+K）">
-        ${ICON.search}<span>搜索案卷、事项…</span><kbd>⌘K</kbd>
+        ${ICON.search}<span>快速跳转…</span><kbd>⌘K</kbd>
       </button>
       <div class="rail-sec">工作区</div>
       <div class="rail-group">
         <button class="rail-btn" data-k="home" data-act="go-home" title="概览看板" aria-label="概览看板">${ICON.grid}<span class="rb-label">概览看板</span><i class="rb-dot"></i></button>
+        <button class="rail-btn" data-k="cal" data-act="open-cal" title="期限日程" aria-label="期限日程">${ICON.calendar}<span class="rb-label">期限日程</span><i class="rb-dot"></i></button>
       </div>
       <div class="rail-sec">业务卷宗</div>
       <div class="rail-group">
@@ -311,9 +300,24 @@ export function renderRail() {
   el.querySelectorAll('.rail-btn').forEach((b) => {
     const k = b.dataset.k;
     b.classList.toggle('on', k === cur);
+    const cntEl = b.querySelector('.rb-cnt');
+    if (k === 'home' || k === 'cal' || k === 'radar' || k === 'kb' || k === 'settings') {
+      if (k === 'cal') {
+        const openDls = projects.filter((p) => p.status !== 'closed')
+          .flatMap((p) => (p.deadlines || []).filter((d) => p.category === 'litigation' || d?.source === 'manual' || !!d?.verified))
+          .filter((d) => (!d.status || d.status === 'open') && d.days_left !== null);
+        const overdueN = openDls.filter((d) => d.days_left < 0).length;
+        const soonN = openDls.filter((d) => d.days_left >= 0 && d.days_left <= 7).length;
+        b.dataset.hot = overdueN ? 'urgent' : soonN ? 'warn' : '';
+        b.title = overdueN ? `期限日程（${overdueN} 项已逾期${soonN ? `，${soonN} 项 7 日内临近` : ''}）`
+          : soonN ? `期限日程（${soonN} 项 7 日内临近）` : '期限日程';
+      } else {
+        b.dataset.hot = '';
+      }
+      return;
+    }
     const ps = projects.filter((p) => catKey(p.category) === k);
     const activeN = ps.filter((p) => p.status === 'active').length;
-    const cntEl = b.querySelector('.rb-cnt');
     if (cntEl) cntEl.textContent = activeN ? String(activeN) : '';
     const hot = ps.some((p) => p.running) ? 'run' : ps.some((p) => p.unread) ? 'ok' : (state.data?.staging_pending?.[k] ? 'warn' : '');
     b.dataset.hot = hot;

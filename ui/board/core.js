@@ -195,6 +195,20 @@ export const changeHandlers = {};
 export function on(map) { Object.assign(handlers, map); }
 export function onChange(map) { Object.assign(changeHandlers, map); }
 
+// 键盘无障碍：非原生按钮/链接的 [data-act="focus-proj"] 元素（如案卷表首列案名）支持 Enter/Space 触发进入
+if (typeof document !== 'undefined') {
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.isComposing || e.keyCode === 229) return;
+    const t = e.target instanceof Element ? e.target : null;
+    if (!t || /^(BUTTON|A|INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
+    if (t.dataset?.act === 'focus-proj' && handlers['focus-proj']) {
+      e.preventDefault();
+      handlers['focus-proj'](t, e);
+    }
+  });
+}
+
 // ---------------------------------------------------------------- 通用 HTML 片段
 
 /** 线性小图标（统一 1.5px 线宽、14–16px 几何尺寸，跟随 currentColor）。 */
@@ -249,7 +263,31 @@ export const ICON = {
   stReview: svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor" stroke="none" opacity=".82"/>', 14),
   stPending: svg('<circle cx="12" cy="12" r="8.5" stroke-dasharray="3.2 2.8"/>', 14),
   stDone: svg('<circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.4 2.4 4.7-4.8"/>', 14),
+  stAlert: svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 8v4.5M12 16h.01"/>', 14),
+  stError: svg('<circle cx="12" cy="12" r="8.5"/><path d="m15 9-6 6M9 9l6 6"/>', 14),
+  // Twenty CRM 列头与视图条图标（12.5–13px / 1.5px 线宽）
+  layers: svg('<path d="m12 2 9 5-9 5-9-5 9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/>', 13),
+  building: svg('<rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M9 8h1M14 8h1M9 12h1M14 12h1M9 16h6"/>', 13),
+  user: svg('<circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/>', 13),
+  hash: svg('<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>', 13),
+  tag: svg('<path d="M20.59 13.41 11 3H4v7l9.59 9.59a2 2 0 0 0 2.82 0l4.18-4.18a2 2 0 0 0 0-2.82z"/><circle cx="7.5" cy="7.5" r=".8" fill="currentColor" stroke="none"/>', 13),
+  filter: svg('<path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z"/>', 13),
+  columns: svg('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/>', 13),
+  textLines: svg('<path d="M4 6h16M4 12h10M4 18h14"/>', 13),
+  calendar: svg('<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>', 13),
+  chevronsUD: svg('<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>', 13),
 };
+
+/** 生成等宽短编号（用于 Plane 议程行）：优先提取案号数字，否则由分类与项目 id 派生。 */
+const CODE_PREFIX = { litigation: 'SS', counsel: 'GW', special: 'ZX', other: 'QT' };
+export function projCode(p, fallback = '') {
+  if (!p) return fallback;
+  const pref = CODE_PREFIX[catKey(p.category)] || 'AJ';
+  const m = String(p.case_number || '').match(/(\d{3,5})号?$/);
+  if (m) return `${pref}-${m[1].slice(-4).padStart(4, '0')}`;
+  const tail = String(p.id || '').replace(/[^a-zA-Z0-9]/g, '').slice(-4).toUpperCase();
+  return `${pref}-${tail || '0001'}`;
+}
 
 export const DOTS = '<span class="timeline-quiet-dots"><span></span><span></span><span></span></span>';
 export const RUN_LABEL = '<span class="run-label">运行中</span>';
@@ -298,38 +336,8 @@ export function mxNum(digits, { cell = 12, dot = 9 } = {}) {
   return `<svg class="mx" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">${rects}</svg>`;
 }
 
-/** 镜面高光跟随：指针在卡片上移动时写 --mx/--my（rAF 节流，入口处挂载一次全局生效）。 */
-export function initMotion() {
-  let raf = 0, px = 0, py = 0, target = null;
-  addEventListener('pointermove', (e) => {
-    px = e.clientX; py = e.clientY;
-    if (raf) return;
-    raf = requestAnimationFrame(() => {
-      raf = 0;
-      const el = target;
-      if (!el || !el.isConnected) return;
-      const r = el.getBoundingClientRect();
-      el.style.setProperty('--mx', `${(px - r.left).toFixed(1)}px`);
-      el.style.setProperty('--my', `${(py - r.top).toFixed(1)}px`);
-    });
-  }, { passive: true });
-  addEventListener('pointerover', (e) => {
-    target = e.target?.closest?.('.card, .item, .tile') || null;
-  }, { passive: true });
-  // 按压水波纹（2026-11-26）：按钮、药丸、分区导航按下时从指针处扩散一圈，给点击一个看得见的回应
-  addEventListener('pointerdown', (e) => {
-    if (reducedMotion() || e.button !== 0) return;
-    const el = e.target?.closest?.('.btn, .pill, .chip, .icon-btn, .sn-btn, .pk');
-    if (!el || el.disabled) return;
-    const r = el.getBoundingClientRect();
-    const size = Math.max(r.width, r.height) * 2.2;
-    const dot = document.createElement('span');
-    dot.className = 'rp';
-    dot.style.cssText = `width:${size}px;height:${size}px;left:${e.clientX - r.left - size / 2}px;top:${e.clientY - r.top - size / 2}px`;
-    el.appendChild(dot);
-    setTimeout(() => dot.remove(), 650);
-  }, { passive: true });
-}
+/** 动效初始化钩子：B+A 扁平桌面体系下按钮按压反馈由纯 CSS :active 承担，不再在 pointerdown 期间向按钮注入 .rp 节点（避免无样式流内节点撑宽按钮、引起换行移位和吞点击）。 */
+export function initMotion() {}
 
 /** 入场 stagger + 数字滚动：sig 未变则跳过（轮询重绘不重播）。 */
 export function animateIfChanged(key, sig, fn) {
@@ -394,20 +402,34 @@ function contentText(res) {
   return (res?.content || []).filter((c) => c.type === 'text').map((c) => c.text || '').join('\n');
 }
 
+/** 仅放行 HTTP/HTTPS 外链（拦截 javascript: / data: / file: / zcode: 等危险协议）。 */
+export function safeHttpUrl(u) {
+  const s = String(u || '').trim();
+  return /^https?:\/\/\S+$/i.test(s) ? s : '';
+}
+
 export async function call(name, args = {}) {
-  const res = await app.callServerTool({ name, arguments: args });
+  const payload = (typeof window !== 'undefined' && window.__LAWDESK_APP_TOKEN__ && args && typeof args === 'object' && !Array.isArray(args))
+    ? { ...args, __app_token: window.__LAWDESK_APP_TOKEN__ }
+    : args;
+  const res = await app.callServerTool({ name, arguments: payload });
   if (res.isError) throw new Error(contentText(res) || `${name} 调用失败`);
   return res.structuredContent ?? JSON.parse(contentText(res) || '{}');
 }
 
 /** 在系统浏览器打开外部链接：优先宿主 openLink（iframe 沙箱里 target=_blank 可能被拦），失败再 window.open，最后复制。 */
 export async function openLink(url) {
+  const safe = safeHttpUrl(url);
+  if (!safe) {
+    toast('已拦截非 HTTP/HTTPS 外部链接');
+    return;
+  }
   try {
-    const r = await app.openLink({ url });
+    const r = await app.openLink({ url: safe });
     if (!r?.isError) return;
   } catch { /* 降级 */ }
-  try { if (window.open(url, '_blank', 'noopener')) return; } catch { /* 降级 */ }
-  await copy(url, '已复制链接，粘贴到浏览器打开');
+  try { if (window.open(safe, '_blank', 'noopener,noreferrer')) return; } catch { /* 降级 */ }
+  await copy(safe, '已复制链接，粘贴到浏览器打开');
 }
 
 function hostSupportsMessage() {
@@ -495,8 +517,8 @@ export async function copy(text, okMsg = '已复制') {
 // 偏好优先同步到服务端 <HOME>/ui.json（Antigravity 等隔离 origin iframe 重载不丢失，且与 ZCode 共用），
 // localStorage 仅作首屏防闪烁本地镜像。
 const PREF_KEY = 'lawdesk.prefs.v1';
-const PREF_DEFAULTS = { theme: 'auto', style: 'atlas', motion: 'full', soonDays: 7, tlStyle: 'strip', quotaCard: true };
-const SERVER_PREF_KEY = { theme: 'theme', style: 'style', motion: 'motion', soonDays: 'soon_days', tlStyle: 'tl_style', quotaCard: 'quota_card' };
+const PREF_DEFAULTS = { theme: 'auto', style: 'atlas', motion: 'full', soonDays: 7, tlStyle: 'strip', quotaCard: true, projCols: null };
+const SERVER_PREF_KEY = { theme: 'theme', style: 'style', motion: 'motion', soonDays: 'soon_days', tlStyle: 'tl_style', quotaCard: 'quota_card', projCols: 'proj_cols' };
 let memPrefs = null;
 function readLocalPrefs() {
   try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; } catch { return {}; }
@@ -524,7 +546,8 @@ export function hydratePrefs(sv) {
   if (Number.isFinite(Number(sv.soon_days))) next.soonDays = Number(sv.soon_days);
   if (['strip', 'axis', 'cluster'].includes(sv.tl_style)) next.tlStyle = sv.tl_style;
   if (typeof sv.quota_card === 'boolean') next.quotaCard = sv.quota_card;
-  const changed = Object.keys(SERVER_PREF_KEY).some((k) => next[k] !== cur[k]);
+  if (sv.proj_cols && typeof sv.proj_cols === 'object' && !Array.isArray(sv.proj_cols)) next.projCols = sv.proj_cols;
+  const changed = Object.keys(SERVER_PREF_KEY).some((k) => JSON.stringify(next[k]) !== JSON.stringify(cur[k]));
   memPrefs = next;
   try { localStorage.setItem(PREF_KEY, JSON.stringify(next)); } catch { /* */ }
   applyTheme();

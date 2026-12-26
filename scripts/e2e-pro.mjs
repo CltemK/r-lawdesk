@@ -427,7 +427,8 @@ try {
   await boardFrame.waitForSelector('.pl-group[data-g="running"] .current-row', { timeout: 8000 });
   assert.match(await boardFrame.$eval('.pl-group[data-g="running"]', (e) => e.textContent), /运行中/, '项目运行标记对应会话不在索引时也保留运行中');
   assert.match(await boardFrame.$eval('.pl-group[data-g="running"]', (e) => e.textContent), /集团/, '运行中显示所属项目');
-  assert.ok(!/买卖合同|起草答辩状|证据目录/.test(await boardFrame.$eval('.pl-group[data-g="running"]', (e) => e.textContent)), '已完成且已查看的会话不再占运行中');
+  assert.ok(!/起草答辩状|证据目录/.test(await boardFrame.$eval('.pl-group[data-g="running"]', (e) => e.textContent)), '已完成且已查看的会话不再占运行中');
+  assert.equal(await boardFrame.$$eval('.pl-group[data-g="running"] .current-row', (e) => e.length), 1, '运行中仅保留集团 1 个会话（不含已查看的买卖合同会话）');
   assert.equal(await boardFrame.$$eval('.pl-group:not([data-g="running"]) [data-kind="session"]', (e) => e.length), 0, '其他待办分组不重复放会话动态');
   await boardFrame.locator('.pl-group[data-g="running"] .current-row', { hasText: '集团' }).click();
   await page.waitForFunction(() => document.getElementById('view').dataset.view === 'task:s_cou', null, { timeout: 6000 });

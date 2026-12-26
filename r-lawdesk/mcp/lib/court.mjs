@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { courtVerifyCode, deadlinesOf, deadlineSave, listProjects, normName, nowIso, readJson, sharedStagingDir, UserError, withFileLock, writeJsonAtomic } from './store.mjs';
+import { assertSafeRemoteUrl, courtVerifyCode, deadlinesOf, deadlineSave, listProjects, normName, nowIso, readJson, sharedStagingDir, UserError, withFileLock, writeJsonAtomic } from './store.mjs';
 import { courtDestFor, sharedCollect } from './staging.mjs';
 import { ocrPdf, tidyCjk } from './ocr.mjs';
 
@@ -251,12 +251,41 @@ function client(fetchImpl, wait) {
     }
     throw new UserError(`连不上法院送达平台（${lastErr?.name === 'TimeoutError' ? '超时' : lastErr?.message || lastErr}）。链接有时效，请稍后重试或在手机上直接打开短信链接`);
   }
+  const isCourtOfficialHost = (u) => {
+    try {
+      const parsed = u instanceof URL ? u : new URL(String(u));
+      const h = parsed.hostname.toLowerCase();
+      return parsed.protocol === 'https:' && (h === 'court.gov.cn' || h.endsWith('.court.gov.cn'));
+    } catch { return false; }
+  };
+  const allowLocalHttp = fetchImpl !== globalThis.fetch;
   async function download(url) {
     let lastErr;
     for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
       try {
-        const res = await fetchImpl(url, { headers: { 'User-Agent': API_HEADERS['User-Agent'], Referer: `https://${ZXFW_HOST}/`, ...(jar.size ? { Cookie: cookie() } : {}) }, signal: AbortSignal.timeout(60000) });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        let curUrl = String(url || '');
+        let res = null;
+        for (let hop = 0; hop <= 3; hop++) {
+          const parsed = assertSafeRemoteUrl(curUrl, { allowLocalHttp });
+          // 仅向官方 HTTPS *.court.gov.cn 域发送核验会话 Cookie 与 Referer；跨域 OSS/CDN 自动剥离 Cookie
+          const sendAuth = isCourtOfficialHost(parsed);
+          res = await fetchImpl(parsed.toString(), {
+            headers: {
+              'User-Agent': API_HEADERS['User-Agent'],
+              ...(sendAuth ? { Referer: `https://${ZXFW_HOST}/`, ...(jar.size ? { Cookie: cookie() } : {}) } : {}),
+            },
+            redirect: 'manual',
+            signal: AbortSignal.timeout(60000),
+          });
+          if (res.status >= 300 && res.status < 400) {
+            const loc = res.headers?.get?.('location');
+            if (!loc || hop >= 3) throw new Error(`重定向次数过多或缺少 Location（HTTP ${res.status}）`);
+            curUrl = new URL(loc, parsed).toString();
+            continue;
+          }
+          break;
+        }
+        if (!res || !res.ok) throw new Error(`HTTP ${res?.status || 'ERR'}`);
         const buf = Buffer.from(await res.arrayBuffer());
         if (buf.length > MAX_FILE_BYTES) throw new UserError('文件超过 100MB，未保存');
         return buf;
@@ -448,9 +477,9 @@ export async function courtFetch(args = {}, { fetchImpl = globalThis.fetch, wait
     } else if (got.some((x) => x.type === '传票')) {
       const s0 = got.find((x) => x.type === '传票');
       if (s0.ocr_needs_auth) {
-        notes.push(`传票读不出文字，${s0.ocr_error}：请先向用户说明「云端识别会把传票上传到 mineru.net」，同意后调 lawdesk_settings 设 allow_cloud_ocr=true（一次授权长期有效，以后自动识别），本次用 /ocr 识别这份传票后 deadline_save 登记开庭期限；不同意就打开传票看图核对后登记`);
+        notes.push(`传票读不出文字，${s0.ocr_error}：请向用户提示在 设置 → 文档识别 开启「允许上传云端 OCR」后重试（或调 lawdesk_settings 设 allow_cloud_ocr=true）；不同意上传就打开传票看图核对后登记`);
       } else {
-        const why = s0.ocr_error ? `PDF 读不出文字，MinerU 识别也没成：${s0.ocr_error}` : s0.text_status === 'ocr' ? `已用 ${s0.ocr_engine} 识别，但没找到「应到时间」` : '传票里没找到「应到时间」';
+        const why = s0.ocr_error ? `PDF 读不出文字，OCR 识别也没成：${s0.ocr_error}` : s0.text_status === 'ocr' ? `已用 ${s0.ocr_engine} 识别，但没找到「应到时间」` : '传票里没找到「应到时间」';
         notes.push(`有传票但没读到开庭时间（${why}）：请打开传票看图核对后用 deadline_save 登记开庭期限`);
       }
     }

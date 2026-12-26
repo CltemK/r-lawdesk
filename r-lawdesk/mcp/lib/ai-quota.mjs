@@ -20,6 +20,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as store from './store.mjs';
+import { decryptSecretsBatch, encryptSecretsBatch } from './vault.mjs';
 
 export const PROVIDERS = {
   glm: { label: 'GLM', name: '智谱 GLM Coding Plan', kind: 'plan', keyHint: '在 bigmodel.cn → API Keys 复制' },
@@ -37,19 +38,23 @@ const FILE = () => path.join(store.HOME, 'ai-quota.json');
 
 function rawAccounts() {
   const j = store.readJson(FILE(), null);
-  const list = Array.isArray(j?.accounts) ? j.accounts : [];
-  return list.filter((a) => a && typeof a === 'object' && PROVIDERS[a.provider]).map((a) => ({
+  const list = (Array.isArray(j?.accounts) ? j.accounts : [])
+    .filter((a) => a && typeof a === 'object' && PROVIDERS[a.provider] && String(a.id || ''));
+  const keys = decryptSecretsBatch(list.map((a) => String(a.key || '').trim()));
+  return list.map((a, idx) => ({
     id: String(a.id || ''),
     label: String(a.label || '').slice(0, 40),
     provider: a.provider,
-    key: String(a.key || '').trim(),
+    key: String(keys[idx] || '').trim(),
     enabled: a.enabled !== false,
-  })).filter((a) => a.id);
+  }));
 }
 
 function writeAccounts(accounts) {
   fs.mkdirSync(store.HOME, { recursive: true });
-  store.writeJsonAtomic(FILE(), { accounts });
+  const encKeys = encryptSecretsBatch(accounts.map((a) => String(a.key || '').trim()));
+  const protectedList = accounts.map((a, idx) => ({ ...a, key: encKeys[idx] || '' }));
+  store.writeJsonAtomic(FILE(), { accounts: protectedList });
   try { fs.chmodSync(FILE(), 0o600); } catch { /* Windows 无权限位 */ }
   cache = { at: 0, payload: null };
 }
@@ -74,27 +79,29 @@ export function quotaAccounts() {
 export function saveQuotaAccounts(list) {
   if (!Array.isArray(list)) throw new store.UserError('accounts 必须是数组');
   if (list.length > 20) throw new store.UserError('账号最多 20 个');
-  const old = new Map(rawAccounts().map((a) => [a.id, a]));
-  const seen = new Set();
-  const out = [];
-  for (const a of list) {
-    if (!a || !PROVIDERS[a.provider]) throw new store.UserError(`不支持的服务商：${a?.provider}（可选 ${Object.keys(PROVIDERS).join(' / ')}）`);
-    let id = String(a.id || '').trim();
-    if (!id || seen.has(id)) id = newId(a.provider);
-    seen.add(id);
-    const prev = old.get(id);
-    const key = a.clear_key ? '' : cleanKey(a.key) || (prev && prev.provider === a.provider ? prev.key : '');
-    if (/\s/.test(key)) throw new store.UserError('Key 里不能有空格或换行，请重新复制');
-    out.push({
-      id,
-      label: String(a.label || '').trim().slice(0, 40) || PROVIDERS[a.provider].label,
-      provider: a.provider,
-      key,
-      enabled: a.enabled !== false,
-    });
-  }
-  writeAccounts(out);
-  return quotaAccounts();
+  return store.withFileLock(FILE(), () => {
+    const old = new Map(rawAccounts().map((a) => [a.id, a]));
+    const seen = new Set();
+    const out = [];
+    for (const a of list) {
+      if (!a || !PROVIDERS[a.provider]) throw new store.UserError(`不支持的服务商：${a?.provider}（可选 ${Object.keys(PROVIDERS).join(' / ')}）`);
+      let id = String(a.id || '').trim();
+      if (!id || seen.has(id)) id = newId(a.provider);
+      seen.add(id);
+      const prev = old.get(id);
+      const key = a.clear_key ? '' : cleanKey(a.key) || (prev && prev.provider === a.provider ? prev.key : '');
+      if (/\s/.test(key)) throw new store.UserError('Key 里不能有空格或换行，请重新复制');
+      out.push({
+        id,
+        label: String(a.label || '').trim().slice(0, 40) || PROVIDERS[a.provider].label,
+        provider: a.provider,
+        key,
+        enabled: a.enabled !== false,
+      });
+    }
+    writeAccounts(out);
+    return quotaAccounts();
+  });
 }
 
 /**

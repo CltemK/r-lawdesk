@@ -235,8 +235,14 @@ try {
     assert.equal(tl.structuredContent.audit.pass, true);
     assert.ok(fs.existsSync(outHtml));
 
-    const rd = await call('visual_read_html', { path: outHtml });
-    assert.ok(!rd.isError);
+    // visual_read_html 为 APP_ONLY：模型侧无 __app_token 应被拦截，携带面板令牌则正常放行
+    const blockedRd = await call('visual_read_html', { path: outHtml });
+    assert.equal(blockedRd.isError, true, '无 __app_token 调用 APP_ONLY 工具 visual_read_html 应被拦截');
+    const boardRes = await rpc('resources/read', { uri: 'ui://r-lawdesk/board.html' });
+    const tokMatch = /window\.__LAWDESK_APP_TOKEN__="([0-9a-f]{32})"/.exec(boardRes.result.contents[0].text);
+    assert.ok(tokMatch, 'resources/read 应注入 __LAWDESK_APP_TOKEN__');
+    const rd = await call('visual_read_html', { path: outHtml, __app_token: tokMatch[1] });
+    assert.ok(!rd.isError, rd.content[0]?.text);
     assert.equal(rd.structuredContent.audit.pass, true);
     assert.ok(rd.structuredContent.html.includes('测试案件时间轴'));
 

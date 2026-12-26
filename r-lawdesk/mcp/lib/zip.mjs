@@ -60,12 +60,14 @@ function findEocd(buf) {
 }
 
 export function listEntries(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 22) throw new ZipError('不是有效的 zip 文件（文件过短）');
   const eocd = findEocd(buf);
   const count = buf.readUInt16LE(eocd + 10);
   const cdSize = buf.readUInt32LE(eocd + 12);
   const cdOff = buf.readUInt32LE(eocd + 16);
   if (count === 0xffff || cdOff === 0xffffffff || cdSize === 0xffffffff) throw new ZipError('zip64 格式暂不支持，请手动解压');
   if (count > MAX_ENTRIES) throw new ZipError(`条目过多（${count}），疑似异常压缩包`);
+  if (cdOff > buf.length) throw new ZipError('中央目录偏移越界损坏');
   const entries = [];
   let p = cdOff;
   for (let n = 0; n < count; n++) {
@@ -78,11 +80,13 @@ export function listEntries(buf) {
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
     const localOff = buf.readUInt32LE(p + 42);
+    const entryEnd = p + 46 + nameLen + extraLen + commentLen;
+    if (entryEnd > buf.length) throw new ZipError('中央目录条目越界损坏');
     const nameBuf = buf.subarray(p + 46, p + 46 + nameLen);
     const extra = buf.subarray(p + 46 + nameLen, p + 46 + nameLen + extraLen);
     const name = unicodePathExtra(extra) || decodeName(nameBuf, (flags & 0x800) !== 0);
     entries.push({ name, flags, method, compSize, size, localOff, dir: name.endsWith('/') || name.endsWith('\\') });
-    p += 46 + nameLen + extraLen + commentLen;
+    p = entryEnd;
   }
   return entries;
 }
@@ -105,6 +109,7 @@ export function extractZip(zipPath, destDir) {
   const files = [];
   const skipped = [];
   const root = path.resolve(destDir);
+  let extractedBytes = 0;
   fs.mkdirSync(root, { recursive: true });
   for (const e of entries) {
     if (e.dir) continue;
@@ -118,29 +123,41 @@ export function extractZip(zipPath, destDir) {
       skipped.push({ name: e.name, reason: '加密条目，需手动解压' });
       continue;
     }
-    if (e.compSize > 0 && e.size / e.compSize > MAX_RATIO && e.size > 50 * 1024 * 1024) {
+    if ((e.compSize === 0 && e.size > 0) || (e.compSize > 0 && e.size / e.compSize > MAX_RATIO && e.size > 5 * 1024 * 1024)) {
       skipped.push({ name: e.name, reason: '压缩比异常，已跳过' });
       continue;
     }
     const lo = e.localOff;
-    if (buf.readUInt32LE(lo) !== 0x04034b50) {
+    if (lo < 0 || lo + 30 > buf.length || buf.readUInt32LE(lo) !== 0x04034b50) {
       skipped.push({ name: e.name, reason: '本地头损坏' });
       continue;
     }
     const start = lo + 30 + buf.readUInt16LE(lo + 26) + buf.readUInt16LE(lo + 28);
+    if (start < 0 || start + e.compSize > buf.length) {
+      skipped.push({ name: e.name, reason: '压缩数据越界损坏' });
+      continue;
+    }
     const raw = buf.subarray(start, start + e.compSize);
+    const remain = MAX_TOTAL - extractedBytes;
+    if (remain <= 0) throw new ZipError('累计解压体积超过 2GB，疑似压缩炸弹，请手动处理');
     let data;
     try {
-      if (e.method === 0) data = raw;
-      else if (e.method === 8) data = zlib.inflateRawSync(raw, { maxOutputLength: Math.max(e.size, 1) });
-      else {
+      if (e.method === 0) {
+        if (raw.length > remain) throw new ZipError('累计解压体积超过 2GB，疑似压缩炸弹，请手动处理');
+        data = raw;
+      } else if (e.method === 8) {
+        data = zlib.inflateRawSync(raw, { maxOutputLength: Math.min(remain, Math.max(e.size, 1024 * 1024)) });
+      } else {
         skipped.push({ name: e.name, reason: `不支持的压缩方式 ${e.method}` });
         continue;
       }
     } catch (err) {
+      if (err instanceof ZipError) throw err;
       skipped.push({ name: e.name, reason: `解压失败：${err.message}` });
       continue;
     }
+    extractedBytes += data.length;
+    if (extractedBytes > MAX_TOTAL) throw new ZipError('累计解压体积超过 2GB，疑似压缩炸弹，请手动处理');
     const out = path.join(root, rel);
     if (!path.resolve(out).startsWith(root + path.sep)) {
       skipped.push({ name: e.name, reason: '路径越界，已跳过' });

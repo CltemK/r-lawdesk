@@ -142,7 +142,7 @@ export function openPalette() {
     if (!hits.length && e.key !== 'Escape') return;
     if (e.key === 'ArrowDown') { mark(Math.min(sel + 1, hits.length - 1)); e.preventDefault(); }
     else if (e.key === 'ArrowUp') { mark(Math.max(sel - 1, 0)); e.preventDefault(); }
-    else if (e.key === 'Enter') { pick(sel); e.preventDefault(); }
+    else if (e.key === 'Enter') { if (e.isComposing || e.keyCode === 229) return; pick(sel); e.preventDefault(); }
     else if (e.key === 'Escape') { closePalette(); e.preventDefault(); }
     else return;
     e.stopPropagation();

@@ -9,6 +9,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { today } from './store.mjs';
+
 // ---------------------------------------------------------------- 安全转义与工具
 
 function escapeHtml(s) {
@@ -115,7 +117,7 @@ export function renderCaseTimelineHtml(data = {}, options = {}) {
   const title = String(data.title || '案件事实时间轴');
   const caseNumber = String(data.caseNumber || '');
   const subtitle = String(data.subtitle || '');
-  const generatedAt = String(data.generatedAt || new Date().toISOString().slice(0, 10));
+  const generatedAt = String(data.generatedAt || today());
 
   const events = (Array.isArray(data.events) ? data.events : []).map((e, i) => ({
     id: String(e?.id || `EV-${String(i + 1).padStart(3, '0')}`),
@@ -352,6 +354,8 @@ document.querySelectorAll('.tab').forEach((btn) => {
 </html>`;
 
   if (options.outputPath) {
+    const ext = path.extname(String(options.outputPath)).toLowerCase();
+    if (ext !== '.html' && ext !== '.htm') throw new Error(`安全限制：时间轴输出文件须为 .html/.htm（收到：${ext || '无后缀'}）`);
     fs.mkdirSync(path.dirname(options.outputPath), { recursive: true });
     fs.writeFileSync(options.outputPath, html, 'utf8');
   }
@@ -379,7 +383,7 @@ export function renderCaseGraphHtml(data = {}, options = {}) {
   const caseNumber = String(data.caseNumber || '');
   const subtitle = String(data.subtitle || '');
   const mode = ['relationship', 'procedure', 'mixed'].includes(data.mode) ? data.mode : 'relationship';
-  const generatedAt = String(data.generatedAt || new Date().toISOString().slice(0, 10));
+  const generatedAt = String(data.generatedAt || today());
 
   const rawNodes = Array.isArray(data.nodes) ? data.nodes : [];
   const width = 960;
@@ -669,6 +673,8 @@ renderGraph();
 </html>`;
 
   if (options.outputPath) {
+    const ext = path.extname(String(options.outputPath)).toLowerCase();
+    if (ext !== '.html' && ext !== '.htm') throw new Error(`安全限制：关系图输出文件须为 .html/.htm（收到：${ext || '无后缀'}）`);
     fs.mkdirSync(path.dirname(options.outputPath), { recursive: true });
     fs.writeFileSync(options.outputPath, html, 'utf8');
   }

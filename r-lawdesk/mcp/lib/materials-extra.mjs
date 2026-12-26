@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-import { findBin, mineruMarkdown, run, splitPageMarkers } from './ocr.mjs';
+import { findBin, ocrMarkdown, run, splitPageMarkers } from './ocr.mjs';
 import { nowIso, readJson, today, withFileLock, writeJsonAtomic } from './store.mjs';
 import { listEntries } from './zip.mjs';
 
@@ -139,6 +139,29 @@ export async function materialFingerprintCheck(projectRoot, filePath, { convDirN
         method: hit.method,
         pages: hit.pages || 0,
       };
+    }
+  }
+
+  // 优先查 fingerprints.json，未命中则兼容只读查询 materials.mjs 的 材料索引.json
+  const matIdxPath = path.join(projectRoot, convDirName, '_清单', '材料索引.json');
+  if (fs.existsSync(matIdxPath)) {
+    const matIdx = readJson(matIdxPath, null);
+    const filesMap = matIdx?.files && typeof matIdx.files === 'object' ? matIdx.files : {};
+    for (const [srcRel, info] of Object.entries(filesMap)) {
+      if (String(info?.sha256 || '').toLowerCase() !== sha256 || !info?.out) continue;
+      const abs = path.join(projectRoot, String(info.out));
+      if (fs.existsSync(abs) && fs.statSync(abs).size > 0) {
+        return {
+          hit: true,
+          source: 'material-index',
+          sha256,
+          convertedPath: abs,
+          convertedRel: toRel(info.out),
+          originalSource: toRel(srcRel),
+          method: String(info.method || ''),
+          pages: Number(info.pages || 0),
+        };
+      }
     }
   }
 
@@ -289,12 +312,12 @@ export async function retryPdfPages(pdfPath, convertedMdPath, pages, { ocrFn = n
           const r = await ocrFn(pdfPath, pg);
           md = typeof r === 'string' ? r : String(r?.markdown || r?.text || '');
         } else {
-          const mm = await mineruMarkdown(workPdf, { pages: [pg, pg], tools });
+          const mm = await ocrMarkdown(workPdf, { pages: [pg, pg], tools });
           if (mm.ok) {
             const parts = splitPageMarkers(mm.markdown);
             md = parts ? (parts[pg] || Object.values(parts)[0] || '') : (mm.pages?.[0]?.markdown || mm.markdown || '');
           } else {
-            throw new Error(mm.error || 'MinerU 识别失败');
+            throw new Error(mm.error || 'OCR 识别失败');
           }
         }
         if (!md.trim()) {
