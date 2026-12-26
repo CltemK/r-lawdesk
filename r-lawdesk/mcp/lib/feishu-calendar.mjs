@@ -13,6 +13,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { escapeCmdArg, findBin } from './ocr.mjs';
+
 import {
   deadlinesOf,
   HOME,
@@ -47,13 +49,13 @@ function deadlineWindow(dateStr, tz = localTzOffset()) {
   };
 }
 
-/** 默认 lark-cli 调用器（Windows 优先直调 npm 全局 run.js 绕过 cmd.exe 换行/引号转义问题）。 */
+/** 默认 lark-cli 调用器（Windows 优先直调 npm 全局 run.js；兜底使用 cmd.exe /d /s /c + windowsVerbatimArguments 零 shell 注入）。 */
 export function defaultExecImpl(bin, args, { timeout = 30_000, cwd } = {}) {
   return new Promise((resolve) => {
     const isWin = process.platform === 'win32';
     let cmd = bin;
     let finalArgs = args;
-    let useShell = false;
+    let extraOpts = {};
 
     if (isWin && bin === 'lark-cli') {
       const npmRunJs = process.env.APPDATA
@@ -63,9 +65,17 @@ export function defaultExecImpl(bin, args, { timeout = 30_000, cwd } = {}) {
         cmd = process.execPath;
         finalArgs = [npmRunJs, ...args];
       } else {
-        cmd = 'lark-cli.cmd';
-        useShell = true;
+        const foundCmd = findBin('lark-cli') || 'lark-cli.cmd';
+        const line = [`"${String(foundCmd).replace(/"/g, '')}"`.replace(/[()%!^"<>&|]/g, '^$&'), ...args.map(escapeCmdArg)].join(' ');
+        cmd = process.env.ComSpec || 'cmd.exe';
+        finalArgs = ['/d', '/s', '/c', `"${line}"`];
+        extraOpts = { windowsVerbatimArguments: true };
       }
+    } else if (isWin && /\.(cmd|bat)$/i.test(bin)) {
+      const line = [`"${String(bin).replace(/"/g, '')}"`.replace(/[()%!^"<>&|]/g, '^$&'), ...args.map(escapeCmdArg)].join(' ');
+      cmd = process.env.ComSpec || 'cmd.exe';
+      finalArgs = ['/d', '/s', '/c', `"${line}"`];
+      extraOpts = { windowsVerbatimArguments: true };
     }
 
     execFile(
@@ -75,9 +85,10 @@ export function defaultExecImpl(bin, args, { timeout = 30_000, cwd } = {}) {
         timeout,
         cwd,
         windowsHide: true,
-        shell: useShell,
+        shell: false,
         maxBuffer: 10 * 1024 * 1024,
         encoding: 'utf8',
+        ...extraOpts,
       },
       (err, stdout = '', stderr = '') => {
         const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;

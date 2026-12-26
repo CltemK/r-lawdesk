@@ -18,9 +18,15 @@ const UPLOAD_CMD = /(^|[\s;&|(`"'])(scp|sftp|ftp|rsync|ssh)(\.exe)?(?=$|[\s;&|)`
 // 云端 OCR（mineru.net）＝材料外发，须设置里已授权
 const CLOUD_OCR_CMD = /(^|[\s;&|(`"'])mineru-open-api(\.cmd|\.exe)?(?=$|[\s;&|)`"'])|\bmineru\b[^|;&]*--remote\b/i;
 const SHELL_TOOL = /bash|shell|terminal|powershell|command|exec/i;
+const SHELL_MUTATE = /(?:^|[\s;&|])(?:rm|del|erase|mv|move|cp|copy|rmdir|rd|ren|rename|touch|tee|chmod|chown|attrib|sed\s+-i|perl\s+-[^\s]*i|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item|Rename-Item|New-Item|Clear-Content)(?:\.exe)?(?=$|[\s;&|"'])|>{1,2}\s*[^\s&]|writeFileSync|writeFile\(|open\([^)]*['"][wa]/i;
 const WRITE_TOOL = /write|edit|create|delete|remove|move|rename|notebook/i;
-// 工作台自己的工具里会收发邮件、动收件箱、删项目或改设置的；draft_start / prep_start 也不许在后台会话里再起一轮
-const LAWDESK_DENY = /mail_fetch|court_fetch|court_place|inbox_accept|inbox_dismiss|draft_start|prep_start|reply_preview|reply_send|project_delete|update_check|skill_toggle|skill_manage|lawdesk_settings/i;
+// 工作台 MCP 工具采用严格只读/材料预处理白名单（避免新增写入/外部同步/执行类工具漏网）
+const LAWDESK_ALLOW = new Set([
+  'workflow_brief', 'lawdesk_tools', 'lawdesk_board', 'project_list', 'project_info', 'deadline_rules',
+  'material_scan', 'material_update', 'material_progress', 'prep_status',
+  'contract_host_check', 'delivery_check', 'kb_status', 'kb_search', 'kb_read',
+  'checklist_list', 'checklist_get', 'habit_list',
+]);
 // 外部 MCP 里明显是发消息/发邮件的工具
 const SEND_TOOL = /send|mail|email|smtp|message_create|post_message|reply/i;
 // 登录/授权类工具（风鸟 riskbird_open_login、LawMCP login_panel 等）：会在用户屏幕上弹登录窗，无人值守没人扫码，
@@ -37,8 +43,9 @@ const within = (root, p) => {
   return b === a || b.startsWith(a + path.sep);
 };
 
-/** 原件目录（各目录预设里标只读的，加上事项的客户文件）：后台会话一律不写。 */
-const READONLY_DIR = /[\\/](01_客户文件|02_客户提供|06_对方提交|07_法院文件)[\\/]/;
+/** 原件目录（各目录预设里标只读的，包含真实【只读】后缀与专项卷委托材料）：后台会话一律不写。 */
+export const READONLY_DIR = /[\\/](?:01_委托材料|01_客户文件|02_客户提供|06_对方提交|07_法院文件)(?:【只读】)?(?:[\\/]|$)/;
+const READONLY_DIR_NAME = /(?:^|[\\/\s"'`])(?:01_委托材料|01_客户文件|02_客户提供|06_对方提交|07_法院文件)(?:【只读】)?(?=$|[\\/\s"'`])/;
 
 /** 判定：返回 '' 放行，否则返回拦截原因。 */
 export function decide(payload, env = process.env, { cloudOcr = false } = {}) {
@@ -50,9 +57,10 @@ export function decide(payload, env = process.env, { cloudOcr = false } = {}) {
   const why = (s) => `【律所工作台】${prep ? '前置工作' : '首轮初稿'}会话不允许${s}。需要的内容请写进${prep ? '小结末尾「待律师确认或决策的事项」' : '初稿末尾「待确认事项」'}，由律师处理。`;
 
   if (/^mcp__/i.test(name) || name.includes('__')) {
-    if (/lawdesk/i.test(name)) return LAWDESK_DENY.test(name) ? why(`调用 ${name}（收发邮件、改收件箱或改设置）`) : '';
-    if (LOGIN_TOOL.test(name.split('__').pop())) return why(`调用 ${name}（会在律师屏幕上弹登录窗，无人值守没人登录；这项查询跳过，在待确认事项里写明「未登录、未查」）`);
-    return SEND_TOOL.test(name.split('__').pop()) ? why(`调用 ${name}（发消息/发邮件）`) : '';
+    const shortName = name.split('__').pop();
+    if (/lawdesk/i.test(name)) return LAWDESK_ALLOW.has(shortName) ? '' : why(`调用 ${name}（收发邮件、改收件箱、外部写入或改设置）`);
+    if (LOGIN_TOOL.test(shortName)) return why(`调用 ${name}（会在律师屏幕上弹登录窗，无人值守没人登录；这项查询跳过，在待确认事项里写明「未登录、未查」）`);
+    return SEND_TOOL.test(shortName) ? why(`调用 ${name}（发消息/发邮件）`) : '';
   }
   if (SHELL_TOOL.test(name)) {
     const cmd = String(input.command || input.cmd || input.script || input.commandLine || '');
@@ -60,6 +68,7 @@ export function decide(payload, env = process.env, { cloudOcr = false } = {}) {
     if (UPLOAD_CMD.test(cmd)) return why('把文件或数据上传、推送到外部');
     if (BROWSER_CMD.test(cmd)) return why('在律师屏幕上打开浏览器或网页（后台会话不弹窗；要读网页请用联网检索工具）');
     if (!cloudOcr && CLOUD_OCR_CMD.test(cmd)) return why('用云端 OCR（会把材料上传到 mineru.net，设置里尚未授权；请用本机 mineru）');
+    if (SHELL_MUTATE.test(cmd) && READONLY_DIR_NAME.test(cmd)) return why('改动原件目录（客户原件、对方提交、法院文件等只读）');
     return '';
   }
   if (WRITE_TOOL.test(name)) {

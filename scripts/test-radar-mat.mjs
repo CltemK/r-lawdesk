@@ -347,7 +347,7 @@ try {
     assert.equal(detail.awards.length, 1);
   });
 
-  await test('alphalawyer adapter reads D:\\lawmcp config/session, refreshes 401 token, and maps /radar/api/v2/bidding/list', async () => {
+  await test('alphalawyer adapter reads 本机 AlphaLawyer 配置目录 config/session, refreshes 401 token, and maps /radar/api/v2/bidding/list', async () => {
     const mockLawMcp = path.join(tmpRoot, 'mock-lawmcp');
     fs.mkdirSync(path.join(mockLawMcp, 'config'), { recursive: true });
     fs.mkdirSync(path.join(mockLawMcp, 'data'), { recursive: true });

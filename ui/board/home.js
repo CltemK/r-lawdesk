@@ -123,23 +123,33 @@ function tlSelDay(future) {
   return future[0]?.days_left ?? null;
 }
 
-/** 14 天紧凑日历条 */
-function stripHtml(future) {
-  const sel = tlSelDay(future);
+/** 紧凑 7 日日程条（今天起未来 7 天，与「7日临近」同口径；点选某日即联动筛选下方排期，再点恢复全部）。 */
+function stripHtml(open = []) {
+  const sel = Number.isInteger(state.tlFilterDay) ? state.tlFilterDay : null;
   const by = new Map();
-  for (const x of future) { if (!by.has(x.days_left)) by.set(x.days_left, []); by.get(x.days_left).push(x); }
-  const cells = Array.from({ length: 14 }, (_, i) => {
+  for (const x of open) {
+    if (x.days_left === null || x.days_left < 0 || x.days_left > 6) continue;
+    if (!by.has(x.days_left)) by.set(x.days_left, []);
+    by.get(x.days_left).push(x);
+  }
+  const first = dayOf(0);
+  const last = dayOf(6);
+  const rangeLabel = first.getMonth() === last.getMonth()
+    ? `${first.getFullYear()}年${first.getMonth() + 1}月`
+    : `${first.getFullYear()}年${first.getMonth() + 1}月 – ${last.getMonth() + 1}月`;
+  const cells = Array.from({ length: 7 }, (_, i) => {
     const d = dayOf(i);
     const l = by.get(i) || [];
     const wk = d.getDay() === 0 || d.getDay() === 6;
-    const cls = ['tls-c', l.length && `has t-${dlTone(l[0])}`, i === sel && 'sel', i === 0 && 'today', wk && 'wk', d.getDay() === 1 && i && 'mon'].filter(Boolean).join(' ');
-    const tip = l.length ? `${d.getMonth() + 1}/${d.getDate()}：${l.map((x) => x.title).join('；')}` : `${d.getMonth() + 1}/${d.getDate()} 无期限`;
-    return `<button class="${cls}" ${l.length ? `data-act="tl-day" data-d="${i}"` : 'tabindex="-1"'} title="${esc(tip)}">
-      <span class="tls-w">${i === 0 ? '今' : WEEK[d.getDay()]}</span><span class="tls-n tabular">${d.getDate()}</span>
-      <span class="tls-m">${l.slice(0, 3).map((x) => `<i class="t-${dlTone(x)}"></i>`).join('')}${l.length > 3 ? `<em>+</em>` : ''}</span>
+    const cls = ['tls-c', l.length && `has t-${dlTone(l[0])}`, i === sel && 'sel', i === 0 && 'today', wk && 'wk'].filter(Boolean).join(' ');
+    const tip = l.length ? `${d.getMonth() + 1}月${d.getDate()}日 周${WEEK[d.getDay()]}：${l.map((x) => x.title).join('；')}（点击筛选）` : `${d.getMonth() + 1}月${d.getDate()}日 周${WEEK[d.getDay()]} · 无期限`;
+    return `<button class="${cls}" ${l.length ? `data-act="tl-filter" data-d="${i}"` : 'tabindex="-1"'} title="${esc(tip)}">
+      <span class="tls-w">${WEEK[d.getDay()]}</span>
+      <span class="tls-n tabular">${d.getDate()}</span>
+      <span class="tls-m">${i === 0 && !l.length ? '<em class="tls-today-tag">今</em>' : `${l.slice(0, 3).map((x) => `<i class="t-${dlTone(x)}"></i>`).join('')}${l.length > 3 ? '<em>+</em>' : ''}`}</span>
     </button>`;
   }).join('');
-  return `<div class="tls">${cells}</div>`;
+  return `<div class="tls-meta"><span class="tls-month tabular">${rangeLabel}</span>${sel !== null ? '<button class="tls-reset" data-act="tl-filter-clear">显示全部</button>' : '<span class="tls-hint">未来 7 日</span>'}</div><div class="tls tls-7">${cells}</div>`;
 }
 
 function clusterHtml(future, nowPct, nowStr, axis) {
@@ -205,20 +215,44 @@ function dayFootHtml(future) {
     ${rest.length ? `<div class="tl-also">${rest.slice(0, 2).map((x) => `<button class="tl-also-c t-${dlTone(x)}" data-act="dl-open" data-id="${esc(x.pid)}" data-dl="${esc(x.id)}" title="${esc(`${x.pname}：${x.title}`)}">${esc(x.title)}</button>`).join('')}${rest.length > 2 ? `<button class="tl-also-c more" data-act="open-cal">+${rest.length - 2}</button>` : ''}</div>` : ''}`;
 }
 
-function upcomingAgendaHtml(open, excludeDays = -1) {
-  const items = open
-    .filter((x) => x.days_left !== null && x.days_left !== excludeDays)
-    .sort((a, b) => a.days_left - b.days_left)
-    .slice(0, 4);
-  if (!items.length) return '';
+const RE_STATUTORY = /上诉期|保全|查封|冻结|举证|申请执行|管辖权异议|答辩期|再审/;
+function fmtSchedDate(ds) {
+  if (!ds) return '';
+  const d = parseYmd(ds);
+  return `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} 周${WEEK[d.getDay()]}`;
+}
+
+function upcomingAgendaHtml(open, filterDay = null) {
+  const sorted = open.filter((x) => x.days_left !== null).sort((a, b) => a.days_left - b.days_left);
+  const filtered = filterDay !== null ? sorted.filter((x) => x.days_left === filterDay) : sorted;
+  const items = filtered.slice(0, 6);
+  const headLabel = filterDay !== null
+    ? `${fmtSchedDate(ymd(dayOf(filterDay)))} 排期`
+    : '近期排期';
+  if (!items.length) {
+    return `<div class="sched-upcoming">
+      <div class="sched-subhead"><span>${esc(headLabel)}</span><i class="tabular">0</i></div>
+      <div class="tl-empty">${filterDay !== null ? '当日暂无待办期限' : '暂无待办期限'}</div>
+    </div>`;
+  }
   return `<div class="sched-upcoming">
-    <div class="sched-subhead"><span>近期排期</span><i class="tabular">${items.length}</i></div>
+    <div class="sched-subhead"><span>${esc(headLabel)}</span><i class="tabular">${filtered.length}</i></div>
     ${items.map((x) => {
       const tone = dlTone(x);
+      const isStatutory = Boolean(x.rule && x.rule !== 'R08') || RE_STATUTORY.test(x.title || '');
       return `<button class="sched-row" data-act="dl-open" data-id="${esc(x.pid)}" data-dl="${esc(x.id)}" title="${esc(`${x.pname}：${x.title} · ${x.date}`)}">
         <i class="sched-bar t-${tone}"></i>
-        <span class="sched-body"><b>${esc(x.title)}</b><span>${esc(x.pname)}</span></span>
-        <span class="sched-days t-${tone} tabular">${esc(daysLabel(x))}</span>
+        <span class="sched-body">
+          <span class="sched-top">
+            <b class="sched-title">${esc(x.title)}</b>
+            <span class="sched-days t-${tone} tabular">${esc(daysLabel(x))}</span>
+          </span>
+          <span class="sched-meta">
+            <span class="sched-date tabular">${esc(fmtSchedDate(x.date))}</span>
+            ${isStatutory ? '<span class="sched-tag">法定</span>' : ''}
+            <span class="sched-case">${esc(x.pname)}</span>
+          </span>
+        </span>
       </button>`;
     }).join('')}
   </div>`;
@@ -234,20 +268,24 @@ function scheduleHtml(open, nowStr, hh, mm) {
     return `<span>${i === 0 ? '今天' : `${d.getMonth() + 1}/${d.getDate()}`}</span>`;
   }).join('');
   const style = TL_STYLES.includes(prefs().tlStyle) ? prefs().tlStyle : 'strip';
+  // 若选中的筛选日不再有期限，自动复位
+  if (Number.isInteger(state.tlFilterDay) && !open.some((x) => x.days_left === state.tlFilterDay)) {
+    state.tlFilterDay = null;
+  }
+  const filterDay = style === 'strip' && Number.isInteger(state.tlFilterDay) ? state.tlFilterDay : null;
   const body = style === 'axis' ? axisHtml(future, nowPct, nowStr, axis)
     : style === 'cluster' ? clusterHtml(future, nowPct, nowStr, axis)
-      : stripHtml(future);
-  const selDay = style === 'axis' ? -1 : (tlSelDay(future) ?? -1);
+      : stripHtml(open);
   return `
     <section class="bx-sched tl-${style}">
       <div class="pl-panel-head">
-        <div class="pl-panel-title">${ICON.stDeadline}<span>期限与日程</span>${overdue ? `<span class="cnt red tabular">逾期 ${overdue}</span>` : ''}</div>
-        <div class="bh-acts">${feishuSyncBadgeHtml()}<button class="btn xs ghost" data-act="open-cal">${CAT_ICON.deadline}日历</button></div>
+        <div class="pl-panel-title"><span>期限与日程</span>${overdue ? `<span class="cnt red tabular">逾期 ${overdue}</span>` : ''}</div>
+        <div class="bh-acts">${feishuSyncBadgeHtml()}<button class="btn xs ghost" data-act="open-cal">月历 ↗</button></div>
       </div>
+      <div class="sched-strip-wrap">${body}</div>
       <div class="sched-body-wrap">
-        ${body}
-        ${style === 'axis' ? dayFootHtml(future) : dayFootHtml(future)}
-        ${upcomingAgendaHtml(open, selDay)}
+        ${style === 'strip' ? '' : dayFootHtml(future)}
+        ${upcomingAgendaHtml(open, filterDay)}
       </div>
     </section>`;
 }
@@ -295,137 +333,237 @@ export function renderHome() {
   const topPendingCat = CAT_ORDER.slice().sort((a, b) => (pendingBy[b] || 0) - (pendingBy[a] || 0))[0];
   const topActiveCat = CAT_ORDER.slice().sort((a, b) => stats[b].active - stats[a].active)[0];
 
+  const oc = state.doctor?.ocr || d.doctor?.ocr;
   const mu = state.doctor?.mineru || d.doctor?.mineru;
+  const ocrReady = oc ? !!oc.ready : !!mu?.ready;
   let muHidden = false;
   try { muHidden = localStorage.getItem('lawdesk.hint.mineru') === '1'; } catch { /* */ }
-  const muHint = mu && !mu.ready && !muHidden ? `<span class="chip-hint"><button class="btn xs outline is-warn" data-act="open-ocr-setup" title="装上 MinerU 后才能识别扫描件与拍照件">${ICON.scan}扫描识别未安装</button><button class="chip-x" data-act="hint-mineru-off" title="不再提示" aria-label="不再提示">×</button></span>` : '';
+  const muHint = (oc || mu) && !ocrReady && !muHidden ? `<span class="chip-hint"><button class="btn xs outline is-warn" data-act="open-ocr-setup" title="配置云端 PaddleOCR 或 MinerU 后即可识别扫描件与拍照件">${ICON.scan}扫描识别未就绪</button><button class="chip-x" data-act="hint-mineru-off" title="不再提示" aria-label="不再提示">×</button></span>` : '';
 
   const up = d.update;
   let upSkip = '';
   try { upSkip = localStorage.getItem('lawdesk.update.skip') || ''; } catch { /* */ }
   const upHint = up?.status === 'available' && upSkip !== up.latest ? `<span class="chip-hint"><button class="btn xs outline" data-act="update-howto" title="当前 ${esc(up.current)}">${ICON.upgrade}新版本 ${esc(up.latest)}</button><button class="chip-x" data-act="update-skip" data-v="${esc(up.latest)}" title="忽略此版本" aria-label="忽略此版本">×</button></span>` : '';
 
-  // ── 顶部简洁指标带（无套娃边框，单条水平发丝线分割）
-  const runningRecs = [];
+  // ── 顶部紧凑筛选胶囊条 + 单行晨报条（分项之和严格等于全部待办，无漏账）
   const deadlineRecs = recs.filter((r) => r.kind === 'deadline');
   const intakeRecs = recs.filter((r) => r.kind === 'intake');
   const reviewRecs = recs.filter((r) => ['mail', 'reply', 'draft'].includes(r.kind));
-  const otherRecs = recs.filter((r) => ['court', 'memory', 'prep'].includes(r.kind));
-  const needN = recs.length + unreadItems.length;
+  const prepRunningRecs = recs.filter((r) => r.kind === 'prep' && !/^前置工作失败/.test(r.reason || ''));
+  const otherRecs = recs.filter((r) => ['court', 'memory'].includes(r.kind) || (r.kind === 'prep' && /^前置工作失败/.test(r.reason || '')));
+  const runningCombined = [
+    ...runningItems.map((r) => ({ kind: '__sess', r })),
+    ...prepRunningRecs.map((r) => ({ kind: '__rec', r })),
+  ];
+  const draftCombined = [
+    ...unreadItems.map((r) => ({ kind: '__sess', r })),
+    ...reviewRecs.map((r) => ({ kind: '__rec', r })),
+  ];
+  const needN = runningCombined.length + deadlineRecs.length + intakeRecs.length + draftCombined.length + otherRecs.length;
   const deadlineTone = (todayN || overdue) ? 'red' : 'orange';
-  const draftN = reviewRecs.length + unreadItems.length;
+  const urgentN = deadlineRecs.filter((r) => (r.daysLeft ?? 99) <= 0).length;
 
-  const headline = needN ? `<b>${needN}</b> 项待处理`
-    : runningItems.length ? `<b>${runningItems.length}</b> 个会话运行中`
-      : '工作区已清空';
-
-  const metrics = [
-    { n: todayN || overdue, label: todayN ? '今日期限' : '已逾期', tone: 'red', act: 'data-act="open-cal"', show: todayN > 0 || overdue > 0 },
-    { n: week, label: `${soonDays()}日临近`, tone: 'orange', act: 'data-act="open-cal"', show: true },
-    { n: pending, label: '待归集', tone: 'clay', act: `data-act="go-cat" data-cat="${topPendingCat}" data-tab="intake"`, show: true },
-    { n: draftN, label: '待定稿/查看', tone: 'review', show: true },
-    { n: runningItems.length, label: '运行中', tone: 'run', show: true },
-    { n: totalActive, label: '在办案卷', tone: 'ink', sub: CAT_ORDER.filter((k) => stats[k].active).map((k) => `${CAT_LABEL[k]} ${stats[k].active}`).join(' · '), act: `data-act="go-cat" data-cat="${topActiveCat}"`, show: true },
-  ].filter((m) => m.show);
+  const tabs = [
+    { k: 'all', label: '全部待办', n: needN, dot: '' },
+    ...(urgentN > 0 ? [{ k: 'urgent', label: overdue && !todayN ? '已逾期' : '逾期/今日', n: urgentN, dot: 'var(--danger-dot)' }] : []),
+    { k: 'running', label: '运行中', n: runningCombined.length, dot: 'var(--purple-dot)' },
+    { k: 'soon', label: `${soonDays()}日临近`, n: deadlineRecs.length, dot: 'var(--warn-dot)' },
+    { k: 'intake', label: '待归集', n: intakeRecs.length, dot: 'var(--accent)' },
+    { k: 'drafts', label: '待定稿', n: draftCombined.length, dot: 'var(--info-dot)' },
+    ...(otherRecs.length ? [{ k: 'other', label: '待开展', n: otherRecs.length, dot: 'var(--idle-dot)' }] : []),
+  ];
+  const activeTab = tabs.some((tb) => tb.k === state.homeTab) ? state.homeTab : 'all';
 
   const brief = `
     <section class="hero bx-brief">
-      <div class="br-top-row">
-        <div class="br-title-group">
-          <h2 class="br-head">${headline}</h2>
-          <span class="br-sub tabular">${Number(t.slice(5, 7))}月${Number(t.slice(8, 10))}日 周${WEEK[now.getDay()]} · ${nowStr}</span>
+      <div class="pl-tabs">
+        <div class="pl-tabs-l">
+          ${tabs.map((tb) => `<button class="pl-tab${activeTab === tb.k ? ' active' : ''}${tb.k !== 'all' && tb.n === 0 ? ' is-zero' : ''}" data-act="home-tab" data-v="${tb.k}">
+            ${tb.dot ? `<i class="pl-tab-dot" style="background:${tb.dot}"></i>` : ''}<span>${tb.label}</span>${tb.n > 0 || tb.k === 'all' ? `<span class="n tabular">${tb.n}</span>` : ''}
+          </button>`).join('')}
         </div>
-        <div class="br-actions">
+        <div class="pl-tabs-r">
           ${upHint}${muHint}
-          <button class="btn xs outline" data-act="dl-new">${CAT_ICON.deadline}登记期限</button>
+          <button class="pl-total-btn tabular" data-act="go-cat" data-cat="${topActiveCat || 'litigation'}" title="${esc(`${CAT_ORDER.filter((k) => stats[k].active).map((k) => `${CAT_LABEL[k]} ${stats[k].active}`).join(' · ')}（点击进入案卷表）`)}">在办 ${totalActive} 案</button>
+          <button class="btn xs ghost" data-act="dl-new">${CAT_ICON.deadline}登记期限</button>
           ${mailChip(d.inbox)}
         </div>
-      </div>
-      <div class="kpi-band">
-        ${metrics.map((m) => `<${m.act ? 'button' : 'div'} class="kpi-cell t-${m.tone}${m.n ? '' : ' is-zero'}" ${m.act || ''}>
-          <div class="kpi-val tabular"><i class="kpi-dot"></i><b>${m.n}</b></div>
-          <span class="kpi-label">${m.label}</span>
-          ${m.sub ? `<span class="kpi-sub tabular">${m.sub}</span>` : ''}
-        </${m.act ? 'button' : 'div'}>`).join('')}
       </div>
       ${digestStripHtml()}
     </section>`;
 
-  // ── Plane/Linear 可折叠分组行渲染器
+  // ── 可折叠分组议程行（去伪编号，改为：状态图标 + 分类微标 + 标题/说明 + 右侧胶囊与日期）
   const collapsed = state.homeCollapsed || {};
+  const shortMd = (ds) => {
+    const m = String(ds || '').match(/^\d{4}-(\d{2})-(\d{2})$/);
+    return m ? `${Number(m[1])}/${Number(m[2])}` : '';
+  };
+  const catPill = (cat) => `<span class="pl-cat"><i style="background:var(--cat-${cat})"></i>${CAT_LABEL[cat] || '其他'}</span>`;
 
   const renderSessionRow = (r) => {
     const p = r.p;
     const s = r.session;
     const cat = catKey(p.category);
     const name = s?.title || p.name;
+    const sub = s?.title && s.title !== p.name ? (s?.item_rel ? `${p.name} / ${itemLabel(s.item_rel)}` : p.name) : (p.case_number || '');
     const where = s?.item_rel ? `${p.name} / ${itemLabel(s.item_rel)}` : p.name;
-    const metaText = s?.title ? `${p.name}${r.updated ? ` · ${timeAgo(r.updated)}` : ''}` : (p.cause || (r.running ? '会话运行中' : '已完成待查看'));
+    const metaText = r.running ? 'AI 处理中' : '待查看';
     const subTip = s?.running_subagents ? ` · 含 ${s.running_subagents} 个子智能体活跃` : '';
     const icon = r.running ? ICON.stRunning : ICON.stReview;
     const tone = r.running ? 'run' : 'ok';
     return `<button class="pl-row current-row" data-act="current-open" data-id="${esc(p.id)}" data-task="${esc(s?.task_id || '')}" title="${esc(where + subTip)}">
       <span class="pl-st-ico t-${tone}${r.running ? ' spin' : ''}">${icon}</span>
-      <span class="pl-row-tag" style="--tc:var(--cat-${cat})">${CAT_LABEL[cat]}</span>
-      <span class="pl-row-title">${esc(name)}</span>
-      <span class="pl-row-meta">${esc(metaText)}</span>
+      ${catPill(cat)}
+      <span class="pl-row-main">
+        <span class="pl-row-title">${esc(name)}</span>
+        ${sub ? `<span class="pl-row-sub">${esc(sub)}</span>` : ''}
+      </span>
+      <span class="pl-row-meta"><span class="pl-chip ${r.running ? 'blu' : 'grn'}">${metaText}</span><span class="pl-date tabular">${r.updated ? esc(timeAgo(r.updated)) : '刚刚'}</span></span>
       <span class="pl-row-act">${r.running ? '打开' : '查看'}</span>
     </button>`;
   };
 
   const KIND_TAG = { intake: '归集', deadline: '期限', mail: '邮件', court: '法院送达', reply: '回信', draft: '初稿', prep: '前置', memory: '待办' };
+  const prepChip = (reason) => {
+    if (/疑似卡住/.test(reason)) return { text: '前置疑似卡住', cls: 'amb' };
+    if (/失败/.test(reason)) return { text: '前置工作失败', cls: 'red' };
+    return { text: '前置工作进行中', cls: 'blu' };
+  };
   const renderRecRow = (r) => {
     const p = r.p;
-    const cat = r.cat || catKey(p?.category);
+    const cat = catKey(r.cat || p?.category);
     const title = p ? `${p.name}${r.rel ? ` / ${itemLabel(r.rel)}` : ''}` : r.name;
-    const isOver = r.kind === 'deadline' && (r.daysLeft ?? 99) <= 0;
-    const tone = r.kind === 'deadline' ? (isOver ? 'red' : 'orange')
-      : r.kind === 'intake' || r.kind === 'court' ? 'clay'
-        : ['mail', 'reply', 'draft'].includes(r.kind) ? 'review' : 'idle';
-    const icon = r.kind === 'deadline' ? ICON.stDeadline
-      : r.kind === 'intake' || r.kind === 'court' ? ICON.stIntake
-        : ['mail', 'reply', 'draft'].includes(r.kind) ? ICON.stReview : ICON.stPending;
-    return `<button class="pl-row rec-row${r.kind === 'deadline' ? ' is-urgent' : ''}" data-act="rec-open" data-id="${esc(p?.id || '')}" data-rel="${esc(r.rel || '')}" data-cat="${esc(r.cat || '')}" data-kind="${esc(r.kind)}" data-mail="${esc(r.mail || '')}" data-prep="${esc(r.prep || '')}" title="${esc(title)}">
-      <span class="pl-st-ico t-${tone}">${icon}</span>
-      <span class="pl-row-tag" style="--tc:var(--cat-${cat})">${KIND_TAG[r.kind] || CAT_LABEL[cat]}</span>
-      <span class="pl-row-title">${esc(r.name)}</span>
-      <span class="pl-row-reason${r.kind === 'deadline' ? ` t-${isOver ? 'red' : 'orange'}` : ''}" title="${esc(r.reason)}">${esc(r.reason)}</span>
+    const isOver = r.kind === 'deadline' && (r.daysLeft ?? 99) < 0;
+    const isToday = r.kind === 'deadline' && r.daysLeft === 0;
+    const isPrepRun = r.kind === 'prep' && !/失败/.test(r.reason || '');
+    const tone = r.kind === 'deadline' ? (isOver || isToday ? 'red' : 'orange')
+      : isPrepRun ? 'run'
+        : r.kind === 'prep' ? 'red'
+          : r.kind === 'intake' ? 'idle'
+            : r.kind === 'court' ? 'review'
+              : ['mail', 'reply', 'draft'].includes(r.kind) ? 'review' : 'idle';
+    const icon = r.kind === 'deadline' ? (isOver ? ICON.stAlert : ICON.stDeadline)
+      : isPrepRun ? ICON.stRunning
+        : r.kind === 'prep' ? ICON.stError
+          : r.kind === 'intake' ? ICON.stPending
+            : r.kind === 'court' ? ICON.stAlert
+              : ['mail', 'reply', 'draft'].includes(r.kind) ? ICON.stReview : ICON.stPending;
+
+    let sub = '';
+    let chipsHtml = '';
+    if (r.kind === 'deadline') {
+      const when = r.daysLeft < 0 ? `逾期 ${-r.daysLeft}天` : r.daysLeft === 0 ? '今天' : `${r.daysLeft}天后`;
+      const shortRsn = String(r.reason || '').split(' · ')[0];
+      sub = shortRsn || p?.case_number || '';
+      chipsHtml = `<span class="pl-chip ${isOver || isToday ? 'red' : 'amb'}">${esc(when)}</span><span class="pl-date tabular">${esc(shortMd(r.at))}</span>`;
+    } else if (r.kind === 'intake') {
+      const cntTxt = String(r.reason || '').replace(/材料待归集$/, '').trim();
+      sub = '中转站有待归档文件';
+      chipsHtml = `<span class="pl-chip amb">${esc(cntTxt ? `${cntTxt}待归集` : '待归集')}</span>`;
+    } else if (['mail', 'reply', 'draft', 'court'].includes(r.kind)) {
+      const cls = r.kind === 'court' ? 'blu' : r.kind === 'draft' ? 'grn' : 'amb';
+      sub = r.reason;
+      chipsHtml = `<span class="pl-chip ${cls}">${KIND_TAG[r.kind]}</span><span class="pl-date tabular">${esc(r.at ? shortMd(String(r.at).slice(0, 10)) || '今日' : '今日')}</span>`;
+    } else if (r.kind === 'memory') {
+      const tag = /保全/.test(r.reason) ? '待确认保全' : /事项/.test(r.reason) ? '新建事项' : /法院送达/.test(r.reason) ? '法院送达' : '新建项目';
+      sub = /保全/.test(r.reason) ? (p?.case_number || '请确认是否已申请财产保全') : r.reason;
+      chipsHtml = `<span class="pl-chip amb">${tag}</span>`;
+    } else if (r.kind === 'prep') {
+      const pc = prepChip(r.reason || '');
+      sub = r.reason || '';
+      chipsHtml = `<span class="pl-chip ${pc.cls}">${pc.text}</span>`;
+    } else {
+      sub = r.reason || '';
+      chipsHtml = `<span class="pl-chip">${KIND_TAG[r.kind] || '待办'}</span>`;
+    }
+
+    return `<button class="pl-row rec-row${r.kind === 'deadline' ? ' is-urgent' : ''}" data-act="rec-open" data-id="${esc(p?.id || '')}" data-rel="${esc(r.rel || '')}" data-cat="${esc(r.cat || '')}" data-kind="${esc(r.kind)}" data-mail="${esc(r.mail || '')}" data-prep="${esc(r.prep || '')}" title="${esc(`${title} · ${r.reason}`)}">
+      <span class="pl-st-ico t-${tone}${isPrepRun ? ' spin' : ''}">${icon}</span>
+      ${catPill(cat)}
+      <span class="pl-row-main">
+        <span class="pl-row-title">${esc(r.name)}</span>
+        ${sub && sub !== r.name ? `<span class="pl-row-sub">${esc(sub)}</span>` : ''}
+      </span>
+      <span class="pl-row-reason${r.kind === 'deadline' ? ` t-${isOver || isToday ? 'red' : 'orange'}` : ''}">${chipsHtml}</span>
       <span class="pl-row-act">${esc(r.action || '查看')}</span>
     </button>`;
   };
 
-  // 待定稿分组：合并「邮件待处理/待定稿回信/初稿」+「待查看已完成会话」
-  const draftCombined = [
-    ...unreadItems.map((r) => ({ kind: '__sess', r })),
-    ...reviewRecs.map((r) => ({ kind: '__rec', r })),
-  ];
-  const renderDraftRow = (x) => (x.kind === '__sess' ? renderSessionRow(x.r) : renderRecRow(x.r));
+  const renderCombinedRow = (x) => (x.kind === '__sess' ? renderSessionRow(x.r) : renderRecRow(x.r));
 
-  const workSections = [
-    groupSectionHtml('running', '运行中', ICON.stRunning, 'run', runningItems, renderSessionRow, collapsed),
-    groupSectionHtml('deadlines', '临近期限', ICON.stDeadline, deadlineTone, deadlineRecs, renderRecRow, collapsed),
-    groupSectionHtml('intake', '待归集', ICON.stIntake, 'clay', intakeRecs, renderRecRow, collapsed),
-    groupSectionHtml('drafts', '待定稿', ICON.stReview, 'review', draftCombined, renderDraftRow, collapsed),
-    ...(otherRecs.length ? [groupSectionHtml('other', '待开展与前置', ICON.stPending, 'idle', otherRecs, renderRecRow, collapsed)] : []),
-  ].join('');
+  const showGroup = (g) => activeTab === 'all' || (activeTab === 'urgent' && g === 'deadlines') || (activeTab === 'soon' && g === 'deadlines') || (activeTab === g);
+  const dlFiltered = activeTab === 'urgent' ? deadlineRecs.filter((r) => (r.daysLeft ?? 99) <= 0) : deadlineRecs;
+
+  // 全部待办视图下自动隐藏 0 项空分组（消除大片「暂无事项」视觉噪声），仅在切到对应分项 Tab 或全空时给出简洁提示
+  const groupDefs = [
+    { g: 'running', title: '运行中', icon: ICON.stRunning, tone: 'run', items: runningCombined, render: renderCombinedRow, limit: activeTab === 'all' ? 3 : 20 },
+    { g: 'deadlines', title: activeTab === 'urgent' ? '逾期与今日' : '临近期限', icon: ICON.stDeadline, tone: deadlineTone, items: dlFiltered, render: renderRecRow, limit: activeTab === 'all' ? 4 : 20 },
+    { g: 'intake', title: '待归集文件', icon: ICON.stIntake, tone: 'clay', items: intakeRecs, render: renderRecRow, limit: activeTab === 'all' ? 3 : 20 },
+    { g: 'drafts', title: '待定稿与收件', icon: ICON.stReview, tone: 'review', items: draftCombined, render: renderCombinedRow, limit: activeTab === 'all' ? 3 : 20 },
+    { g: 'other', title: '待开展与前置', icon: ICON.stPending, tone: 'idle', items: otherRecs, render: renderRecRow, limit: activeTab === 'all' ? 3 : 20 },
+  ];
+  const emptyNames = [];
+  const workSections = groupDefs.map((def) => {
+    if (!showGroup(def.g)) return '';
+    if (activeTab === 'all' && def.items.length === 0) {
+      emptyNames.push(def.title);
+      return '';
+    }
+    return groupSectionHtml(def.g, def.title, def.icon, def.tone, def.items, def.render, collapsed, def.limit);
+  }).filter(Boolean).join('');
+
+  const allDoneHtml = !workSections
+    ? `<div class="bx-all-clear">${ICON.stDone}<span>当前无待办事项，各项已清零</span></div>`
+    : (activeTab === 'all' && emptyNames.length
+      ? `<div class="bx-empty-summary">已清零：${emptyNames.join(' · ')}</div>` : '');
+
+  // 近期在办卷宗（位于 .bx-work 下方，自然填补首页待办较少时的下半屏空白，直达高频案卷）
+  const activeProjects = (d.projects || [])
+    .filter((p) => p.status === 'active')
+    .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')) || String(a.name).localeCompare(String(b.name), 'zh'))
+    .slice(0, 6);
+  const recentHtml = activeTab === 'all' && activeProjects.length ? `
+    <section class="bx-recent">
+      <div class="pl-recent-head">
+        <span class="pl-recent-title">近期活跃卷宗</span>
+        <button class="pl-recent-all" data-act="go-cat" data-cat="${topActiveCat || 'litigation'}">全部 ${totalActive} 案 ›</button>
+      </div>
+      <div class="pl-recent-list">
+        ${activeProjects.map((p) => {
+          const cat = catKey(p.category);
+          const stage = p.procedure_stage || p.court || p.client || '';
+          const upd = p.updated_at ? shortMd(String(p.updated_at).slice(0, 10)) : '';
+          return `<button class="pl-recent-row" data-act="focus-proj" data-id="${esc(p.id)}" title="${esc(`${p.name}${p.case_number ? ` · ${p.case_number}` : ''}`)}">
+            ${catPill(cat)}
+            <span class="pl-row-main">
+              <span class="pl-row-title">${esc(p.name)}</span>
+              ${stage ? `<span class="pl-row-sub">${esc(stage)}</span>` : ''}
+            </span>
+            ${p.next_deadline && !dlDone(p.next_deadline) ? `<span class="pl-chip">${esc(p.next_deadline.title.slice(0, 10))} · ${esc(shortMd(p.next_deadline.date))}</span>` : ''}
+            ${upd ? `<span class="pl-date tabular">${esc(upd)}</span>` : ''}
+          </button>`;
+        }).join('')}
+      </div>
+    </section>` : '';
 
   setHtml($('view'), `
     <div class="bx">
       ${brief}
       <div class="bx-split">
         <div class="bx-main-col">
-          <div class="bx-work recommendations">${workSections}</div>
+          <div class="bx-work recommendations">${workSections}${allDoneHtml}</div>
+          ${recentHtml}
         </div>
         <div class="bx-side-col">
           ${scheduleHtml(open, nowStr, hh, mm)}
+          ${quotaCardHtml()}
         </div>
       </div>
-      ${quotaCardHtml()}
     </div>
     ${conflicts ? `<button class="doctor-warn" data-act="open-doctor">⚠ 检测到 ${conflicts} 个技能配置冲突</button>` : ''}`);
   if (calModalOpen()) renderCalModal();
   digestAfterRender();
-  animateIfChanged('home', `${totalActive}|${pending}|${current.length}|${recs.length}`);
+  animateIfChanged('home', `${totalActive}|${pending}|${current.length}|${recs.length}|${activeTab}`);
 }
 
 // ---------------------------------------------------------------- 期限日历弹窗
@@ -542,6 +680,7 @@ function openProjectSession(p, taskId = '') {
 }
 
 on({
+  'home-tab': (el) => { state.homeTab = el.dataset.v || 'all'; renderHome(); },
   'home-fold': (el) => {
     state.homeCollapsed = state.homeCollapsed || {};
     state.homeCollapsed[el.dataset.k] = !state.homeCollapsed[el.dataset.k];
@@ -553,6 +692,12 @@ on({
     renderHome();
   },
   'tl-day': (el) => { state.tlDay = Number(el.dataset.d); renderHome(); },
+  'tl-filter': (el) => {
+    const d = Number(el.dataset.d);
+    state.tlFilterDay = state.tlFilterDay === d ? null : d;
+    renderHome();
+  },
+  'tl-filter-clear': () => { state.tlFilterDay = null; renderHome(); },
   'cal-prev': () => shiftMonth(-1),
   'cal-next': () => shiftMonth(1),
   'cal-today': () => { state.calDay = todayStr(); state.calMonth = state.calDay.slice(0, 7); renderCalModal(); },

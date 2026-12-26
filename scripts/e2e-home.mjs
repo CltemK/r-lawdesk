@@ -285,8 +285,8 @@ try {
   await f.click('.pl-group[data-g="other"] [data-act="home-more"]');
   await f.waitForFunction(() => document.querySelectorAll('.pl-group[data-g="other"] .rec-row').length >= 20, null, { timeout: 8000 });
   const scrollSel = '.bx-main-col';
-  const scroll = await f.$eval(scrollSel, (e) => ({ height: e.clientHeight, content: e.scrollHeight, overflow: getComputedStyle(e).overflowY }));
-  assert.ok(scroll.content > scroll.height && scroll.height <= 500, `分组主栏限高内滚：${JSON.stringify(scroll)}`);
+  const scroll = await f.$eval(scrollSel, (e) => ({ height: e.clientHeight, content: e.scrollHeight, winH: window.innerHeight, overflow: getComputedStyle(e).overflowY }));
+  assert.ok(scroll.content > scroll.height && scroll.height < scroll.winH, `分组主栏限高内滚（填满内嵌白板）：${JSON.stringify(scroll)}`);
   assert.equal(scroll.overflow, 'auto', '分组主栏启用内部滚动');
   await f.locator(scrollSel).hover();
   await page.mouse.wheel(0, 300);
@@ -306,6 +306,47 @@ try {
   assert.match(selInfo.img, /svg/, 'select 用自绘线描箭头');
   assert.equal(selInfo.pad, '30px', 'select 右侧为箭头留位');
   assert.equal(selInfo.h, selInfo.ih, `select 与 input 同高（${selInfo.h} vs ${selInfo.ih}）`);
+
+  // ⑥ 新视图切换（知识库 / 招投标雷达）、案卷表键盘回车、HTML 预览弹窗 XSS 转义与弹窗焦点归还
+  const kbBtn = await f.$('[data-act="go-kb"]');
+  if (kbBtn) {
+    await kbBtn.click();
+    await f.waitForSelector('.kb-page', { timeout: 6000 });
+  }
+  const radarBtn = await f.$('[data-act="go-radar"]');
+  if (radarBtn) {
+    await radarBtn.click();
+    await f.waitForSelector('.radar-page', { timeout: 6000 });
+  }
+  // 案卷表首列案名支持键盘 Enter 进入项目页
+  await f.click('.rail-btn[data-cat="litigation"]');
+  await f.waitForSelector('.crm-name[tabindex="0"]', { timeout: 6000 });
+  await f.focus('.crm-name[tabindex="0"]');
+  await page.keyboard.press('Enter');
+  await f.waitForSelector('#pk-courier, .hero', { timeout: 6000 });
+  // XSS 转义验证：注入带 <img onerror> 的 data-title 触发 html-preview 弹窗
+  await f.evaluate(() => {
+    window.__xss = undefined;
+    const btn = document.createElement('button');
+    btn.dataset.act = 'html-preview';
+    btn.dataset.p = 'C:\\nonexistent\\xss.html';
+    btn.dataset.title = '<img src=x onerror="window.__xss=1">恶意标题';
+    btn.id = 'test-xss-btn';
+    document.body.appendChild(btn);
+    btn.focus();
+    btn.click();
+  });
+  await f.waitForSelector('#modal-root .modal-head b', { timeout: 6000 });
+  const headHtml = await f.$eval('#modal-root .modal-head b', (el) => el.innerHTML);
+  const xssVal = await f.evaluate(() => window.__xss);
+  assert.equal(xssVal, undefined, 'HTML 预览弹窗标题不得执行 XSS 脚本');
+  assert.ok(headHtml.includes('&lt;img'), `HTML 预览标题应转义为纯文本：${headHtml}`);
+  await f.click('#modal-root .modal-head [data-act="modal-close"]');
+  await f.waitForFunction(() => !document.querySelector('#modal-root .modal-overlay'), null, { timeout: 3000 });
+  const focusedId = await f.evaluate(() => document.activeElement?.id || '');
+  assert.equal(focusedId, 'test-xss-btn', '弹窗关闭后焦点应归还触发元素');
+  await f.evaluate(() => document.getElementById('test-xss-btn')?.remove());
+
   assert.deepEqual(errs, [], '无页面错误');
   console.log('e2e-home ok');
 } catch (e) {

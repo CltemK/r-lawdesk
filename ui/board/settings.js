@@ -5,7 +5,7 @@
 // 技能分区（2026-12-09）：工作台自带的技能也能停用、能复制一份改成自己的（skill_toggle / skill_manage）。
 
 import {
-  $, CAT_LABEL, CAT_ORDER, DOTS, ICON, askAISetup, call, esc, joinPath, on, onChange, openLink, prefs, setHtml, setPref, state, toast, toastErr, withBtn,
+  $, CAT_LABEL, CAT_ORDER, DOTS, ICON, askAISetup, call, esc, joinPath, on, onChange, openLink, prefs, reducedMotion, setHtml, setPref, state, toast, toastErr, withBtn,
 } from './core.js';
 import { refresh, render, renderCrumb } from './nav.js';
 import { closeModal, modalHead, openModal } from './modal.js';
@@ -26,7 +26,7 @@ const SECTIONS = [
   ['appearance', '外观与动效', ICON.palette, '界面风格（灵动 / 简约）、深浅色与动画'],
   ['deadlines', '期限与提醒', ICON.clock, '首页临近提醒的口径与法定期限规则'],
   ['items', '事项类型', ICON.list, '顾问 / 专项项目可选的事项类型'],
-  ['ocr', '文档识别', ICON.scan, '扫描件、图片转文字（MinerU）'],
+  ['ocr', '文档识别', ICON.scan, 'PaddleOCR / MinerU 三引擎优先级与配置引导'],
   ['inbox', '收件', ICON.mail, '邮箱与飞书 12368 短信怎么进工作台'],
   ['skills', '技能', ICON.scale, '办案技能的启用、停用与冲突检查'],
   ['mcp', '数据服务', ICON.plug, '法规检索、企业信息查询'],
@@ -76,7 +76,7 @@ export function renderSetup(force = false) {
   const ch = state.inboxCh;
   const intg = d?.integrity || state.data?.doctor?.integrity;
   const badge = {
-    ocr: d && !d.mineru?.ready ? '<i class="sn-dot warn" title="尚未就绪"></i>' : '',
+    ocr: d && !(d.ocr?.ready ?? d.mineru?.ready) ? '<i class="sn-dot warn" title="尚未就绪"></i>' : '',
     inbox: ch && (!ch.mail?.ok || (!ch.feishu?.ok && !ch.feishu?.off)) ? '<i class="sn-dot warn" title="尚未就绪"></i>' : '',
     skills: d?.counts?.conflict ? `<i class="sn-n">${d.counts.conflict}</i>` : '',
     about: intg && intg.ok === false ? '<i class="sn-dot warn" title="程序文件有改动"></i>' : '',
@@ -419,7 +419,7 @@ function appearanceGroups() {
   const swatch = (k, label) => `<button class="theme-card${p.theme === k ? ' on' : ''}" data-act="set-theme" data-v="${k}" aria-pressed="${p.theme === k}">
       <span class="tc-art ${k}"><i></i><i></i><i></i></span><span class="tc-label">${label}</span></button>`;
   return `
-    ${group('界面风格', `<div class="style-cards">${styleCard('atlas', '灵动（Atlas）', '暖灰白板、渐变点阵统计卡，层次鲜明')}${styleCard('minimal', '简约（Claude）', '暖米纸面与克制陶土强调，少撞色更耐看')}</div>`,
+    ${group('界面风格', `<div class="style-cards">${styleCard('atlas', '灵动（Atlas）', '冷灰外壳配纯白内嵌画布与双向细线案卷表，层次利落')}${styleCard('minimal', '简约（Claude）', '暖米纸面与克制陶土强调，少撞色更耐看')}</div>`,
       '只调整配色与视觉氛围，按钮位置与功能完全一致，随时可切回。')}
     ${group('深浅色', `<div class="theme-cards">${swatch('auto', '跟随应用')}${swatch('light', '浅色')}${swatch('dark', '深色')}</div>`,
       '页头右上角的 ◐ 按钮也能随时切换。')}
@@ -497,43 +497,369 @@ async function itemTypesCall(args, okMsg) {
   } catch (e) { toastErr(e); }
 }
 
-// ---------------------------------------------------------------- 文档识别（MinerU）
+// ---------------------------------------------------------------- 文档识别（三引擎 OCR：云端 PaddleOCR / 云端 MinerU / 本地 MinerU）
+
+const OCR_CARD_ORDER = ['cloud_paddle', 'cloud_mineru', 'local_mineru'];
+
+const OCR_META = {
+  cloud_paddle: {
+    id: 'cloud_paddle',
+    name: '云端 PaddleOCR',
+    short: 'PaddleOCR 云端',
+    tag: '云端 · 高速',
+    kind: 'cloud',
+    specs: ['支持 PaddleOCR-VL-1.8 · 超 100 页自动切片', '兼顾工作台 API 批处理与对话端 MCP 直连'],
+  },
+  cloud_mineru: {
+    id: 'cloud_mineru',
+    name: '云端 MinerU',
+    short: 'MinerU 云端',
+    tag: '云端 · 免费',
+    kind: 'cloud',
+    specs: ['免费版 20 页 / 10 MB，配 Token 可扩大', '需安装 mineru-open-api 命令行'],
+  },
+  local_mineru: {
+    id: 'local_mineru',
+    name: '本地 MinerU',
+    short: '本地 MinerU',
+    tag: '本地 · 离线',
+    kind: 'local',
+    specs: ['纯离线解析，不上传任何文件', '无页数限制，依赖本机算力与模型'],
+  },
+};
+
+const PADDLE_MODELS = [
+  ['PaddleOCR-VL-1.8', 'PaddleOCR-VL-1.8（推荐 · 最新多模态版面解析）'],
+  ['PaddleOCR-VL-1.5', 'PaddleOCR-VL-1.5（高速多模态）'],
+  ['PaddleOCR-VL', 'PaddleOCR-VL（经典版）'],
+  ['PP-StructureV3', 'PP-StructureV3（传统版面管线）'],
+];
+
+function paddleMcpJson(model = 'PaddleOCR-VL-1.8') {
+  const m = String(model || 'PaddleOCR-VL-1.8').trim() || 'PaddleOCR-VL-1.8';
+  return JSON.stringify({
+    mcpServers: {
+      [m]: {
+        command: 'uvx',
+        args: ['--from', 'paddleocr-mcp', 'paddleocr_mcp'],
+        env: {
+          PADDLEOCR_MCP_MODEL: m,
+          PADDLEOCR_MCP_PPOCR_SOURCE: 'aistudio',
+          PADDLEOCR_MCP_AISTUDIO_ACCESS_TOKEN: '<替换为你的飞桨 Access Token>',
+        },
+      },
+    },
+  }, null, 2);
+}
+
+/** 修改 OCR 开关/优先级后先就地同步 doctor 快照，避免等整套 doctor 重扫造成的卡顿与延迟。 */
+function syncDoctorOcr(cfg) {
+  if (!state.doctor?.ocr || !cfg?.ocr) return;
+  const oc = state.doctor.ocr;
+  const co = cfg.ocr;
+  const allow = cfg.allow_cloud_ocr === true;
+  oc.cloud_allowed = allow;
+  oc.primary = co.primary || oc.primary;
+  oc.fallback = co.fallback !== false;
+  if (Array.isArray(co.order) && co.order.length) oc.order = [...co.order];
+  const eng = oc.engines || {};
+  if (eng.cloud_paddle) {
+    const hasTok = !!(co.paddle?.token_set ?? eng.cloud_paddle.token_set);
+    eng.cloud_paddle.token_set = hasTok;
+    eng.cloud_paddle.allowed = allow;
+    eng.cloud_paddle.ready = hasTok && allow;
+    eng.cloud_paddle.status = eng.cloud_paddle.ready ? 'ready' : hasTok ? 'needs_cloud_switch' : 'unconfigured';
+    if (co.paddle?.model) eng.cloud_paddle.model = co.paddle.model;
+    eng.cloud_paddle.reason = eng.cloud_paddle.ready
+      ? `已就绪 · ${eng.cloud_paddle.model || 'PaddleOCR-VL-1.8'}（单文档 ≤ ${co.paddle?.max_pages_per_doc || 100} 页自动分片）`
+      : hasTok ? '已保存令牌，开启「允许上传云端 OCR」即可启用' : '未配置飞桨星河社区 Access Token';
+  }
+  if (eng.cloud_mineru) {
+    eng.cloud_mineru.allowed = allow;
+    eng.cloud_mineru.ready = !!(eng.cloud_mineru.configured && allow);
+    eng.cloud_mineru.status = eng.cloud_mineru.ready ? 'ready' : eng.cloud_mineru.configured ? 'needs_cloud_switch' : eng.cloud_mineru.skill ? 'partial' : 'unconfigured';
+  }
+  const eff = oc.fallback ? oc.order : [oc.primary];
+  oc.active_engine = eff.find((id) => eng[id]?.ready) || '';
+  oc.ready = !!oc.active_engine;
+}
+
+function ocrBadgeOf(id, info, probe) {
+  if (probe && probe.status === 'auth_error') return ['err', '令牌无效'];
+  if (probe && probe.status === 'error') return ['err', '连接异常'];
+  if (probe?.status === 'ready') return ['ok', '已就绪'];
+  if (probe?.status === 'needs_cloud_switch') return ['warn', '待开启云端'];
+  if (info?.status === 'ready') return ['ok', '已就绪'];
+  if (info?.status === 'needs_cloud_switch') return ['warn', '待开启云端'];
+  if (info?.status === 'partial') return ['warn', '差一步'];
+  return ['off', id === 'cloud_paddle' ? '未配置令牌' : '未安装'];
+}
 
 function ocrGroups(cfg) {
   const d = state.doctor;
   if (!d) return loading('文档识别能力');
-  const m = d.mineru || {};
-  const head = {
-    local: [stat('ok', '已就绪 · 本机识别'), '本机装有 MinerU，扫描件在这台电脑上识别，不上传。'],
-    cloud: [stat('ok', '已就绪 · 云端识别'), '识别时文件会上传到 MinerU 云端。'],
-    partial: [stat('warn', '差一步'), '还差一个组件，点下方「让 AI 帮我装」补齐。'],
-    none: [stat('warn', '未安装'), '装上后，AI 才能读懂扫描件、拍照件和图片里的文字。'],
-  }[m.level || 'none'];
-  const item = (ok, label, desc) => row(label, desc, ok ? stat('ok', '已安装') : stat('off', '未安装'));
-  return `
-    <div class="set-hero ${m.ready ? 'ok' : 'warn'}">
-      <span class="sh-ico">${ICON.scan}</span>
-      <div class="sh-text">${head[0]}<p>${head[1]}</p></div>
-      <button class="btn xs outline" data-act="doctor">重新检测</button>
+  const oc = d.ocr || {};
+  const mu = d.mineru || {};
+  const cfgOcr = cfg.ocr || {};
+  const padCfg = cfgOcr.paddle || {};
+  const engines = oc.engines || {};
+  const probeAll = state.ocrProbe || {};
+  const probeEngines = probeAll.engines || {};
+  const order = Array.isArray(oc.order) && oc.order.length ? oc.order : (Array.isArray(cfgOcr.order) ? cfgOcr.order : ['cloud_paddle', 'cloud_mineru', 'local_mineru']);
+  const primary = order[0] || 'local_mineru';
+  const fallbackOn = cfgOcr.fallback !== false;
+  const cloudAllowed = cfg.allow_cloud_ocr === true;
+  const activeTab = OCR_META[state.ocrTab] ? state.ocrTab : primary;
+  state.ocrTab = activeTab;
+
+  const readyList = (fallbackOn ? order : [primary]).filter((id) => engines[id]?.ready);
+  const overallOk = readyList.length > 0;
+  const activeLabel = readyList.length ? OCR_META[readyList[0]]?.name : '';
+  const chainHtml = (fallbackOn ? order : [primary]).map((id, idx) => {
+    const isOk = !!engines[id]?.ready;
+    const isWarn = engines[id]?.status === 'needs_cloud_switch';
+    return `${idx > 0 ? '<span class="ocr-chain-sep" aria-hidden="true">→</span>' : ''}<span class="ocr-chain-pill${isOk ? ' ok' : isWarn ? ' warn' : ''}"><i></i>${esc(OCR_META[id]?.short || id)}</span>`;
+  }).join('');
+
+  const heroTitle = overallOk
+    ? stat('ok', `当前生效 · ${esc(activeLabel)}`)
+    : engines[primary]?.status === 'needs_cloud_switch'
+      ? stat('warn', '待开启「允许上传云端」')
+      : stat('warn', '暂无就绪引擎');
+  const heroSub = overallOk
+    ? `按优先级自动路由${fallbackOn ? '，主引擎失败或未就绪时顺延至备用引擎' : '（已关闭自动回退，仅走优先引擎）'}。`
+    : '请按下方引导配置云端 PaddleOCR 令牌、云端 MinerU 或本地 MinerU。';
+
+  // 三引擎选择卡：保持固定位置，不因点击「设为优先」来回跳位；卡片本身与「配置」按钮联动下方详情面板
+  const cardsHtml = OCR_CARD_ORDER.map((id) => {
+    const meta = OCR_META[id];
+    const info = engines[id] || {};
+    const pr = probeEngines[id] || null;
+    const [bKind, bText] = ocrBadgeOf(id, info, pr);
+    const rank = order.indexOf(id);
+    const isPrimary = rank === 0;
+    const isEditing = activeTab === id;
+    const noteLine = pr?.message || info.reason || '';
+    return `
+      <div class="ocr-card${isPrimary ? ' is-primary' : ''}${isEditing ? ' is-editing' : ''}" data-ocr-id="${id}" data-act="ocr-select" data-v="${id}" role="tab" aria-selected="${isEditing}">
+        <div class="ocr-card-top">
+          <span class="ocr-rank${isPrimary ? ' primary' : ''}">${isPrimary ? '优先' : `备用 ${rank > 0 ? rank + 1 : 2}`}</span>
+          <span class="ocr-type-tag">${esc(meta.tag)}</span>
+        </div>
+        <div class="ocr-card-title">
+          <b>${esc(meta.name)}</b>
+          ${stat(bKind, bText)}
+        </div>
+        <ul class="ocr-specs">${meta.specs.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>
+        <div class="ocr-card-status${bKind === 'err' ? ' is-err' : ''}" title="${esc(noteLine)}">${esc(noteLine)}</div>
+        <div class="ocr-card-foot">
+          ${isPrimary
+            ? `<span class="ocr-pri-pill">${ICON.check}当前优先</span>`
+            : `<button type="button" class="btn xs outline" data-act="ocr-set-primary" data-v="${id}">设为优先</button>`}
+          ${isEditing
+            ? `<span class="ocr-edit-ind">${ICON.chevronDown}正在配置</span>`
+            : `<button type="button" class="btn xs ghost ocr-cfg-btn" data-act="ocr-select" data-v="${id}">配置</button>`}
+        </div>
+      </div>`;
+  }).join('');
+
+  // 回退顺序微调条
+  const orderCtl = fallbackOn ? `<div class="ocr-order-row">
+    <span class="ocr-order-lbl">尝试顺序</span>
+    <div class="ocr-order-chips">${order.map((id, idx) => `
+      <span class="ocr-ord-chip">
+        <b class="tabular">${idx + 1}</b><span>${esc(OCR_META[id]?.short || id)}</span>
+        ${idx > 0 ? `<button type="button" class="ocr-ord-btn" data-act="ocr-move" data-v="${id}" data-dir="-1" title="前移" aria-label="前移">‹</button>` : ''}
+        ${idx < order.length - 1 ? `<button type="button" class="ocr-ord-btn" data-act="ocr-move" data-v="${id}" data-dir="1" title="后移" aria-label="后移">›</button>` : ''}
+      </span>`).join('<span class="ocr-chain-sep" aria-hidden="true">→</span>')}
     </div>
-    ${group('组件', `
-      ${item(!!m.skill, 'MinerU 技能', '让 AI 会用 MinerU 识别文档')}
-      ${item(!!m.cli, '云端识别组件', '把文档交给 MinerU 云端识别')}
-      ${item(!!m.local, '本机识别（可选）', '在这台电脑上识别，不上传材料')}
-      ${row('云端额度', '免费可识别 20 页、10MB 以内的文件，更大的文件需要到 MinerU 官网申请', m.token ? stat('ok', '已配置') : stat('off', '未配置'))}
-    `)}
-    ${m.ready ? (!m.token || !m.local ? group('进阶能力（可选）', `
-      ${row('配置大文件额度或本机离线识别', '需要识别超过 20 页/10MB 的扫描卷，或希望涉密材料全程在本机识别不上传，可让 AI 一步步帮你配好',
-        '<button class="btn xs outline" data-act="ocr-ask-upgrade">让 AI 帮我配置</button>')}
-    `) : '') : group('安装', `
-      <div class="set-note">点下面的按钮，AI 会新开配置会话，一步步帮你装好。</div>
-      <div class="set-actions in-card">
-        <button class="btn primary" data-act="ocr-ask-install">让 AI 帮我装</button>
-        <a class="btn ghost" href="https://github.com/opendatalab/MinerU-Ecosystem" target="_blank" rel="noopener">MinerU 官方说明</a>
+  </div>` : '';
+
+  // PaddleOCR 配置与引导面板
+  const curModel = padCfg.model || 'PaddleOCR-VL-1.8';
+  const presetValues = PADDLE_MODELS.map(([v]) => v);
+  const isCustomModel = !presetValues.includes(curModel);
+  const padInfo = engines.cloud_paddle || {};
+  const padProbe = probeEngines.cloud_paddle || null;
+  const padMcp = padInfo.mcp || {};
+  const uvxOk = !!(padMcp.uvx || probeAll.uvx);
+  const mcpSnippet = paddleMcpJson(curModel);
+  const todayPages = Number(padInfo.today_pages ?? probeAll.usage?.cloud_paddle ?? 0);
+  const dailyLimit = Number(padCfg.daily_limit || 60000);
+  const maxDocPages = Number(padCfg.max_pages_per_doc || 100);
+  const usagePct = Math.min(100, Math.round((todayPages / Math.max(1, dailyLimit)) * 1000) / 10);
+  const pyPdf = probeAll.python_pdf;
+  const padTokenNote = padCfg.token_set
+    ? `<span class="ocr-tok-ok">${ICON.check}已保存（${esc(padCfg.token_hint || '已隐藏')}）· 来源：${padCfg.token_source === 'env' ? '环境变量' : '本机配置'}</span>`
+    : '<span class="ocr-tok-miss">尚未保存令牌</span>';
+
+  const paddlePanel = `
+    <div class="ocr-panel">
+      ${row('飞桨 Access Token', `${padTokenNote}。供工作台「材料索引 / 传票预读」后台 API 使用，仅存本机配置文件，不回显明文。`, '')}
+      <div class="ocr-tok-bar">
+        <div class="ocr-tok-wrap">
+          <input id="s-pad-token" class="set-input wide mono" type="${state.ocrShowToken ? 'text' : 'password'}" placeholder="${padCfg.token_set ? '输入新令牌以覆盖，或留空保持不变' : '粘贴飞桨星河社区 Access Token'}" autocomplete="off" spellcheck="false" />
+          <button type="button" class="ocr-eye-btn" data-act="ocr-toggle-eye" title="${state.ocrShowToken ? '隐藏输入' : '显示输入'}" aria-pressed="${!!state.ocrShowToken}">${ICON.eye}</button>
+        </div>
+        <button type="button" class="btn primary sm" data-act="ocr-pad-save-tok">保存令牌</button>
+        ${padCfg.token_source === 'config' ? '<button type="button" class="btn ghost sm danger" data-act="ocr-pad-clear-tok">清除</button>' : ''}
       </div>
-    `)}
-    ${group('材料外发', row('允许云端识别', '开启后，AI 用云端识别时不再每次询问；涉密、刑事材料仍会先确认。',
-      `<label class="switch"><input type="checkbox" id="s-cloud-ocr" data-act="set-cloud-ocr" ${cfg.allow_cloud_ocr ? 'checked' : ''} /><span></span></label>`))}`;
+      ${row('识别模型', 'PaddleOCR-VL-1.8 适合复杂表格、印章、手写与扫描件版面；PP-StructureV3 为传统管线。',
+        `<div class="ocr-model-ctl">
+          <select id="s-pad-model" class="set-input" data-act="ocr-pad-model-sel">
+            ${PADDLE_MODELS.map(([v, l]) => `<option value="${esc(v)}"${!isCustomModel && curModel === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}
+            <option value="__custom__"${isCustomModel ? ' selected' : ''}>自定义模型名…</option>
+          </select>
+          <input id="s-pad-model-custom" class="set-input mono" value="${isCustomModel ? esc(curModel) : ''}" placeholder="如 PaddleOCR-VL-1.8" style="${isCustomModel ? '' : 'display:none'}" />
+        </div>`, 'stack')}
+      <div class="ocr-quota-box">
+        <div class="ocr-quota-top">
+          <span>今日工作台估算用量（仅统计经本工作台调用）</span>
+          <b class="tabular">${todayPages.toLocaleString()} / ${dailyLimit.toLocaleString()} 页</b>
+        </div>
+        <div class="ocr-bar"><i style="width:${usagePct}%"></i></div>
+        <div class="ocr-quota-meta">
+          <span>单文档上限 <b>${maxDocPages} 页</b>（本地上传 ≤ 50 MB）</span>
+          <span>${pyPdf ? (pyPdf.ok ? `超页自动分片：已就绪（${esc(pyPdf.lib)}）` : '超页自动分片：需安装 pypdf 或 PyMuPDF') : '超页自动分片：点下方「检测令牌」一并检查'}</span>
+        </div>
+      </div>
+      <div class="ocr-probe-bar">
+        <button type="button" class="btn outline sm" data-act="ocr-probe-one" data-v="cloud_paddle"${state.ocrProbeBusy ? ' disabled' : ''}>${ICON.refresh}检测令牌与连通性</button>
+        <button type="button" class="btn ghost sm" data-act="ocr-probe-live"${state.ocrProbeBusy ? ' disabled' : ''} title="生成 1 张极小测试图走完整上传/轮询/下载链路，消耗 1 页额度">${ICON.bolt}实测识别 1 页</button>
+        <button type="button" class="btn ghost sm" data-act="ocr-open-link" data-url="https://aistudio.baidu.com/paddleocr">打开飞桨星河社区 ↗</button>
+      </div>
+      ${padProbe ? `<div class="ocr-probe-msg ${padProbe.ok ? 'ok' : 'err'}" role="status">
+        <b>${padProbe.ok ? '检测通过' : '检测未通过'}</b>
+        <span>${esc(padProbe.message)}${padProbe.sample ? ` · 识别样本：「${esc(padProbe.sample)}」` : ''}</span>
+      </div>` : ''}
+      <div class="ocr-mcp-box">
+        <div class="ocr-mcp-head">
+          <div>
+            <b>Agent 对话直连 · PaddleOCR MCP（推荐）</b>
+            <span>在对话里直接让 AI 识图/读 PDF 时，挂载官方 <code>paddleocr-mcp</code> 比写脚本调 API 更顺手；工作台后台批处理（材料索引 / 12368 传票）仍自动走上方 API，两者共用同一枚飞桨 Token。</span>
+          </div>
+          <div class="ocr-mcp-badges">
+            ${uvxOk ? stat('ok', 'uvx 就绪') : stat('warn', '缺 uvx')}
+            ${padMcp.installed
+              ? stat('ok', `已挂载 · ${esc(padMcp.server?.name || 'PaddleOCR')}`)
+              : padMcp.server?.disabled
+                ? stat('warn', '已停用')
+                : stat('off', 'MCP 未挂载')}
+          </div>
+        </div>
+        <div class="ocr-mcp-acts">
+          ${copyBtn(mcpSnippet, '复制 MCP 配置 JSON')}
+          <button type="button" class="btn xs outline" data-act="ocr-ask-paddle-mcp">让 AI 帮我配 MCP</button>
+        </div>
+        <details class="set-more">
+          <summary>查看 MCP 配置片段（使用当前模型 ${esc(curModel)}）</summary>
+          <pre class="ocr-mcp-pre"><code>${esc(mcpSnippet)}</code></pre>
+        </details>
+      </div>
+      <details class="set-more">
+        <summary>高级参数（接口地址、页数限制、图像预处理）</summary>
+        ${row('API 接口地址', '默认飞桨官方异步任务接口，自部署或代理时可修改。',
+          `<input id="s-pad-endpoint" class="set-input wide mono" value="${esc(padCfg.endpoint || 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs')}" />`, 'stack')}
+        <div class="ocr-adv-grid">
+          <label>单文档上限（页）<input id="s-pad-maxpages" class="set-input" type="number" min="1" max="1000" value="${maxDocPages}" /></label>
+          <label>每日页数额度<input id="s-pad-daily" class="set-input" type="number" min="1" value="${dailyLimit}" /></label>
+        </div>
+        <div class="ocr-adv-checks">
+          <label><input type="checkbox" id="s-pad-orient"${padCfg.use_orientation ? ' checked' : ''} /> 自动方向矫正（拍照歪斜推荐）</label>
+          <label><input type="checkbox" id="s-pad-unwarp"${padCfg.use_unwarping ? ' checked' : ''} /> 曲面去弯曲</label>
+          <label><input type="checkbox" id="s-pad-chart"${padCfg.use_chart ? ' checked' : ''} /> 图表识别</label>
+        </div>
+        <div class="set-actions in-card"><button type="button" class="btn primary sm" data-act="ocr-pad-save-adv">保存高级参数</button></div>
+      </details>
+      <div class="ocr-guide">
+        <div class="ocr-guide-title">三步配置引导</div>
+        <div class="set-steps">
+          <div class="step"><i>1</i><div><b>打开飞桨星河社区并登录</b><span>进入 <button type="button" class="link-btn" data-act="ocr-open-link" data-url="https://aistudio.baidu.com/paddleocr">aistudio.baidu.com/paddleocr</button>，登录百度账号即可获得在线文档解析服务。</span></div></div>
+          <div class="step"><i>2</i><div><b>复制 Access Token（访问令牌）</b><span>在个人中心 →「访问令牌」复制令牌（也支持环境变量 <code>PADDLEOCR_ACCESS_TOKEN</code> 或 <code>PADDLEOCR_MCP_AISTUDIO_ACCESS_TOKEN</code>）。</span></div></div>
+          <div class="step"><i>3</i><div><b>保存令牌并按需挂载 MCP</b><span>粘贴到上方「保存令牌」并开启「允许上传云端 OCR」供工作台批处理使用；同时可复制上方 MCP 配置挂到 ZCode / Antigravity 供对话直连。</span></div></div>
+        </div>
+      </div>
+    </div>`;
+
+  // 云端 MinerU 引导面板
+  const cmProbe = probeEngines.cloud_mineru || null;
+  const cloudMineruPanel = `
+    <div class="ocr-panel">
+      ${row('MinerU 技能', '让 AI 在对话里会调用 MinerU 工具链', mu.skill ? stat('ok', '已安装') : stat('off', '未安装'))}
+      ${row('云端命令行 mineru-open-api', '把扫描件上传至 mineru.net 云端解析', mu.cli ? stat('ok', '已安装') : stat('off', '未安装'))}
+      ${row('云端 Token（可选）', '免 Token 免费版限 20 页 / 10 MB；配置环境变量 MINERU_TOKEN 或 ~/.mineru/config.yaml 后可扩大额度', mu.token ? stat('ok', '已配置') : stat('off', '未配置'))}
+      <div class="ocr-probe-bar">
+        <button type="button" class="btn outline sm" data-act="ocr-probe-one" data-v="cloud_mineru"${state.ocrProbeBusy ? ' disabled' : ''}>${ICON.refresh}检测命令行版本</button>
+        <button type="button" class="btn primary sm" data-act="ocr-ask-install">让 AI 帮我安装</button>
+        <button type="button" class="btn ghost sm" data-act="ocr-ask-upgrade">让 AI 帮我配 Token</button>
+        <button type="button" class="btn ghost sm" data-act="ocr-open-link" data-url="https://github.com/opendatalab/MinerU-Ecosystem">官方说明 ↗</button>
+      </div>
+      ${cmProbe ? `<div class="ocr-probe-msg ${cmProbe.ok ? 'ok' : 'err'}" role="status"><b>${cmProbe.ok ? '检测完成' : '未就绪'}</b><span>${esc(cmProbe.message)}</span></div>` : ''}
+      <div class="ocr-guide">
+        <div class="ocr-guide-title">配置引导</div>
+        <div class="set-cmd"><code>npm install -g mineru-open-api</code>${copyBtn('npm install -g mineru-open-api', '复制')}</div>
+        <div class="set-steps">
+          <div class="step"><i>1</i><div><b>全局安装命令行工具</b><span>运行上方命令（需已装 Node.js），或点「让 AI 帮我安装」自动完成。</span></div></div>
+          <div class="step"><i>2</i><div><b>按需配置云端 Token</b><span>处理超过 20 页 / 10 MB 的文档时，在 MinerU 官网申请 Token 后写入本机环境变量 <code>MINERU_TOKEN</code>。</span></div></div>
+          <div class="step"><i>3</i><div><b>开启云端上传开关</b><span>打开本页顶部「允许上传云端 OCR」即可启用；可将它设为优先或作为 PaddleOCR 的备用引擎。</span></div></div>
+        </div>
+      </div>
+    </div>`;
+
+  // 本地 MinerU 引导面板
+  const lmProbe = probeEngines.local_mineru || null;
+  const localMineruPanel = `
+    <div class="ocr-panel">
+      ${row('本机 mineru CLI', mu.local ? `<span class="path">${esc(mu.local)}</span>` : '在当前电脑直接解析 PDF 与图片，不上传网络', mu.local ? stat('ok', `已安装${lmProbe?.version ? ` · v${esc(lmProbe.version)}` : ''}`) : stat('off', '未安装'))}
+      ${row('Python PDF 分片依赖', 'pypdf 或 PyMuPDF（同时服务于 PaddleOCR 超 100 页切片）', pyPdf ? (pyPdf.ok ? stat('ok', `已就绪 · ${esc(pyPdf.lib)}`) : stat('warn', '缺少 pypdf / fitz')) : stat('off', '点检测查看'))}
+      <div class="ocr-probe-bar">
+        <button type="button" class="btn outline sm" data-act="ocr-probe-one" data-v="local_mineru"${state.ocrProbeBusy ? ' disabled' : ''}>${ICON.refresh}检测本机环境</button>
+        <button type="button" class="btn primary sm" data-act="ocr-ask-local">让 AI 检查并安装</button>
+        <button type="button" class="btn ghost sm" data-act="ocr-open-link" data-url="https://github.com/opendatalab/MinerU">MinerU 仓库 ↗</button>
+      </div>
+      ${lmProbe ? `<div class="ocr-probe-msg ${lmProbe.ok ? 'ok' : 'err'}" role="status"><b>${lmProbe.ok ? '本地可用' : '未安装'}</b><span>${esc(lmProbe.message)}</span></div>` : ''}
+      <div class="ocr-guide">
+        <div class="ocr-guide-title">安装引导</div>
+        <div class="set-cmd"><code>pip install -U "mineru[all]"</code>${copyBtn('pip install -U "mineru[all]"', '复制')}</div>
+        <div class="set-steps">
+          <div class="step"><i>1</i><div><b>准备 Python 3.10+ 与磁盘空间</b><span>本地模型与依赖占用数 GB 磁盘，有独立显卡速度更佳；可点「让 AI 检查并安装」先帮你体检。</span></div></div>
+          <div class="step"><i>2</i><div><b>安装离线解析包</b><span>在终端执行上方 pip 命令；首次识别会自动启动本地解析服务并加载模型（冷启动约 30–90 秒）。</span></div></div>
+          <div class="step"><i>3</i><div><b>随时切换或作兜底</b><span>即使云端断网或每日额度用尽，只要本地 MinerU 已就绪并开启自动回退，工作台仍可离线完成识别。</span></div></div>
+        </div>
+      </div>
+    </div>`;
+
+  const panelBody = activeTab === 'cloud_paddle' ? paddlePanel : activeTab === 'cloud_mineru' ? cloudMineruPanel : localMineruPanel;
+
+  return `
+    <div class="set-hero ocr-hero ${overallOk ? 'ok' : 'warn'}">
+      <span class="sh-ico">${ICON.scan}</span>
+      <div class="sh-text">
+        ${heroTitle}
+        <div class="ocr-chain">${chainHtml}</div>
+        <p>${heroSub}</p>
+      </div>
+      <div class="sr-ctl">
+        <button type="button" class="btn xs primary" data-act="ocr-probe-all"${state.ocrProbeBusy ? ' disabled' : ''}>${state.ocrProbeBusy ? '检测中…' : '检测全部状态'}</button>
+        <button type="button" class="btn xs ghost" data-act="doctor">刷新</button>
+      </div>
+    </div>
+    ${group('云端上传开关', row('允许上传文档至云端 OCR', '开启后，所选云端引擎（PaddleOCR / MinerU）可直接上传扫描件与图片进行识别，不再逐次询问；关闭后仅使用本地 MinerU。',
+      `<label class="switch"><input type="checkbox" id="s-cloud-ocr" data-act="set-cloud-ocr" ${cloudAllowed ? 'checked' : ''} /><span></span></label>`))}
+    <section class="set-group">
+      <div class="sg-title">选择优先识别路径<span class="sg-n">3</span></div>
+      <div class="ocr-grid">${cardsHtml}</div>
+      <div class="sg-card ocr-fb-card">
+        ${row('失败或未就绪时自动回退', '优先引擎报错、未配置或超出单次限制时，自动顺延到下一个已就绪且允许的引擎。',
+          `<label class="switch"><input type="checkbox" id="s-ocr-fallback" data-act="ocr-set-fallback" ${fallbackOn ? 'checked' : ''} /><span></span></label>`)}
+        ${orderCtl}
+      </div>
+    </section>
+    <section class="set-group" id="ocr-cfg-sec">
+      <div class="sg-title">配置与引导 · ${esc(OCR_META[activeTab]?.name || '')}<div class="sg-acts">${pills(OCR_CARD_ORDER.map((id) => [id, OCR_META[id].short]), activeTab, 'ocr-tab')}</div></div>
+      <div class="sg-card">${panelBody}</div>
+      <div class="sg-foot">所有 API 令牌仅写入本机 <code>config.json</code>，界面和对话不会回显完整明文。${probeAll.checked_at ? `上次在线检测：${esc(fmtTime(probeAll.checked_at))}` : ''}</div>
+    </section>`;
 }
 
 // ---------------------------------------------------------------- 技能
@@ -609,6 +935,7 @@ function skillGroups() {
 const MCP_RECO = [
   ['法规与类案检索', /law|legal|alpha|pkulaw|wkinfo|wolters|威科|法宝|wenshu|裁判/i, '查法条、司法解释、类案裁判文书（如 AlphaLawyer、威科先行、北大法宝）', '帮我在 ZCode 里配置一个法规与类案检索的 MCP 服务（如 AlphaLawyer / 威科先行 / 北大法宝），先告诉我需要哪些账号或密钥，配好后验证能检索到法条。'],
   ['企业工商与涉诉信息', /riskbird|tianyancha|qcc|qichacha|企查|天眼|风鸟|enterprise|company/i, '查对方主体的工商登记、股东、涉诉失信（如风鸟、天眼查、企查查）', '帮我在 ZCode 里配置一个企业工商信息查询的 MCP 服务（如风鸟 / 天眼查 / 企查查），先告诉我需要什么账号，配好后查一家公司验证。'],
+  ['文档识别与版面解析（PaddleOCR MCP）', /paddleocr/i, '在对话中直接让 AI 识别图片与扫描 PDF（官方 paddleocr-mcp，支持 PaddleOCR-VL-1.8，uvx 零部署）', '帮我在 ZCode 里挂载官方 PaddleOCR MCP（uvx --from paddleocr-mcp paddleocr_mcp，模型 PaddleOCR-VL-1.8，源 aistudio）。先检查 uvx 是否就绪，写出配置位置和完整步骤，Access Token 由我自己在配置文件中填入。'],
 ];
 
 function mcpGroups() {
@@ -827,23 +1154,188 @@ on({
   }),
   'set-cloud-ocr': async (el) => {
     try {
-      await call('lawdesk_settings', { allow_cloud_ocr: el.checked });
-      if (state.data?.config) state.data.config.allow_cloud_ocr = el.checked;
-      toast(el.checked ? '已允许云端识别' : '已关闭：云端识别前会先征求同意', 2400);
+      const cfg = await call('lawdesk_settings', { allow_cloud_ocr: el.checked });
+      if (state.data) state.data.config = cfg;
+      syncDoctorOcr(cfg);
+      renderSetup(true);
+      toast(el.checked ? '已允许上传至云端 OCR' : '已关闭：仅使用本地 MinerU', 2400);
+      loadDoctor(false);
     } catch (e) { el.checked = !el.checked; toastErr(e); }
   },
+  'ocr-tab': (el) => {
+    const next = el.dataset.v;
+    if (!OCR_META[next] || state.ocrTab === next) return;
+    state.ocrTab = next;
+    renderSetup(true);
+  },
+  'ocr-select': (el) => {
+    const next = el.dataset.v;
+    if (!OCR_META[next]) return;
+    if (state.ocrTab !== next) {
+      state.ocrTab = next;
+      renderSetup(true);
+    }
+    const sec = $('ocr-cfg-sec');
+    if (sec) {
+      const r = sec.getBoundingClientRect();
+      if (r.top > window.innerHeight - 100) sec.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
+    }
+  },
+  'ocr-open-link': (el) => openLink(el.dataset.url),
+  'ocr-toggle-eye': () => {
+    const val = $('s-pad-token')?.value || '';
+    state.ocrShowToken = !state.ocrShowToken;
+    renderSetup(true);
+    const inp = $('s-pad-token');
+    if (inp && val) inp.value = val;
+    inp?.focus();
+  },
+  'ocr-set-primary': (el) => withBtn(el, async () => {
+    const next = el.dataset.v;
+    const cfg = await call('lawdesk_settings', { ocr: { primary: next } });
+    if (state.data) state.data.config = cfg;
+    state.ocrTab = next;
+    syncDoctorOcr(cfg);
+    renderSetup(true);
+    const isCloud = OCR_META[next]?.kind === 'cloud';
+    toast(isCloud && !cfg.allow_cloud_ocr
+      ? `已设为优先「${OCR_META[next].name}」，请开启上方「允许上传云端 OCR」`
+      : `已设为优先「${OCR_META[next]?.name || next}」`, 2800);
+    loadDoctor(false);
+  }, { keepOnOk: true }),
+  'ocr-set-fallback': async (el) => {
+    try {
+      const cfg = await call('lawdesk_settings', { ocr: { fallback: el.checked } });
+      if (state.data) state.data.config = cfg;
+      syncDoctorOcr(cfg);
+      renderSetup(true);
+      toast(el.checked ? '已开启自动回退' : '已关闭自动回退，仅走优先引擎', 2200);
+      loadDoctor(false);
+    } catch (e) { el.checked = !el.checked; toastErr(e); }
+  },
+  'ocr-move': (el) => withBtn(el, async () => {
+    const id = el.dataset.v;
+    const dir = Number(el.dataset.dir);
+    const curOrder = [...(state.doctor?.ocr?.order || state.data?.config?.ocr?.order || OCR_CARD_ORDER)];
+    const i = curOrder.indexOf(id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= curOrder.length) return;
+    [curOrder[i], curOrder[j]] = [curOrder[j], curOrder[i]];
+    const cfg = await call('lawdesk_settings', { ocr: { primary: curOrder[0], order: curOrder } });
+    if (state.data) state.data.config = cfg;
+    syncDoctorOcr(cfg);
+    renderSetup(true);
+    loadDoctor(false);
+  }, { keepOnOk: true }),
+  'ocr-pad-save-tok': async () => {
+    const tok = ($('s-pad-token')?.value || '').trim();
+    const sel = $('s-pad-model')?.value;
+    const model = sel === '__custom__' ? ($('s-pad-model-custom')?.value || '').trim() : sel;
+    if (!tok && !model) { toast('请先粘贴飞桨 Access Token'); return; }
+    const patch = { ocr: { paddle: {} } };
+    if (tok) patch.ocr.paddle.token = tok;
+    if (model) patch.ocr.paddle.model = model;
+    try {
+      const cfg = await call('lawdesk_settings', patch);
+      if (state.data) state.data.config = cfg;
+      state.ocrShowToken = false;
+      toast(tok ? '令牌已保存，正在校验连通性…' : '模型已保存', 2400);
+      await loadDoctor(false);
+      if (tok) {
+        state.ocrProbeBusy = true;
+        renderSetup(true);
+        try {
+          const pr = await call('ocr_probe', { target: 'cloud_paddle' });
+          state.ocrProbe = { ...(state.ocrProbe || {}), ...pr, engines: { ...(state.ocrProbe?.engines || {}), ...pr.engines } };
+        } finally { state.ocrProbeBusy = false; renderSetup(true); }
+      }
+    } catch (e) { toastErr(e); }
+  },
+  'ocr-pad-clear-tok': async () => {
+    try {
+      const cfg = await call('lawdesk_settings', { ocr: { paddle: { clear_token: true } } });
+      if (state.data) state.data.config = cfg;
+      if (state.ocrProbe?.engines) delete state.ocrProbe.engines.cloud_paddle;
+      toast('已清除本地保存的 PaddleOCR 令牌', 2200);
+      await loadDoctor(false);
+    } catch (e) { toastErr(e); }
+  },
+  'ocr-pad-save-adv': async () => {
+    const sel = $('s-pad-model')?.value;
+    const model = sel === '__custom__' ? ($('s-pad-model-custom')?.value || '').trim() : sel;
+    try {
+      const cfg = await call('lawdesk_settings', {
+        ocr: {
+          paddle: {
+            endpoint: ($('s-pad-endpoint')?.value || '').trim(),
+            model: model || 'PaddleOCR-VL-1.8',
+            max_pages_per_doc: Number($('s-pad-maxpages')?.value) || 100,
+            daily_limit: Number($('s-pad-daily')?.value) || 60000,
+            use_orientation: $('s-pad-orient')?.checked === true,
+            use_unwarping: $('s-pad-unwarp')?.checked === true,
+            use_chart: $('s-pad-chart')?.checked === true,
+          },
+        },
+      });
+      if (state.data) state.data.config = cfg;
+      toast('PaddleOCR 参数已保存', 2200);
+      await loadDoctor(false);
+    } catch (e) { toastErr(e); }
+  },
+  'ocr-probe-all': async () => {
+    state.ocrProbeBusy = true;
+    renderSetup(true);
+    try {
+      const pr = await call('ocr_probe', { target: 'all' });
+      state.ocrProbe = pr;
+      toast('已完成三种 OCR 引擎状态检测', 2000);
+    } catch (e) { toastErr(e); } finally { state.ocrProbeBusy = false; renderSetup(true); }
+  },
+  'ocr-probe-one': async (el) => {
+    const target = el.dataset.v;
+    state.ocrProbeBusy = true;
+    renderSetup(true);
+    try {
+      const pr = await call('ocr_probe', { target });
+      state.ocrProbe = { ...(state.ocrProbe || {}), ...pr, engines: { ...(state.ocrProbe?.engines || {}), ...pr.engines } };
+    } catch (e) { toastErr(e); } finally { state.ocrProbeBusy = false; renderSetup(true); }
+  },
+  'ocr-probe-live': async () => {
+    state.ocrProbeBusy = true;
+    renderSetup(true);
+    try {
+      const pr = await call('ocr_probe', { target: 'cloud_paddle', live_test: true });
+      state.ocrProbe = { ...(state.ocrProbe || {}), ...pr, engines: { ...(state.ocrProbe?.engines || {}), ...pr.engines } };
+      const pRes = pr.engines?.cloud_paddle;
+      toast(pRes?.ok ? pRes.message : `实测失败：${pRes?.message || '请检查令牌'}`, 3500);
+    } catch (e) { toastErr(e); } finally { state.ocrProbeBusy = false; renderSetup(true); }
+  },
+  'ocr-ask-paddle-mcp': () => {
+    const curModel = state.data?.config?.ocr?.paddle?.model || 'PaddleOCR-VL-1.8';
+    return askAISetup(withSetupGuard([
+      `请帮我在本机挂载官方 PaddleOCR MCP（模型 ${curModel}，服务源 aistudio），让对话里的 Agent 能直接识别图片与 PDF：`,
+      '1. 先检查本机是否已安装 uv / uvx（uvx --version）；未安装则给出当前系统的安装命令；',
+      `2. 按官方格式把 mcpServers["${curModel}"]（command: "uvx", args: ["--from", "paddleocr-mcp", "paddleocr_mcp"], env: PADDLEOCR_MCP_MODEL / PADDLEOCR_MCP_PPOCR_SOURCE=aistudio / PADDLEOCR_MCP_AISTUDIO_ACCESS_TOKEN）写入我的 MCP 配置文件；`,
+      '3. PADDLEOCR_MCP_AISTUDIO_ACCESS_TOKEN 的占位符留给我自己在配置文件里填入，不要让我把真实 Token 发在对话里；',
+      '4. 完成后调用 lawdesk_doctor 复查，确认文档识别页显示「已挂载」。',
+    ]));
+  },
   'ocr-ask-install': () => askAISetup(withSetupGuard([
-    '请帮我安装 MinerU 文档识别（我是技术小白，每一步先说明要做什么再执行）：',
+    '请帮我安装 MinerU 云端文档识别（我是技术小白，每一步先说明要做什么再执行）：',
     '1. 把 MinerU 官方技能（github.com/opendatalab/MinerU-Ecosystem 里的 mineru 技能）安装到 ZCode 用户技能文件夹 ~/.zcode/skills/mineru；',
     '2. 运行 npm install -g mineru-open-api 并用 mineru-open-api version 验证；',
-    '3. 如果本机有 Python 3.10+，问我是否还要装本机离线识别 pip install -U "mineru[all]"。',
-    '4. 装完调用 lawdesk_doctor 确认「文档识别」已就绪。',
+    '3. 装完调用 lawdesk_doctor 确认「文档识别」状态。',
+  ])),
+  'ocr-ask-local': () => askAISetup(withSetupGuard([
+    '请帮我检查并安装本机离线 MinerU（pip install -U "mineru[all]"）：',
+    '1. 先检查本机 Python 版本（需 3.10+）、显卡/内存及可用磁盘空间；',
+    '2. 向我确认后再执行安装，并验证 mineru --version；',
+    '3. 完成后调用 lawdesk_doctor 复查并告诉我结果。',
   ])),
   'ocr-ask-upgrade': () => askAISetup(withSetupGuard([
-    '我已安装基础版 MinerU 文档识别，现在想按需升级其中一项或两项，请先问我想配哪一项，再一步步带我操作：',
-    '1. 配置 MinerU 云端 Token（突破免费版 20 页 / 10MB 限制）：告诉我到 MinerU 官网哪里申请 Token、如何填进本机环境变量或配置文件（Token 由我自行在终端或配置文件输入，不要让我发在对话里）；',
-    '2. 安装本机离线识别（pip install -U "mineru[all]"，涉密材料不上传云端）：先检查本机 Python 与磁盘空间，我同意后再安装。',
-    '完成后调用 lawdesk_doctor 复查并告诉我结果。',
+    '我想配置 MinerU 云端 Token（突破免费版 20 页 / 10 MB 限制），请一步步带我操作：',
+    '1. 告诉我到 MinerU 官网哪里申请 Token、如何填进本机环境变量 MINERU_TOKEN 或 ~/.mineru/config.yaml（Token 由我自行在终端或配置文件输入，不要让我发在对话里）；',
+    '2. 完成后调用 lawdesk_doctor 复查并告诉我结果。',
   ])),
   'skill-ask-fix': () => {
     const conflicts = (state.doctor?.issues || []).filter((i) => i.level === 'conflict');
@@ -1049,11 +1541,27 @@ async function loadSigPreview() {
   try {
     const r = await call('reply_signature_preview', {});
     const doc = `<body style="margin:0;font-family:sans-serif">${r.html.replace('margin-top:28px', 'margin-top:4px')}</body>`.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
-    el.innerHTML = r.set ? `<div class="note">预览（已保存的署名）：</div><iframe sandbox="" srcdoc="${doc}" style="width:100%;height:120px;border:1px dashed var(--line, #ddd);border-radius:8px;background:#fff"></iframe>` : '';
-  } catch { el.innerHTML = ''; } finally { delete el.dataset.busy; }
+    el.innerHTML = r.set ? `<div class="note">预览（已保存的署名）：</div><iframe sandbox="" srcdoc="${doc}" style="width:100%;height:120px;border:1px dashed var(--border-subtle);border-radius:8px;background:#fff"></iframe>` : '';
+  } catch { el.replaceChildren(); } finally { delete el.dataset.busy; }
 }
 
 onChange({
+  'ocr-pad-model-sel': async (el) => {
+    const custom = $('s-pad-model-custom');
+    if (el.value === '__custom__') {
+      if (custom) { custom.style.display = ''; custom.focus(); }
+      return;
+    }
+    if (custom) custom.style.display = 'none';
+    try {
+      const cfg = await call('lawdesk_settings', { ocr: { paddle: { model: el.value } } });
+      if (state.data) state.data.config = cfg;
+      syncDoctorOcr(cfg);
+      renderSetup(true);
+      toast(`已切换模型为 ${el.value}`, 1800);
+      loadDoctor(false);
+    } catch (e) { toastErr(e); }
+  },
   'set-tool-profile': async (el) => {
     const prev = state.data?.config?.tool_profile || 'standard';
     const next = el.value;

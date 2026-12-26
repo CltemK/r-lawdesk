@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { findBin, mineruMarkdown, run, splitPageMarkers, tidyCjk } from './ocr.mjs';
+import { countPdfPages, findBin, hasMineruToken, ocrMarkdown, ocrTools, resolveOcrOrder, run, splitPageMarkers, tidyCjk } from './ocr.mjs';
 import { pidAlive } from './headless.mjs';
 import { presetOf } from './presets.mjs';
 import { HOME, getConfig, itemsOf, nowIso, pathKey, readJson, registerArtifact, resolveItem, resolveProject, today, withFileLock, writeJsonAtomic } from './store.mjs';
@@ -251,14 +251,57 @@ function actionOf(e, canOcr) {
 // ---------------------------------------------------------------- 转换
 
 function engines() {
+  const ot = ocrTools();
   return {
     pdfinfo: findBin('pdfinfo'), pdftotext: findBin('pdftotext'), pdftoppm: findBin('pdftoppm'),
-    mineru: findBin('mineru'), cloud: findBin('mineru-open-api') && getConfig().allow_cloud_ocr === true,
+    mineru: ot.mineru,
+    cloud: ot.open_api && ot.cloud_allowed ? ot.open_api : '',
+    mineru_token: ot.mineru_token,
+    paddle: ot.paddle_configured && ot.cloud_allowed,
+    cloud_allowed: ot.cloud_allowed,
+    ocr_primary: ot.primary,
+    ocr_primary_set: ot.primary_set,
+    ocr_fallback: ot.fallback,
+    ocr_order: ot.order,
+    paddle_endpoint: ot.paddle_endpoint,
+    paddle_model: ot.paddle_model,
+    paddle_max_pages: ot.paddle_max_pages,
+    paddle_daily_limit: ot.paddle_daily_limit,
+    paddle_use_orientation: ot.paddle_use_orientation,
+    paddle_use_unwarping: ot.paddle_use_unwarping,
+    paddle_use_chart: ot.paddle_use_chart,
     pandoc: findBin('pandoc'), python: findBin('python') || findBin('python3'), soffice: findBin('soffice'),
   };
 }
-const canOcr = (en) => !!(en.mineru || en.cloud);
-const engineNote = (en) => (en.mineru ? '本机 MinerU' : en.cloud ? 'MinerU 云端（已授权）' : '本机没有识别引擎（装 MinerU 后可自动识别）');
+const canOcr = (en) => !!(en.mineru || en.cloud || en.paddle);
+const ocrToolsFromEn = (en) => ({
+  mineru: en.mineru || '',
+  open_api: typeof en.cloud === 'string' ? en.cloud : '',
+  mineru_token: !!en.mineru_token || hasMineruToken(),
+  cloud_allowed: en.cloud_allowed ?? !!(en.cloud || en.paddle),
+  paddle_configured: !!en.paddle,
+  paddle_endpoint: en.paddle_endpoint,
+  paddle_model: en.paddle_model,
+  paddle_max_pages: en.paddle_max_pages || 100,
+  paddle_daily_limit: en.paddle_daily_limit || 60000,
+  paddle_use_orientation: en.paddle_use_orientation === true,
+  paddle_use_unwarping: en.paddle_use_unwarping === true,
+  paddle_use_chart: en.paddle_use_chart === true,
+  primary: en.ocr_primary,
+  primary_set: en.ocr_primary_set,
+  fallback: en.ocr_fallback,
+  order: en.ocr_order,
+});
+const ENGINE_LABEL = { cloud_paddle: '云端 PaddleOCR', cloud_mineru: 'MinerU 云端', local_mineru: '本机 MinerU' };
+const engineNote = (en) => {
+  const ready = resolveOcrOrder(ocrToolsFromEn(en)).filter((id) => (
+    (id === 'cloud_paddle' && en.paddle)
+    || (id === 'cloud_mineru' && en.cloud)
+    || (id === 'local_mineru' && en.mineru)
+  ));
+  if (!ready.length) return '没有可用的识别引擎（在 设置 → 文档识别 配置 PaddleOCR / MinerU）';
+  return ready.map((id) => ENGINE_LABEL[id] || id).join(' → ');
+};
 /** 供自检与试跑取一份当前的引擎清单（再按需增删后经 materialUpdate 的 en 注入）。 */
 export const materialEngines = engines;
 
@@ -375,18 +418,25 @@ async function convertPdf(ctx, f, work, convRoot, prefix = '') {
     if (m) pages = Math.max(pages, Number(m[1]));
   }
   if (!pages) pages = texts.length;
+  if (!pages && en.python) {
+    pages = await countPdfPages(work, { pdfinfoBin: en.pdfinfo, pythonBin: en.python });
+  }
   if (!pages) {
-    // 页数和文字层都没读到（没装 poppler，或文件加密/损坏）：整份交本机 MinerU
-    if (en.mineru) {
-      const mm = await mineruMarkdown(work, { waitRetry: ctx.wait });
+    // 页数和文字层都没读到（没装 poppler，或文件加密/损坏）：按优先级整份交给识别引擎
+    if (canOcr(en)) {
+      const mm = await ocrMarkdown(work, { tools: ocrToolsFromEn(en), waitRetry: ctx.wait, fileSize: f.size });
       if (mm.ok) {
-        const parts = splitPageMarkers(mm.markdown);
-        const slot = parts ? Object.keys(parts).sort((a, b) => a - b).map((k) => parts[k]) : [mm.markdown];
-        return { slot, pages: slot.length, methods: [`${prefix}mineru`], pending: [], blocked: '' };
+        let slot;
+        if (Array.isArray(mm.pages) && mm.pages.length) slot = mm.pages.map((p) => p.markdown);
+        else {
+          const parts = splitPageMarkers(mm.markdown);
+          slot = parts ? Object.keys(parts).sort((a, b) => a - b).map((k) => parts[k]) : [mm.markdown];
+        }
+        return { slot, pages: slot.length, methods: [`${prefix}${mm.engine}`], pending: [], blocked: '' };
       }
-      throw new Error(`读不出页数与文字层；MinerU 也没识别出来（${mm.error}）`);
+      throw new Error(`读不出页数与文字层；OCR 也没识别出来（${mm.error}）`);
     }
-    throw new Error(en.pdftotext ? '读不出页数与文字层，文件可能已加密或损坏' : '本机没有 pdftotext / pdfinfo，也没装 MinerU');
+    throw new Error(en.pdftotext ? '读不出页数与文字层，文件可能已加密或损坏' : '本机没有 pdftotext / pdfinfo，也没有就绪的 OCR 引擎');
   }
   while (texts.length < pages) texts.push('');
   const methods = new Set();
@@ -410,21 +460,19 @@ async function convertPdf(ctx, f, work, convRoot, prefix = '') {
     const b = Math.min(bAll, OCR_MAX_PAGES);
     if (a <= OCR_MAX_PAGES && bAll > OCR_MAX_PAGES) overLimit = true;
     let ok = false;
-    if (en.mineru) {
-      const mm = await mineruMarkdown(work, { pages: [a, b], waitRetry: ctx.wait });
+    if (canOcr(en)) {
+      const mm = await ocrMarkdown(work, { pages: [a, b], tools: ocrToolsFromEn(en), waitRetry: ctx.wait, fileSize: f.size });
       if (mm.ok) {
-        const parts = splitPageMarkers(mm.markdown); // 4.x 带页标记，页码是文档绝对页码
-        if (parts) { for (let pg = a; pg <= b; pg++) if (parts[pg]) slot[pg - 1] = parts[pg]; } else slot[a - 1] = `〔第 ${a}–${b} 页识别结果未分页〕\n\n${mm.markdown}`;
-        methods.add(`${prefix}mineru`);
-        ok = true;
-      }
-    } else if (en.cloud && b - a + 1 <= 20 && f.size <= 10 * 1024 * 1024) {
-      // MinerU 云端（设置里已授权才会启用）：免 token 快速模式，限 10MB / 20 页，结果不分页
-      const r = await run(en.cloud, ['flash-extract', work, '--pages', `${a}-${b}`, '--language', 'ch'], { timeout: 300000, cwd: tmp });
-      const md = tidyCjk(r.stdout);
-      if (r.code === 0 && md.replace(/\s+/g, '').length >= 20) {
-        slot[a - 1] = `〔第 ${a}–${b} 页云端识别，未分页〕\n\n${md}`;
-        methods.add(`${prefix}mineru-open-api`);
+        if (Array.isArray(mm.pages) && mm.pages.length) {
+          for (const item of mm.pages) {
+            if (item.page >= a && item.page <= b && item.markdown) slot[item.page - 1] = item.markdown;
+          }
+        } else {
+          const parts = splitPageMarkers(mm.markdown); // 4.x 带页标记，页码是文档绝对页码
+          if (parts) { for (let pg = a; pg <= b; pg++) if (parts[pg]) slot[pg - 1] = parts[pg]; }
+          else slot[a - 1] = `〔第 ${a}–${b} 页识别结果未分页〕\n\n${mm.markdown}`;
+        }
+        methods.add(`${prefix}${mm.engine}`);
         ok = true;
       }
     }
@@ -484,13 +532,14 @@ async function convertOne(ctx, row) {
       let md = '';
       let method = '';
       let failedWith = '';
-      if (en.mineru) {
-        const mm = await mineruMarkdown(work, { waitRetry: ctx.wait });
-        if (mm.ok) { const parts = splitPageMarkers(mm.markdown); md = (parts ? parts[1] || '' : mm.markdown).trim(); method = 'mineru'; } else failedWith = String(mm.error || '').slice(0, 160);
-      } else if (en.cloud && f.size <= 10 * 1024 * 1024) {
-        const r = await run(en.cloud, ['flash-extract', work, '--pages', '1', '--language', 'ch'], { timeout: 300000, cwd: tmp });
-        const t = tidyCjk(r.stdout);
-        if (r.code === 0 && t.replace(/\s+/g, '').length >= 20) { md = t.trim(); method = 'mineru-open-api'; }
+      if (canOcr(en)) {
+        const mm = await ocrMarkdown(work, { tools: ocrToolsFromEn(en), waitRetry: ctx.wait, fileSize: f.size });
+        if (mm.ok) {
+          const raw = Array.isArray(mm.pages) && mm.pages.length ? mm.pages[0].markdown : mm.markdown;
+          const parts = splitPageMarkers(raw);
+          md = (parts ? parts[1] || '' : raw).trim();
+          method = mm.engine;
+        } else failedWith = String(mm.error || '').slice(0, 160);
       }
       if (md) out = { slot: [md], pages: 1, methods: [method], pending: [], blocked: '' };
       else {
@@ -519,7 +568,7 @@ async function convertOne(ctx, row) {
     // 成文：溯源头（与技能 convert.py 同格式）＋ 分页正文（整份文本型的 Office 文档不分页）
     const methods = out.methods || [];
     const lines = [header(f.srcRel, e.sha256, methods.join('+') || 'none')];
-    if (methods.some((m) => /mineru/.test(m))) lines.push('> 识别页由 MinerU 自动识别，未经人工核对；引用请回原件核对页码与数字。', '');
+    if (methods.some((m) => /mineru|paddle/.test(m))) lines.push('> 识别页由 OCR 引擎自动识别，未经人工核对；引用请回原件核对页码与数字。', '');
     if (body) lines.push(body.trim());
     else out.slot.forEach((s, i) => { lines.push(`\n<!-- 第 ${i + 1} 页 -->\n${String(s || '').trim()}`); });
     fs.mkdirSync(longPath(path.dirname(outAbs)), { recursive: true });

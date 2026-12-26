@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { renameRetry, withFileLock } from './store.mjs';
+
 export function defaultDesensitizeDir() {
   const home = process.env.LAWDESK_HOME || path.join(os.homedir(), '.zcode', 'r-lawdesk');
   return path.join(home, 'desensitize');
@@ -33,7 +35,7 @@ function writeJsonAtomic(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, file);
+  renameRetry(tmp, file);
 }
 
 function loadVault(vaultId, vaultDir) {
@@ -193,102 +195,105 @@ export function desensitizePack({ text, entities, vaultId, vaultDir, autoDetect 
   }
   const { safeId, filePath } = vaultFilePath(vaultId, vaultDir);
 
-  // 如已存在同名 vault，复用其已有映射，保证跨文档占位符一致
-  let vault;
-  if (fs.existsSync(filePath)) {
-    vault = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } else {
-    vault = {
-      schema: 1,
+  // 加文件锁保护同名 vault 跨进程读改写，保证跨文档占位符一致不丢失更新
+  return withFileLock(filePath, () => {
+    // 如已存在同名 vault，复用其已有映射，保证跨文档占位符一致
+    let vault;
+    if (fs.existsSync(filePath)) {
+      vault = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    } else {
+      vault = {
+        schema: 1,
+        vaultId: safeId,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        counters: {},
+        entries: [], // { value, placeholder, type, variants: string[] }
+      };
+    }
+
+    const byValue = new Map(vault.entries.map((e) => [e.value, e]));
+    const usedPlaceholders = new Set(vault.entries.map((e) => e.placeholder));
+
+    const allocatePlaceholder = (type, preferred) => {
+      if (preferred && !usedPlaceholders.has(preferred)) {
+        usedPlaceholders.add(preferred);
+        return preferred;
+      }
+      const label = TYPE_LABELS[type] || TYPE_LABELS.custom;
+      let n = (vault.counters[label] || 0) + 1;
+      let candidate = `[${label}${n}]`;
+      while (usedPlaceholders.has(candidate)) {
+        n++;
+        candidate = `[${label}${n}]`;
+      }
+      vault.counters[label] = n;
+      usedPlaceholders.add(candidate);
+      return candidate;
+    };
+
+    const registerEntity = ({ value, type, placeholder, aliases }) => {
+      if (!value) return;
+      if (byValue.has(value)) {
+        const existing = byValue.get(value);
+        const merged = new Set([...(existing.variants || []), ...deriveVariants(value, existing.type, aliases)]);
+        existing.variants = [...merged];
+        return;
+      }
+      const ph = allocatePlaceholder(type, placeholder);
+      const entry = {
+        value,
+        placeholder: ph,
+        type,
+        variants: deriveVariants(value, type, aliases),
+      };
+      vault.entries.push(entry);
+      byValue.set(value, entry);
+    };
+
+    // 先注册用户显式提供的实体（优先级最高）
+    for (const ent of normalizeUserEntities(entities)) {
+      registerEntity(ent);
+    }
+    // 再按需自动识别常见敏感信息
+    if (autoDetect) {
+      for (const ent of detectSensitiveEntities(text)) {
+        registerEntity({ ...ent, placeholder: null, aliases: [] });
+      }
+    }
+
+    // 按原文长度降序替换，防止短词破坏长词
+    const sorted = [...vault.entries].sort((a, b) => b.value.length - a.value.length);
+    let maskedText = text;
+    let replacedCount = 0;
+    for (const e of sorted) {
+      if (maskedText.includes(e.value)) {
+        const parts = maskedText.split(e.value);
+        replacedCount += parts.length - 1;
+        maskedText = parts.join(e.placeholder);
+      }
+    }
+
+    vault.updatedAt = new Date().toISOString();
+    writeJsonAtomic(filePath, vault);
+
+    // 对脱敏结果立即做一次残留扫描（供调用方检查简称/变体漏网）
+    const residualScan = desensitizeScan({ text: maskedText, vaultId: safeId, vaultDir });
+
+    return {
       vaultId: safeId,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      counters: {},
-      entries: [], // { value, placeholder, type, variants: string[] }
+      vaultPath: filePath,
+      maskedText,
+      replacedCount,
+      mappingCount: vault.entries.length,
+      mappings: vault.entries.map((e) => ({
+        placeholder: e.placeholder,
+        type: e.type,
+        variantCount: (e.variants || []).length,
+      })),
+      residualScan,
     };
-  }
-
-  const byValue = new Map(vault.entries.map((e) => [e.value, e]));
-  const usedPlaceholders = new Set(vault.entries.map((e) => e.placeholder));
-
-  const allocatePlaceholder = (type, preferred) => {
-    if (preferred && !usedPlaceholders.has(preferred)) {
-      usedPlaceholders.add(preferred);
-      return preferred;
-    }
-    const label = TYPE_LABELS[type] || TYPE_LABELS.custom;
-    let n = (vault.counters[label] || 0) + 1;
-    let candidate = `[${label}${n}]`;
-    while (usedPlaceholders.has(candidate)) {
-      n++;
-      candidate = `[${label}${n}]`;
-    }
-    vault.counters[label] = n;
-    usedPlaceholders.add(candidate);
-    return candidate;
-  };
-
-  const registerEntity = ({ value, type, placeholder, aliases }) => {
-    if (!value) return;
-    if (byValue.has(value)) {
-      const existing = byValue.get(value);
-      const merged = new Set([...(existing.variants || []), ...deriveVariants(value, existing.type, aliases)]);
-      existing.variants = [...merged];
-      return;
-    }
-    const ph = allocatePlaceholder(type, placeholder);
-    const entry = {
-      value,
-      placeholder: ph,
-      type,
-      variants: deriveVariants(value, type, aliases),
-    };
-    vault.entries.push(entry);
-    byValue.set(value, entry);
-  };
-
-  // 先注册用户显式提供的实体（优先级最高）
-  for (const ent of normalizeUserEntities(entities)) {
-    registerEntity(ent);
-  }
-  // 再按需自动识别常见敏感信息
-  if (autoDetect) {
-    for (const ent of detectSensitiveEntities(text)) {
-      registerEntity({ ...ent, placeholder: null, aliases: [] });
-    }
-  }
-
-  // 按原文长度降序替换，防止短词破坏长词
-  const sorted = [...vault.entries].sort((a, b) => b.value.length - a.value.length);
-  let maskedText = text;
-  let replacedCount = 0;
-  for (const e of sorted) {
-    if (maskedText.includes(e.value)) {
-      const parts = maskedText.split(e.value);
-      replacedCount += parts.length - 1;
-      maskedText = parts.join(e.placeholder);
-    }
-  }
-
-  vault.updatedAt = new Date().toISOString();
-  writeJsonAtomic(filePath, vault);
-
-  // 对脱敏结果立即做一次残留扫描（供调用方检查简称/变体漏网）
-  const residualScan = desensitizeScan({ text: maskedText, vaultId: safeId, vaultDir });
-
-  return {
-    vaultId: safeId,
-    vaultPath: filePath,
-    maskedText,
-    replacedCount,
-    mappingCount: vault.entries.length,
-    mappings: vault.entries.map((e) => ({
-      placeholder: e.placeholder,
-      type: e.type,
-      variantCount: (e.variants || []).length,
-    })),
-    residualScan,
-  };
+  });
 }
 
 /**

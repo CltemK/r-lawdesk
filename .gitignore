@@ -8,3 +8,6 @@ __pycache__/
 blobs/
 # AI 额度面板雏形：config.json 里是真实 Key，永不入库（功能已并入插件，账号存 ~/.zcode/r-lawdesk/ai-quota.json）
 ai-quota-panel/
+.claude/
+projects/
+WORKLOG.md.bak

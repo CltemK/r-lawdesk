@@ -87,73 +87,73 @@ function statusHtml(d, runningToday) {
   return '<span class="dg-status warn"><span class="status-dot" data-kind="warn"></span>今日未生成</span>';
 }
 
-/** 未出产物时的原因提示：上轮失败原因（触发器写入 state.error）＋「检查依赖」入口（进设置页简报依赖面板）。 */
-function whyNoneHtml(d) {
-  const err = d.state?.phase === 'error' && d.state?.error ? esc(d.state.error) : '';
-  return `<span class="dg-why">${err ? `<span class="dg-err" title="${err}">${err}</span>` : ''}<button class="dg-more" data-act="open-digest-setup" title="看看生成简报还缺什么">检查设置 ›</button></span>`;
-}
-
-/** 简报卡（无 digest 配置时整卡隐藏，首页零污染）。卡体限高＋底部渐隐，点击看全文。 */
-export function digestCardHtml() {
-  const d = state.data?.digest;
-  if (!d?.enabled) return '';
-  const runningToday = d.state?.phase === 'running' && d.state?.last_trigger === d.today;
-  const raw = d.available ? (d.caption || d.briefing || '') : '';
-  const stale = d.available && d.covers_date && d.covers_date !== yesterdayStr()
-    ? `<div class="dg-note">简报截至 ${cnDate(d.covers_date)}，未覆盖昨日</div>` : '';
-
-  let body;
-  if (!d.available) {
-    body = `<div class="dg-empty">${ICON.inbox}
-      <p>今日简报还没生成${d.state?.phase === 'timeout' ? '<br/>（上次生成超时）' : ''}</p>${whyNoneHtml(d)}</div>`;
-  } else {
-    body = renderBlocks(parseBlocks(raw), { skipTitle: true });
+/** 单行晨报条专用渲染：过滤内部抓取口径与章节空壳，把最急项和核心要点顺排成干净的一行（杜绝编号列表竖排叠行）。 */
+const RE_META_NOISE = /^(?:[一二三四五六七八九十]{1,3}[、.．]\s*)?(?:口径|抓取口径|统计口径|数据口径|时间窗口|邮件窗口|说明)[:：]/;
+function renderStripBlocks(blocks) {
+  const out = [];
+  const listItems = [];
+  let skipMetaSec = false;
+  for (const b of blocks) {
+    if (b.t === 'title') continue;
+    if (b.t === 'h') {
+      skipMetaSec = RE_META_NOISE.test(b.text);
+      continue;
+    }
+    if (skipMetaSec) continue;
+    if (b.t === 'urgent') {
+      out.push(`<div class="dg-urgent"><b>最急</b><span title="${esc(b.text)}">${esc(b.text)}</span></div>`);
+      continue;
+    }
+    if (b.t === 'points' || b.t === 'ul') {
+      for (const p of b.items) {
+        if (!RE_META_NOISE.test(p)) listItems.push(p);
+      }
+      continue;
+    }
+    if (b.t === 'num') {
+      for (const it of b.items) {
+        if (!RE_META_NOISE.test(it.text)) listItems.push(it.text);
+      }
+      continue;
+    }
+    if (b.t === 'p' && !RE_META_NOISE.test(b.text)) {
+      listItems.push(b.text);
+    }
   }
-
-  const refreshTitle = runningToday ? '简报生成中…' : d.today_done ? '重新生成今日简报' : '立即生成今日简报';
-  const foot = `
-    <div class="dg-foot">
-      ${raw ? '<button class="dg-more" data-act="dg-full">查看全文 ›</button>' : ''}
-      <span class="dg-tools">
-        ${IN_DRAWER && d.dir ? `<button class="icon-btn xs" data-act="dg-folder" title="打开简报文件夹">${ICON.folder}</button>` : ''}
-        ${d.has_png && IN_DRAWER ? `<button class="icon-btn xs" data-act="dg-png" title="查看图卡">${ICON.image}</button>` : ''}
-        <button class="icon-btn xs" data-act="dg-run" data-force="${d.today_done ? '1' : ''}" ${runningToday ? 'disabled' : ''} title="${refreshTitle}">${ICON.refresh}</button>
-      </span>
-    </div>`;
-  return `
-    <section class="card digest" id="digest">
-      <div class="card-title">昨日简报<span class="muted">${d.covers_date ? cnDate(d.covers_date) : '微信 · 邮件'}</span>${statusHtml(d, runningToday)}</div>
-      ${stale}
-      <div class="dg-body"${raw ? ' data-act="dg-full" title="点击查看全文"' : ''}>${body}</div>
-      ${foot}
-    </section>`;
+  if (listItems.length) {
+    out.push(`<ul class="dg-list">${listItems.slice(0, 6).map((p) => `<li title="${esc(p)}">${esc(p)}</li>`).join('')}</ul>`);
+  }
+  return out.join('');
 }
 
-/** 晨报卡内嵌的「昨日简报」摘要条（首页精简：晨报与简报合一）。结构沿用 #digest / .dg-body / .dg-status，
- *  卡内只露前两三行（底部渐隐），完整内容走全文弹窗；未启用简报功能时整条不出现。 */
+/** 晨报卡内嵌的「昨日/最近简报」摘要条（首页精简：晨报与简报合一）。结构沿用 #digest / .dg-body / .dg-status，
+ *  单行条只展示核心要点并在右侧渐隐，完整内容走全文弹窗；未启用简报功能时整条不出现。 */
 export function digestStripHtml() {
   const d = state.data?.digest;
   if (!d?.enabled) return '';
   const runningToday = d.state?.phase === 'running' && d.state?.last_trigger === d.today;
   const raw = d.available ? (d.caption || d.briefing || '') : '';
-  const stale = d.available && d.covers_date && d.covers_date !== yesterdayStr()
-    ? `<span class="dg-note">截至 ${cnDate(d.covers_date)}</span>` : '';
-  const body = d.available ? renderBlocks(parseBlocks(raw), { skipTitle: true })
+  const isStale = Boolean(d.available && d.covers_date && d.covers_date !== yesterdayStr());
+  const titleText = isStale ? '最近简报' : '昨日简报';
+  const stale = isStale
+    ? `<span class="dg-note">${cnDate(d.covers_date)}</span>`
+    : (d.available && d.covers_date ? `<span class="dg-date-muted">${cnDate(d.covers_date, false)}</span>` : '');
+  const body = d.available ? renderStripBlocks(parseBlocks(raw))
     : `<p class="dg-p dg-none">今日简报还没生成${d.state?.phase === 'timeout' ? '（上次生成超时）' : ''}</p>${
       d.state?.phase === 'error' && d.state?.error ? `<p class="dg-p dg-err" title="${esc(d.state.error)}">上次生成失败：${esc(d.state.error)}</p>` : ''}`;
   const refreshTitle = runningToday ? '简报生成中…' : d.today_done ? '重新生成今日简报' : '立即生成今日简报';
   return `
-    <div class="br-digest" id="digest">
+    <div class="br-digest brief-bar" id="digest">
       <div class="bd-head">
-        <span class="bd-t">昨日简报</span>${stale}
+        <span class="bd-t">${titleText}</span>${stale}
         ${statusHtml(d, runningToday)}
-        <span class="dg-tools">
-          ${raw ? '<button class="dg-more" data-act="dg-full">全文 ›</button>' : ''}
-          ${d.available ? '' : '<button class="dg-more" data-act="open-digest-setup">设置 ›</button>'}
-          <button class="icon-btn xs" data-act="dg-run" data-force="${d.today_done ? '1' : ''}" ${runningToday ? 'disabled' : ''} title="${refreshTitle}">${ICON.refresh}</button>
-        </span>
       </div>
       <div class="dg-body dg-strip"${raw ? ' data-act="dg-full" title="点击查看全文"' : ''}>${body}</div>
+      <span class="dg-tools">
+        ${raw ? '<button class="dg-more" data-act="dg-full">全文 ›</button>' : ''}
+        ${d.available ? '' : '<button class="dg-more" data-act="open-digest-setup">设置 ›</button>'}
+        <button class="icon-btn xs" data-act="dg-run" data-force="${d.today_done ? '1' : ''}" ${runningToday ? 'disabled' : ''} title="${refreshTitle}" aria-label="${refreshTitle}">${ICON.refresh}</button>
+      </span>
     </div>`;
 }
 

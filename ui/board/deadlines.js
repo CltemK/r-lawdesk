@@ -212,7 +212,7 @@ function syncDlForm() {
   const calc = $('dl-calc');
   const auto = autoOf(r, state.dl?.asset);
   if (calc) {
-    if (!r) calc.innerHTML = '';
+    if (!r) calc.replaceChildren();
     else if (auto) {
       const due = ev ? addPeriod(ev, auto.n, auto.unit) : '';
       const tail = r.auto_by_asset ? '届满前须向法院申请续行（提前天数按受理法院要求，建议 30 日以上）' : '开始日不计入，未顺延节假日';

@@ -1,6 +1,6 @@
 // AlphaLawyer「客户 → 法律招标」采集适配器。
-// 复用本机 D:\lawmcp\config\alphalawyer.json 的 endpoints.searchLegalBids 配置
-// 与 D:\lawmcp\data\alpha-session.json 登录态（支持 401 自动 refreshToken 续期）。
+// 复用本机 alphalawyer.json 的 endpoints.searchLegalBids 配置
+// 与 alpha-session.json 登录态（支持 401 自动 refreshToken 续期）。
 // 仅供招投标雷达后台拉取使用，不向 AI 对话暴露额外 MCP 检索工具。
 
 import fs from 'node:fs';
@@ -12,12 +12,10 @@ import { extractJsonList, fetchWithTimeout, partitionItems } from './common.mjs'
 export const ALPHALAWYER_ORIGIN = 'https://alphalawyer.cn';
 export const ALPHALAWYER_PAGE_URL = `${ALPHALAWYER_ORIGIN}/alpha-tool/#/app/bid-list`;
 export const ALPHALAWYER_DETAIL_TEMPLATE = `${ALPHALAWYER_ORIGIN}/alpha-tool/#/app/bid-detail/{id}`;
-export const DEFAULT_LAWMCP_DIR = 'D:\\lawmcp';
+export const DEFAULT_LAWMCP_DIR = path.join(os.homedir(), '.alphalawyer-mcp');
 
-const MISSING_ENDPOINT_ERROR =
-  '本机 AlphaLawyer 配置（D:\\lawmcp\\config\\alphalawyer.json）缺少 endpoints.searchLegalBids 端点配置，暂无法拉取法律招标。';
-const AUTH_EXPIRED_ERROR =
-  'AlphaLawyer 未登录或登录态已失效，请双击运行 D:\\lawmcp\\登录面板.cmd 重新授权后再一键刷新。';
+const MISSING_ENDPOINT_ERROR = '本机 AlphaLawyer 配置缺少 endpoints.searchLegalBids 端点配置，暂无法拉取法律招标。';
+const AUTH_EXPIRED_ERROR = 'AlphaLawyer 未登录或登录态已失效，请重新授权后再一键刷新。';
 
 const AWARD_TYPES = new Set(['成交', '中标', '中选']);
 
@@ -266,7 +264,7 @@ export const alphalawyerAdapter = {
       return { source: 'alphalawyer', name: this.name, ok: true, notices, awards, query_desc: queryDesc, error: '' };
     }
 
-    // 2. 读取本机 D:\lawmcp 配置与登录态
+    // 2. 读取本机 本机 AlphaLawyer 目录 配置与登录态
     const mcpBid = loadLawMcpBidConfig(lawmcpDir);
     if (!mcpBid) {
       return { source: 'alphalawyer', name: this.name, ok: false, notices: [], awards: [], query_desc: queryDesc, error: MISSING_ENDPOINT_ERROR };

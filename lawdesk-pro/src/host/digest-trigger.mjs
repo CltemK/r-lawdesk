@@ -4,7 +4,7 @@
 // 做法是把自动化的 prompt/工作区/模型从 tasks-index.sqlite（只读）里取出来，用无头 zcode CLI 复跑同一任务——
 // 单一事实源在自动化任务本身，这里不含 prompt 副本。无头调用方式照 90-平台层/ycplatform/agent/zcode.py 的成熟做法。
 //
-// 防重复（三层，触发前依次检查）：当天产物已出（archive/<今天>-briefing 有 PNG）→ 当天 automation_runs 已有
+// 防重复（三层，触发前依次检查）：当天产物已出（当天归档有 PNG，或根目录当天写了 caption / briefing 正文）→ 当天 automation_runs 已有
 // 成功运行 → state 里当天已在跑/已触发。手动「立即生成」用 force=true 绕过前两类。
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';

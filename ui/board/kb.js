@@ -76,6 +76,8 @@ function kbState() {
       fallback: false,
       rootPath: 'D:\\LawDeskKB\\012_知识库',
       loaded: false,
+      listSeq: 0,
+      docSeq: 0,
     };
   }
   return state.kb;
@@ -140,6 +142,7 @@ function demoFilter(q, cat, tag) {
 
 async function fetchKbList() {
   const kb = kbState();
+  const seq = ++kb.listSeq;
   kb.loading = true;
   kb.loaded = true;
   if (state.view === 'kb') paintKb();
@@ -150,6 +153,7 @@ async function fetchKbList() {
       tag: kb.tag || undefined,
       limit: 40,
     });
+    if (seq !== kb.listSeq) return;
     kb.fallback = false;
     kb.items = r.results || r.items || [];
     kb.total = r.total ?? kb.items.length;
@@ -159,6 +163,7 @@ async function fetchKbList() {
       fetchKbDoc(kb.selectedPath);
     }
   } catch {
+    if (seq !== kb.listSeq) return;
     kb.fallback = true;
     kb.items = demoFilter(kb.q, kb.cat, kb.tag);
     kb.total = kb.items.length;
@@ -169,13 +174,16 @@ async function fetchKbList() {
       kb.doc = DEMO_PAGES.find((x) => x.path === kb.selectedPath) || kb.items[0] || null;
     }
   } finally {
-    kb.loading = false;
-    if (state.view === 'kb') paintKb();
+    if (seq === kb.listSeq) {
+      kb.loading = false;
+      if (state.view === 'kb') paintKb();
+    }
   }
 }
 
 async function fetchKbDoc(docPath) {
   const kb = kbState();
+  const seq = ++kb.docSeq;
   kb.selectedPath = docPath;
   if (kb.fallback) {
     kb.doc = DEMO_PAGES.find((x) => x.path === docPath || x.title === docPath) || null;
@@ -186,12 +194,16 @@ async function fetchKbDoc(docPath) {
   if (state.view === 'kb') paintKb();
   try {
     const r = await call('kb_read', { path: docPath });
+    if (seq !== kb.docSeq) return;
     kb.doc = r.page || r;
   } catch (e) {
+    if (seq !== kb.docSeq) return;
     toast(`读取知识页失败：${e?.message || e}`, 3600);
   } finally {
-    kb.reading = false;
-    if (state.view === 'kb') paintKb();
+    if (seq === kb.docSeq) {
+      kb.reading = false;
+      if (state.view === 'kb') paintKb();
+    }
   }
 }
 

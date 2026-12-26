@@ -31,10 +31,17 @@ $item = Get-Item -LiteralPath $Target
 if (-not $item) { Log 'no-target'; exit 1 }
 
 # -Open: open a FILE with its default app (Word etc.); the app brings itself to front.
+# Block executable/script/shortcut extensions as defense-in-depth (reveal only, never execute).
+$blockedExts = @('.exe','.bat','.cmd','.ps1','.psm1','.vbs','.vbe','.js','.jse','.wsf','.wsh','.hta','.lnk','.url','.msi','.msp','.scr','.com','.pif','.reg','.cpl','.jar','.chm')
 if ($Open -and -not $item.PSIsContainer) {
-  Start-Process -FilePath $item.FullName
-  Log 'opened'
-  exit 0
+  $ext = $item.Extension.ToLowerInvariant()
+  if ($blockedExts -contains $ext) {
+    Log ('blocked-ext ' + $ext)
+  } else {
+    Start-Process -FilePath $item.FullName
+    Log 'opened'
+    exit 0
+  }
 }
 
 $dir = if ($item.PSIsContainer) { $item.FullName } else { $item.DirectoryName }

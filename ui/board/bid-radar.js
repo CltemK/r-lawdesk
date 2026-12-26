@@ -1,7 +1,7 @@
 // 招投标雷达视图（透明双渠道：AlphaLawyer 法律招标 + 东风汽车非招标采购）。
 // 雷达页与「设置 → 招投标雷达」共用监控渠道卡片（原始抓取→入库→过滤原因全透明）、关键词过滤、多维筛选与一键刷新。
 
-import { $, ICON, call, esc, on, setHtml, state, timeAgo, toast, withBtn } from './core.js';
+import { $, ICON, call, esc, on, safeHttpUrl, setHtml, state, timeAgo, toast, withBtn } from './core.js';
 import { refresh, render } from './nav.js';
 
 export const DEFAULT_LEGAL_KEYWORDS = ['法律', '律师', '诉讼', '顾问', '合规', '知识产权', '尽调'];
@@ -12,7 +12,7 @@ export const RADAR_SOURCES = [
     name: 'AlphaLawyer 法律招标',
     shortName: 'AlphaLawyer',
     url: 'https://alphalawyer.cn/alpha-tool/#/app/bid-list',
-    desc: 'AlphaLawyer「客户 → 法律招标」（复用 D:\\lawmcp 本机登录态直连）',
+    desc: 'AlphaLawyer「客户 → 法律招标」（复用本机 AlphaLawyer 登录态直连）',
   },
   {
     id: 'dfmc',
@@ -127,6 +127,7 @@ export function radarState() {
       configOpen: false,
       lastFetchAt: '',
       sourceStatus: {}, // id -> { ok, fetched, hits, rejected, rejectReasons, awards, queryDesc, error, at }
+      listSeq: 0,
     };
   }
   return state.radar;
@@ -188,6 +189,7 @@ function hasActiveListFilters(rs) {
 async function fetchRadarList() {
   const rs = radarState();
   const cfg = cfgRadar();
+  const seq = ++rs.listSeq;
   rs.loading = true;
   rs.loaded = true;
   rs.loadError = '';
@@ -204,6 +206,7 @@ async function fetchRadarList() {
       legalOnly: rs.legalOnly,
       limit: 150,
     });
+    if (seq !== rs.listSeq) return;
     rs.items = r.notices || [];
     rs.total = Number(r.total ?? rs.items.length);
     rs.unfilteredTotal = Number(r.unfiltered_total ?? rs.total);
@@ -214,13 +217,16 @@ async function fetchRadarList() {
     else rs.keywords = [...cfg.keywords];
     if (Array.isArray(r.source_runs)) syncSourceRuns(rs, r.source_runs);
   } catch (e) {
+    if (seq !== rs.listSeq) return;
     rs.items = [];
     rs.total = 0;
     rs.loadError = e?.message || '读取招投标雷达数据失败';
   } finally {
-    rs.loading = false;
-    if (state.view === 'radar') paintRadar();
-    else if (state.settings && state.setTab === 'radar') render();
+    if (seq === rs.listSeq) {
+      rs.loading = false;
+      if (state.view === 'radar') paintRadar();
+      else if (state.settings && state.setTab === 'radar') render();
+    }
   }
 }
 
@@ -432,12 +438,13 @@ function paintRadar() {
             : dl < 0 ? '已截止' : dl === 0 ? '今日截止' : `${dl} 天后`;
           const dlCls = dl !== undefined && dl !== null && dl >= 0 && dl <= 7 ? 't-orange' : dl < 0 ? 'muted' : '';
           const kws = Array.isArray(n.matched_keywords) ? n.matched_keywords : [];
+          const safeUrl = safeHttpUrl(n.url);
           return `
             <tr class="rd-row${n.status === 'ignored' ? ' dim' : ''}">
               <td class="rd-c-title">
                 <div class="rd-title">
-                  ${n.url
-                    ? `<a class="rd-title-link" href="${esc(n.url)}" target="_blank" rel="noopener">${esc(n.title)}</a>`
+                  ${safeUrl
+                    ? `<a class="rd-title-link" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(n.title)}</a>`
                     : esc(n.title)}
                 </div>
                 <div class="rd-meta">
@@ -454,7 +461,7 @@ function paintRadar() {
               <td class="rd-c-pub tabular">${esc(n.publish_date || '—')}</td>
               <td class="rd-c-dl tabular ${dlCls}"><div>${esc(formatDeadline(n.deadline))}</div>${dlText ? `<span class="muted">${esc(dlText)}</span>` : ''}</td>
               <td class="rd-c-act">
-                ${n.url ? `<a class="btn xs ghost" href="${esc(n.url)}" target="_blank" rel="noopener">详情</a>` : ''}
+                ${safeUrl ? `<a class="btn xs ghost" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">详情</a>` : ''}
                 ${n.status !== 'saved' ? `<button class="btn xs ghost" data-act="radar-mark" data-id="${esc(n.id)}" data-v="saved">收藏</button>` : `<button class="btn xs ghost" data-act="radar-mark" data-id="${esc(n.id)}" data-v="new">取消收藏</button>`}
                 ${n.status !== 'converted' ? `<button class="btn xs outline" data-act="radar-convert" data-id="${esc(n.id)}">转项目</button>` : ''}
                 ${n.status !== 'ignored' ? `<button class="btn xs ghost" data-act="radar-mark" data-id="${esc(n.id)}" data-v="ignored">忽略</button>` : ''}

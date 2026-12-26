@@ -4,7 +4,8 @@
 //   caption_<跑批MMDD>.txt                     当日推送用的短摘要（简报卡正文）
 //   briefing_<覆盖日MMDD>fullday.txt           全文详版
 //   archive/<YYYYMMDD>-briefing/               当轮归档：day-*.timeline.json + briefing_*-fullday.png/.html/.pdf
-// 状态文件 ~/.zcode/r-lawdesk/digest-state.json 由启动器（lawdesk-pro digest-trigger）写，这里只读。
+// 「今日已出」三认其一：当天归档里有 PNG ／ 当天的 caption ／ 当天写出的 briefing 正文——后两样任一在，不出图也算（见 digestInfo）。
+// 状态文件 ~/.zcode/r-lawdesk/digest-state.json 由启动器（lawdesk-pro digest-trigger）写，这里只在自愈收口时改（digestInfo 的 reconcile）。
 //
 // 日期一律本地时区字符串（不用 toISOString——东八区会早一天，11-08 的老坑）。
 import fs from 'node:fs';
@@ -385,13 +386,56 @@ export function digestInfo({ briefingMaxChars = 12000 } = {}) {
       png_path: '',
     };
   };
+  // 按写出时间认的一轮：briefing_<覆盖日MMDD>fullday.txt 哪天写的就算哪天跑的批——不要求 caption，更不要求出图
+  // （任务 prompt 删掉出图/推送后只落正文，2026-12-26 实证：首页一直「未生成」、每次首开都重触发）。
+  const findBriefingRun = (minRunYmd) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile()); } catch { return null; }
+    const cands = entries
+      .map((e) => {
+        const m = /^briefing_(\d{4})fullday\.txt$/i.exec(e.name);
+        if (!m) return null;
+        const p = path.join(dir, e.name);
+        let mt = 0;
+        try { mt = fs.statSync(p).mtimeMs; } catch { return null; }
+        const run = localYmd(new Date(mt));
+        return { path: p, run, covers: mmddWithRunYear(m[1], run) };
+      })
+      .filter((x) => x && (!minRunYmd || x.run > minRunYmd))
+      .sort((a, b) => b.run.localeCompare(a.run) || b.covers.localeCompare(a.covers));
+    for (const c of cands) {
+      const briefing = readTxt(c.path);
+      if (!briefing) continue;
+      return {
+        ...out,
+        available: true,
+        today_done: out.today_done || c.run === today,
+        run_date: c.run,
+        covers_date: c.covers,
+        caption: readTxt(path.join(dir, `caption_${c.run.slice(5).replace(/-/g, '')}.txt`)),
+        briefing: briefing.slice(0, briefingMaxChars),
+        briefing_truncated: briefing.length > briefingMaxChars,
+        briefing_path: c.path,
+        has_png: false,
+        png_path: '',
+      };
+    }
+    return null;
+  };
+  // 根目录里比 minRunYmd 新的最后一轮：caption 认的一轮与正文认的一轮，取跑批日更晚的；同一天以 caption 那轮为准（带卡片正文）
+  const findNewerRootRun = (minRunYmd) => {
+    const byCaption = findRootRun(minRunYmd);
+    const byBriefing = findBriefingRun(minRunYmd);
+    if (!byCaption || !byBriefing) return byCaption || byBriefing;
+    return byBriefing.run_date > byCaption.run_date ? byBriefing : byCaption;
+  };
 
   out.today_done = runs.some((r) => {
     if (r.run !== today) return false;
     try { return fs.readdirSync(r.dir).some((n) => /\.png$/i.test(n)); } catch { return false; }
   });
   if (!out.today_done) {
-    const todayRoot = findRootRun('');
+    const todayRoot = findNewerRootRun('');
     if (todayRoot?.run_date === today) out.today_done = true;
   }
 
@@ -404,6 +448,12 @@ export function digestInfo({ briefingMaxChars = 12000 } = {}) {
         : { phase: 'error', finished_at: Date.now(), error: '简报进程已退出但未生成今日产物' };
       try { res.state = updateDigestState(next); } catch { res.state = { ...st, ...next }; }
     }
+    // 当天产物已认出、state 还停在当天那一轮的 error（多半是旧版只认图卡时落下的）→ 一并收口，
+    // 免得首页已「今日已出」、依赖自检却一直报「上次生成失败」
+    if (res.today_done && st?.phase === 'error' && st.last_trigger === res.today) {
+      const next = { phase: 'done', error: '' };
+      try { res.state = updateDigestState(next); } catch { res.state = { ...st, ...next }; }
+    }
     return res;
   };
 
@@ -412,7 +462,7 @@ export function digestInfo({ briefingMaxChars = 12000 } = {}) {
     try { files = fs.readdirSync(r.dir); } catch { continue; }
     const pngs = files.filter((n) => /^briefing_.*\.png$/i.test(n));
     if (!pngs.length && !files.some((n) => /\.timeline\.json$/i.test(n) || /\.archify\.md$/i.test(n))) continue;
-    const newerRoot = findRootRun(r.run);
+    const newerRoot = findNewerRootRun(r.run);
     if (newerRoot) return reconcile(newerRoot);
     const covers = coversDateOf(r.dir, r.run);
     const mm = r.run.slice(5).replace(/-/g, '');
@@ -442,7 +492,7 @@ export function digestInfo({ briefingMaxChars = 12000 } = {}) {
       png_path: png ? path.join(r.dir, png) : '',
     });
   }
-  return reconcile(findRootRun('') || out);
+  return reconcile(findNewerRootRun('') || out);
 }
 
 /** 微信账号目录（找聊天里收到的文件用）：wechat-decrypt 的 db_dir 上一级；没配工具时本机只有一个账号就用它。只返回路径，不读内容。 */

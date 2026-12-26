@@ -6,6 +6,7 @@
 import { spawn, execSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +25,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const USAGE = `律所工作台 Pro —— ZCode 界面增强启动器（侧栏分类分区、自动隐藏、运行中/未读高亮、工作台浮层）
 
 用法: lawdesk-pro [选项]
-  --cdp-port <端口>     ZCode 调试端口（默认 9339）
+  --cdp-port <端口>     ZCode 调试端口（默认动态分配空闲端口，持久化于 cdp-port）
   --helper-port <端口>  本地辅助服务端口（默认 47899）
   --zcode-path <路径>   ZCode 可执行文件
   --inject-only         只注入已开调试端口的 ZCode，不启动新实例
@@ -32,10 +33,11 @@ const USAGE = `律所工作台 Pro —— ZCode 界面增强启动器（侧栏�
   -h, --help            帮助`;
 
 function parseArgs(argv) {
-  const o = { cdpPort: Number(process.env.LAWDESK_CDP_PORT) || 9339, helperPort: Number(process.env.LAWDESK_HELPER_PORT) || 47899, zcodePath: '', injectOnly: false, verbose: false };
+  const envCdp = Number(process.env.LAWDESK_CDP_PORT) || 0;
+  const o = { cdpPort: envCdp, cdpExplicit: envCdp > 0, helperPort: Number(process.env.LAWDESK_HELPER_PORT) || 47899, zcodePath: '', injectOnly: false, verbose: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--cdp-port') o.cdpPort = Number(argv[++i]);
+    if (a === '--cdp-port') { o.cdpPort = Number(argv[++i]); o.cdpExplicit = true; }
     else if (a === '--helper-port') o.helperPort = Number(argv[++i]);
     else if (a === '--zcode-path') o.zcodePath = argv[++i];
     else if (a === '--inject-only' || a === '--no-launch') o.injectOnly = true;
@@ -44,6 +46,18 @@ function parseArgs(argv) {
     else { console.error(`未知参数：${a}`); o.help = true; o.bad = true; }
   }
   return o;
+}
+
+function allocFreePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const addr = s.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      s.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
 }
 
 function fileLog(line) {
@@ -83,7 +97,21 @@ export async function run(argv) {
 
   // token 持久化（~/.zcode/r-lawdesk/helper-token）：启动器重启不换 token——
   // 已打开的抽屉面板/注入页揣着旧 token，随机换新会让它们全部 403（真机实录：读取侧栏设置失败（403））。
-  const tokenFile = path.join(process.env.LAWDESK_HOME || path.join(os.homedir(), '.zcode', 'r-lawdesk'), 'helper-token');
+  const lawdeskHome = process.env.LAWDESK_HOME || path.join(os.homedir(), '.zcode', 'r-lawdesk');
+  const tokenFile = path.join(lawdeskHome, 'helper-token');
+  const cdpPortFile = path.join(lawdeskHome, 'cdp-port');
+  if (!args.cdpExplicit) {
+    let savedPort = 0;
+    try { savedPort = Number(fs.readFileSync(cdpPortFile, 'utf8').trim()) || 0; } catch { /* */ }
+    if (savedPort > 0 && savedPort <= 65535 && await cdpAlive(savedPort)) {
+      args.cdpPort = savedPort;
+    } else if (!args.injectOnly) {
+      args.cdpPort = await allocFreePort();
+      try { fs.mkdirSync(path.dirname(cdpPortFile), { recursive: true }); fs.writeFileSync(cdpPortFile, String(args.cdpPort), { mode: 0o600 }); } catch (e) { log(`cdp-port 文件写失败：${e.message}`); }
+    } else {
+      args.cdpPort = savedPort || 9339;
+    }
+  }
   let token = '';
   try { token = fs.readFileSync(tokenFile, 'utf8').trim(); } catch { /* */ }
   if (!/^[0-9a-f]{32}$/.test(token)) {
@@ -129,7 +157,8 @@ export async function run(argv) {
     }
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE; // 启动器自身可能借 ZCode 运行时跑，这个变量绝不能带给 ZCode 本体
-    const child = spawn(exe, [`--remote-debugging-port=${args.cdpPort}`, '--remote-allow-origins=*'], { detached: true, stdio: 'ignore', env });
+    // 移除 --remote-allow-origins=*：保留 Chromium 默认跨源保护（本地 Node WebSocket 不发 Origin，浏览器恶意网页会被拦截）
+    const child = spawn(exe, [`--remote-debugging-port=${args.cdpPort}`], { detached: true, stdio: 'ignore', env });
     child.on('error', (e) => say(`启动 ZCode 失败：${e.message}`));
     child.unref();
     say(`已启动 ZCode：${exe}（pid=${child.pid}），等待调试端口 ${args.cdpPort}…`);

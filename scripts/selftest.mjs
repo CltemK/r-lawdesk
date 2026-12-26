@@ -945,6 +945,62 @@ try {
     assert.equal(dd.items[3].status, 'manual', '微信工具无法自动检测');
     assert.match(dd.log_file, /digest-run\.log$/, '给出运行日志路径');
   }
+  // 纯文字简报：任务只落正文（没图卡、没 caption）——当天写过 briefing_<覆盖日MMDD>fullday.txt 就算今日已出
+  const dgText = path.join(tmp, 'digest-text');
+  fs.mkdirSync(dgText, { recursive: true });
+  const body = '【昨日工作简报 · 纯文字夹具】\n■ 只有正文，没有图卡。';
+  fs.writeFileSync(path.join(dgText, `briefing_${yMMdd}fullday.txt`), body);
+  await call('lawdesk_settings', { digest_dir: dgText });
+  b = await call('board_data', {});
+  assert.equal(b.digest.today_done, true, '当天写过正文＝今日已出（不要求 caption，更不要求图卡）');
+  assert.ok(b.digest.available && !b.digest.has_png, '有内容可展示、无图卡');
+  assert.equal(b.digest.run_date, ymd(now), '跑批日＝正文的写出日');
+  assert.equal(b.digest.covers_date, ymd(yst), '覆盖日＝文件名里的日期');
+  assert.equal(b.digest.caption, '', '没有 caption 就是空，不拿别的文件顶替');
+  assert.equal(b.digest.briefing, body, '卡片全文＝正文文件');
+  // 与旧 caption 共存：前几天的 caption 还在、当天只落了正文 → 以当天这一轮为准，不被旧 caption 抢先
+  const dgMix = path.join(tmp, 'digest-text-mix');
+  fs.mkdirSync(dgMix, { recursive: true });
+  fs.writeFileSync(path.join(dgMix, `briefing_${yMMdd}fullday.txt`), '【今日正文】');
+  const oldCap = path.join(dgMix, `caption_${yMMdd}.txt`); // 文件名＝昨天＝昨天那轮的 caption
+  const ystNoon = new Date(yst.getFullYear(), yst.getMonth(), yst.getDate(), 12, 0, 0);
+  fs.writeFileSync(oldCap, '【昨天那轮的配图摘要】');
+  fs.utimesSync(oldCap, ystNoon, ystNoon);
+  await call('lawdesk_settings', { digest_dir: dgMix });
+  b = await call('board_data', {});
+  assert.equal(b.digest.today_done, true, '当天有正文就算已出，哪怕目录里还留着前几天的 caption');
+  assert.equal(b.digest.run_date, ymd(now), '取跑批日更晚的那一轮');
+  assert.equal(b.digest.covers_date, ymd(yst), '覆盖日＝今天这轮正文文件名里的日期');
+  assert.equal(b.digest.caption, '', '昨天的 caption 不安到今天头上');
+  assert.equal(b.digest.briefing, '【今日正文】', '正文＝今天这轮的文件');
+  // 自愈：当天产物已认出、state 还停在当天的 error（旧版只认图卡时落下的）→ 收口为 done，依赖自检不再报「上次生成失败」
+  const stFile = path.join(process.env.LAWDESK_HOME, 'digest-state.json');
+  fs.writeFileSync(stFile, JSON.stringify({ last_trigger: ymd(now), phase: 'error', error: '简报进程已退出但未生成今日产物' }));
+  b = await call('board_data', {});
+  assert.equal(b.digest.state.phase, 'done', '产物已认出，当天的 error 收口为 done');
+  assert.equal(b.digest.state.error, '', '错误文案一并清掉');
+  assert.equal((await call('lawdesk_doctor')).digest_deps.last_error, '', '依赖自检不再报上次生成失败');
+  fs.rmSync(stFile);
+  // 边界：跑批日看写出时间、不看文件名——昨天傍晚就写好的 briefing_<昨天日期> 不算今天跑过（否则今天不再触发）
+  const dgOld = path.join(tmp, 'digest-text-old');
+  fs.mkdirSync(dgOld, { recursive: true });
+  const oldBody = path.join(dgOld, `briefing_${yMMdd}fullday.txt`);
+  fs.writeFileSync(oldBody, '【昨天傍晚写的正文】');
+  fs.utimesSync(oldBody, ystNoon, ystNoon);
+  await call('lawdesk_settings', { digest_dir: dgOld });
+  b = await call('board_data', {});
+  assert.equal(b.digest.today_done, false, '昨天写的正文不算今天已出');
+  assert.equal(b.digest.run_date, ymd(yst), '仍认得出是昨天那一轮');
+  // 不回退：只有 caption（没有归档图卡）的那一轮照旧认——caption 当卡片正文、正文按覆盖日配对
+  const dgCap = path.join(tmp, 'digest-caption-only');
+  fs.mkdirSync(dgCap, { recursive: true });
+  fs.writeFileSync(path.join(dgCap, `caption_${runYmd.slice(4)}.txt`), '【只有配图摘要】');
+  fs.writeFileSync(path.join(dgCap, `briefing_${yMMdd}fullday.txt`), '【与摘要配套的全文】');
+  await call('lawdesk_settings', { digest_dir: dgCap });
+  b = await call('board_data', {});
+  assert.ok(b.digest.today_done && !b.digest.has_png, '当天有 caption 也算已出（v1.5.0 的认法保留）');
+  assert.equal(b.digest.caption, '【只有配图摘要】', '同一天 caption 与正文并存：卡片正文用 caption');
+  assert.equal(b.digest.briefing, '【与摘要配套的全文】', '全文按覆盖日配对');
   // 显式关闭：digest_dir 空串 → enabled=false（面板整卡隐藏）
   await call('lawdesk_settings', { digest_dir: '' });
   b = await call('board_data', {});
@@ -1194,9 +1250,62 @@ try {
   assert.deepEqual(court.hearingOf('传 票\n应 到 时 间 ：2026 年 12 月 3 日 9 时 00 分'), { date: '2026-12-03', time: '09:00', place: '' }, 'OCR 夹空格也能读');
   {
     const none = await ocr.ocrPdf(path.join(tmp, 'none.pdf'), { tools: { mineru: '', open_api: '', cloud_allowed: false } });
-    assert.match(none.error, /没有 MinerU/);
+    assert.match(none.error, /OCR 引擎均未就绪/);
     const noAuth = await ocr.ocrPdf(path.join(tmp, 'none.pdf'), { tools: { mineru: '', open_api: '/x/mineru-open-api', cloud_allowed: false } });
-    assert.equal(noAuth.needs_auth, true, '只有云端版且未授权：不调用、要求授权');
+    assert.equal(noAuth.needs_auth, true, '只有云端版且未开启云端开关：不调用、要求开启');
+    // 多引擎优先级 + PaddleOCR JSONL 解析 + 令牌脱敏 + 端到端 mock + 在线探针
+    const defCfg = await call('lawdesk_settings', {});
+    assert.equal(defCfg.ocr.paddle.model, 'PaddleOCR-VL-1.8', 'PaddleOCR 默认模型为 PaddleOCR-VL-1.8');
+    const pCfg = await call('lawdesk_settings', {
+      allow_cloud_ocr: true,
+      ocr: { primary: 'cloud_paddle', fallback: true, paddle: { token: 'pad-secret-token-9876', model: 'PaddleOCR-VL-1.8', max_pages_per_doc: 100, daily_limit: 60000 } },
+    });
+    assert.equal(pCfg.ocr.primary, 'cloud_paddle');
+    assert.equal(pCfg.ocr.paddle.token_set, true);
+    assert.equal(pCfg.ocr.paddle.token_hint, 'pad-…9876');
+    assert.equal(pCfg.ocr.paddle.token, undefined, 'getConfig 绝不回显令牌明文');
+    assert.deepEqual(ocr.parsePaddleJsonl([
+      JSON.stringify({ result: { layoutParsingResults: [{ markdown: { text: '第 一 页 合 同 正 文' } }] } }),
+      JSON.stringify({ layoutParsingResults: [{ markdown: { text: '第二页 金额 50000 元' } }] }),
+    ].join('\n')), ['第一页合同正文', '第二页金额50000元']);
+    const sampleImg = path.join(tmp, 'pad-test.png');
+    fs.writeFileSync(sampleImg, Buffer.from('fake-png-bytes'));
+    let polls = 0;
+    const mockFetch = async (url, init = {}) => {
+      if (url.endsWith('/api/v2/ocr/jobs') && init.method === 'POST') {
+        assert.match(String(init.headers?.Authorization || ''), /^bearer pad-secret-token-9876$/);
+        return new Response(JSON.stringify({ code: 0, msg: 'Success', data: { jobId: 'job-123' } }), { status: 200 });
+      }
+      if (url.endsWith('/job-123')) {
+        polls++;
+        if (polls < 2) return new Response(JSON.stringify({ code: 0, data: { state: 'running', extractProgress: { totalPages: 1, extractedPages: 0 } } }), { status: 200 });
+        return new Response(JSON.stringify({ code: 0, data: { state: 'done', resultUrl: { jsonUrl: 'https://bos.example/out.jsonl' } } }), { status: 200 });
+      }
+      if (url === 'https://bos.example/out.jsonl') {
+        return new Response(JSON.stringify({ result: { layoutParsingResults: [{ markdown: { text: '传票 应到时间：2026年12月28日9时30分 法院通知' } }] } }), { status: 200 });
+      }
+      if (url.includes('__yc_probe_nonexistent__')) {
+        return new Response(JSON.stringify({ code: 404, msg: 'job not found' }), { status: 404 });
+      }
+      return new Response('not found', { status: 404 });
+    };
+    const prRes = await ocr.ocrMarkdown(sampleImg, {
+      tools: { mineru: '', open_api: '', cloud_allowed: true, paddle_configured: true, primary: 'cloud_paddle', order: ['cloud_paddle', 'local_mineru', 'cloud_mineru'], fallback: false },
+      fetchImpl: mockFetch,
+    });
+    assert.equal(prRes.ok, true, prRes.error);
+    assert.equal(prRes.engine, 'paddle-cloud');
+    assert.match(prRes.markdown, /2026年12月28日/);
+    const probeOk = await ocr.ocrProbe({ target: 'cloud_paddle', fetchImpl: mockFetch });
+    assert.equal(probeOk.engines.cloud_paddle.ok, true);
+    const probeBad = await ocr.ocrProbe({ target: 'cloud_paddle', fetchImpl: async () => new Response(JSON.stringify({ code: 401, msg: 'invalid token' }), { status: 401 }) });
+    assert.equal(probeBad.engines.cloud_paddle.status, 'auth_error');
+    const cleared = await call('lawdesk_settings', { allow_cloud_ocr: false, ocr: { primary: 'local_mineru', paddle: { clear_token: true } } });
+    assert.equal(cleared.ocr.paddle.token_set, false);
+    // ui_prefs 支持自定义项目列与列宽持久化
+    const pc = await call('ui_prefs', { proj_cols: { item: { cols: ['name', 'items', 'cause'], widths: { name: 310, cause: 220 } } } });
+    assert.deepEqual(pc.proj_cols.item.cols, ['name', 'items', 'cause']);
+    assert.equal(pc.proj_cols.item.widths.name, 310);
   }
   {
     const ocrCalls = [];
@@ -1215,10 +1324,10 @@ try {
     // OCR 也失败：提示带上原因
     f = fake('1234');
     r = await court.courtFetch({ text: sms.replace('sdbh=s1', 'sdbh=s4') }, { ...f, pdfTextImpl: () => ({ ran: true, text: '' }), ocrImpl: async () => ({ engine: '', text: '', error: '本机没有可用的 OCR' }) });
-    assert.match(r.notes.join(), /MinerU 识别也没成：本机没有可用的 OCR/);
+    assert.match(r.notes.join(), /OCR 识别也没成：本机没有可用的 OCR/);
     f = fake('1234');
     r = await court.courtFetch({ text: sms.replace('sdbh=s1', 'sdbh=s5') }, { ...f, pdfTextImpl: () => ({ ran: true, text: '' }), ocrImpl: async () => ({ engine: '', text: '', error: '云端 OCR 尚未授权', needs_auth: true }) });
-    assert.match(r.notes.join(), /上传到 mineru\.net.*allow_cloud_ocr=true/, '云端未授权：提示先征得同意再开授权');
+    assert.match(r.notes.join(), /允许上传云端 OCR.*allow_cloud_ocr=true/, '云端未开启：提示用户到设置开启或调 allow_cloud_ocr=true');
   }
   // 真起子进程调 MinerU（假命令行脚本，非 Windows）：本机 mineru 4.x 优先；云端 mineru-open-api 未授权不调用、授权后调用
   if (process.platform !== 'win32') {
@@ -2094,7 +2203,10 @@ const inbox0Dir = () => path.join(process.env.LAWDESK_HOME, 'inbox');
   assert.equal(saved[1].label, 'DeepSeek', '名称留空用服务商名');
   const file = path.join(process.env.LAWDESK_HOME, 'ai-quota.json');
   await call('ai_quota_accounts', { accounts: saved.map((a) => ({ id: a.id, label: a.label, provider: a.provider, enabled: true })) });
-  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).accounts[0].key, 'glm-secret-abcd1234', '不带 key 回存＝保留原 Key');
+  const { decryptSecret, isEncryptedValue } = await importAbs(path.join(ROOT, 'mcp', 'lib', 'vault.mjs'));
+  const diskKey0 = JSON.parse(fs.readFileSync(file, 'utf8')).accounts[0].key;
+  assert.equal(isEncryptedValue(diskKey0), true, 'ai-quota.json 落盘 Key 须为密文');
+  assert.equal(decryptSecret(diskKey0), 'glm-secret-abcd1234', '不带 key 回存＝保留原 Key（解密一致）');
   const r1 = await callTool('ai_quota_accounts', { accounts: [{ provider: 'openai', key: 'x' }] });
   assert.equal(r1.isError, true);
   assert.match(r1.content[0].text, /不支持的服务商/);
@@ -3175,9 +3287,13 @@ const out=a[a.indexOf('-o')+1];fs.mkdirSync(path.dirname(out),{recursive:true});
       const pm = prep.prepStart(mL2.id, '', { model: 'prov-b/b-2', force: true }, deps3);
       assert.equal(pm.model, 'prov-b/b-2');
       assert.equal(pm.model_label, 'Beta / b-2');
-      const written = JSON.parse(fs.readFileSync(path.join(store.HOME, 'headless-model.json'), 'utf8'));
-      assert.equal(written.config.providerOrder[0], 'prov-b', '所选提供商排到首位');
-      assert.equal(written.config.providerConfigRules.providerRules.find((x) => x.providerId === 'prov-b').config.modelOrder[0], 'b-2', '所选模型排到首位');
+      const hmFiles = fs.readdirSync(store.HOME).filter((n) => /^headless-model-\d+-\d+\.json$/.test(n));
+      assert.ok(hmFiles.length >= 1, '已生成带进程号的临时 headless-model 配置');
+      const latestHm = hmFiles.sort().pop();
+      const written = JSON.parse(fs.readFileSync(path.join(store.HOME, latestHm), 'utf8'));
+      assert.deepEqual(written.config.providerOrder, ['prov-b'], '所选提供商最小化保留并排首位');
+      assert.equal(written.config.providerConfigRules.providerRules.length, 1, '仅保留所选提供商规则');
+      assert.equal(written.config.providerConfigRules.providerRules[0].config.modelOrder[0], 'b-2', '所选模型排到首位');
       killRun(pm.id);
     } finally {
       if (prevDataEnv === undefined) delete process.env.LAWDESK_ZCODE_DATA_DIR;
@@ -3193,7 +3309,20 @@ const out=a[a.indexOf('-o')+1];fs.mkdirSync(path.dirname(out),{recursive:true});
       assert.match(pi2.prompt, /【律所工作台 · 前置工作】[\s\S]*工作目录：[\s\S]*00_前置工作任务书\.md/);
       assert.equal(pi2.root, mL2.root);
       assert.match(fs.readFileSync(pi2.brief, 'utf8'), /对话框新开会话/);
-      fs.writeFileSync(pi2.summary_file, '# 前置工作小结\n\n完成。\n');
+      // 对话型看不到会话在不在：隔了半天还没有小结就不算进行中，免得新会话没开出来的那一轮永远挂在看板「运行中」（2026-12-26）
+      const ri2 = runs().find((r) => r.id === pi2.id);
+      assert.equal(prep.prepView(ri2, { now: Date.parse(pi2.started_at) + 11 * 3600000 }).status, 'running');
+      const aged = prep.prepView(ri2, { now: Date.parse(pi2.started_at) + 12 * 3600000 });
+      assert.equal(aged.status, 'failed');
+      assert.equal(prep.prepLabel(aged), '前置工作失败：超过 12 小时没有写出小结');
+      store.writeJsonAtomic(runsFile, { schema: 1, runs: runs().map((r) => (r.id === pi2.id ? { ...r, started_at: new Date(Date.now() - 15 * 86400000).toISOString() } : r)) });
+      assert.match(prep.prepText(aged), /前置工作失败：超过 12 小时没有写出小结[\s\S]*或重新 prep_start/, '给模型的状态如实说没完成');
+      assert.equal((await call('board_data', {})).prep.runs.some((x) => x.id === pi2.id), false, '失败超过 14 天的不再带到看板');
+      // 同一项目再开一轮：旧的没写出小结的对话型记录被顶掉，只留最新一条（对话型不受「已经跑过一轮」限制，不顶掉就点一次挂一条）
+      const pi3 = prep.prepStart(mL2.id, '', { focus: '再跑一轮', tier: 'standard', mode: 'interactive', force: true });
+      assert.deepEqual(runs().filter((r) => r.mode === 'interactive').map((r) => r.id), [pi3.id], '旧的未完成对话型记录被顶掉');
+      assert.equal((await call('board_data', {})).prep.runs.some((x) => x.id === pi3.id && x.status === 'running'), true, '新一轮照常带出');
+      fs.writeFileSync(pi3.summary_file, '# 前置工作小结\n\n完成。\n');
       assert.equal((await call('prep_status', { project: mL2.id })).status, 'done');
     } finally {
       store.setConfig({ draft_guard_ok: prevGuard });

@@ -46,6 +46,7 @@ function makeId(prefix, seed) {
 function initSchema(db) {
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 3000;
     PRAGMA foreign_keys = ON;
 
     CREATE TABLE IF NOT EXISTS bid_notices (

@@ -130,10 +130,25 @@ export function listHeadlessModels(dataDir) {
   }
 }
 
-/** 个人 provider 配置副本（CLI 取「排第一」的模型＝桌面端当前默认；传 model 时把所选模型排到首位）。读不到写空壳，CLI 走默认模型。 */
+/** 清理超过 10 分钟的历史临时 headless-model-*.json，防明文 apiKey 长期残留磁盘。 */
+function sweepStaleHeadlessConfigs() {
+  try {
+    const now = Date.now();
+    for (const f of fs.readdirSync(HOME)) {
+      if (!/^headless-model-\d+-\d+\.json$/.test(f)) continue;
+      const fp = path.join(HOME, f);
+      try {
+        if (now - fs.statSync(fp).mtimeMs > 10 * 60 * 1000) fs.rmSync(fp, { force: true });
+      } catch { /* */ }
+    }
+  } catch { /* */ }
+}
+
+/** 个人 provider 配置副本（写入 0600 临时文件，最小化只保留所选 provider，子进程退出即删）。 */
 function personalProviderConfig(dataDir, model = null) {
-  const out = path.join(HOME, 'headless-model.json');
   fs.mkdirSync(HOME, { recursive: true });
+  sweepStaleHeadlessConfigs();
+  const out = path.join(HOME, `headless-model-${process.pid}-${Date.now()}.json`);
   const sel = parseModelRef(model);
   try {
     const raw = fs.readFileSync(path.join(dataDir, 'v2', 'provider_config.json'), 'utf8');
@@ -145,15 +160,16 @@ function personalProviderConfig(dataDir, model = null) {
       if (rule) {
         rule.config = { ...(rule.config || {}) };
         rule.config.modelOrder = [sel.modelId, ...(Array.isArray(rule.config.modelOrder) ? rule.config.modelOrder : []).filter((m) => m !== sel.modelId)];
-        c.providerOrder = [sel.providerId, ...(Array.isArray(c.providerOrder) ? c.providerOrder : []).filter((p) => p !== sel.providerId)];
-        fs.writeFileSync(out, JSON.stringify(cfg), 'utf8');
+        c.providerConfigRules = { ...(c.providerConfigRules || {}), providerRules: [rule] };
+        c.providerOrder = [sel.providerId];
+        fs.writeFileSync(out, JSON.stringify(cfg), { encoding: 'utf8', mode: 0o600 });
         return { file: out, applied: { providerId: sel.providerId, providerName: rule.providerName || sel.providerId, modelId: sel.modelId } };
       }
     }
-    fs.writeFileSync(out, raw, 'utf8');
+    fs.writeFileSync(out, raw, { encoding: 'utf8', mode: 0o600 });
     return { file: out, applied: null };
   } catch {
-    fs.writeFileSync(out, JSON.stringify({ schemaVersion: 1, config: {} }), 'utf8');
+    fs.writeFileSync(out, JSON.stringify({ schemaVersion: 1, config: {} }), { encoding: 'utf8', mode: 0o600 });
     return { file: out, applied: null };
   }
 }
@@ -188,6 +204,7 @@ export function startHeadless({ prompt, cwd, model = null, extraEnv = {}, logNam
   fs.writeSync(fd, `\n===== ${new Date().toISOString()} 无头会话 cwd=${cwd}${modelNote} =====\n${builtin ? '' : '（没找到 zcode-builtin.json，CLI 可能报「无法定位 Built-in Provider Config」）\n'}`);
   try {
     const child = spawnImpl(process.execPath, [cli.cjs, '--prompt', prompt, '--cwd', cwd, '--mode', 'yolo', '--json'], { cwd, detached: true, stdio: ['ignore', fd, fd], windowsHide: true, env });
+    child.on?.('exit', () => { try { fs.rmSync(pCfg.file, { force: true }); } catch { /* */ } });
     child.unref?.();
     return { ok: true, pid: child.pid || null, log, ...(pCfg.applied ? { model: pCfg.applied } : {}) };
   } catch (e) {

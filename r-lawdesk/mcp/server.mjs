@@ -9,6 +9,7 @@
 // - 协议：stdio 上的 MCP（JSON-RPC 2.0，按行分隔），手写实现，只依赖 Node 标准库。
 
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +31,7 @@ import { draftStart, draftView } from './lib/draft.mjs';
 import { workflowBrief } from './lib/brief.mjs';
 import { draftLabel } from './lib/draft-state.mjs';
 import { materialJobText, materialProgress, materialScan, materialScanText, materialsSummary, materialUpdate } from './lib/materials.mjs';
+import { ocrProbe } from './lib/ocr.mjs';
 import { prepBoard, prepLatest, prepStart, prepStatus, prepText, prepView } from './lib/prep.mjs';
 import { replyContext, replyPreview, replySend, signaturePreview, styleCheck } from './lib/reply.mjs';
 // 微信疑似任务（lib/wechat.mjs）2026-11-27 用户决定冻结：语音、电话等上下文不在微信里，AI 难以判断是否需要承办；工具不注册，代码与模块级自检保留
@@ -47,11 +49,13 @@ import { checkPdfEncrypted, extractDocxImages, extractQrHints, materialFingerpri
 import { courierAdd, courierDelete, courierList, courierUpdate } from './lib/courier.mjs';
 import { getChecklist, listChecklists, searchChecklists } from './lib/checklists.mjs';
 
-const SERVER_INFO = { name: 'r-lawdesk', version: '1.5.0' };
+const SERVER_INFO = { name: 'r-lawdesk', version: '1.5.1' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BOARD_URI = 'ui://r-lawdesk/board.html';
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const APP_ONLY = { ui: { visibility: ['app'] } };
+const APP_CALL_TOKEN = crypto.randomBytes(16).toString('hex');
+const DANGEROUS_OPEN_EXTS = new Set(['.exe', '.bat', '.cmd', '.ps1', '.psm1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.hta', '.lnk', '.url', '.msi', '.msp', '.scr', '.com', '.pif', '.reg', '.cpl', '.jar', '.chm']);
 
 const CAT_ENUM = ['litigation', 'counsel', 'special', 'other', '诉讼', '仲裁', '顾问', '常法', '专项', '其他'];
 const STATUS_ENUM = ['active', 'paused', 'closed', '在办', '暂停', '结案'];
@@ -89,7 +93,29 @@ const TOOLS = [
       properties: {
         library_root: S('案件库根目录（绝对路径），不存在会自动创建'),
         check_update: { type: 'boolean', description: '是否检查新版本（只向 GitHub 查询发布仓库的版本号，不发送任何案件或身份信息）：true（默认）/ false 关闭' },
-        allow_cloud_ocr: { type: 'boolean', description: '允许云端 OCR（MinerU 云端 API，原件会上传 mineru.net＝材料外发）一次授权长期有效：false（默认）= 云端识别前先向用户说明「云端识别＝材料外发」并征得同意；true = 已授权，不再逐次询问。只在用户当次明确同意后设 true。本机 mineru CLI 解析不上传数据、不算外发，不受此开关限制' },
+        allow_cloud_ocr: { type: 'boolean', description: '允许上传至云端 OCR（PaddleOCR / MinerU 云端）：true = 直接上传识别不再逐次询问；false = 仅使用本地 MinerU' },
+        ocr: {
+          type: 'object',
+          description: 'OCR 三引擎配置（cloud_paddle / cloud_mineru / local_mineru）：primary 优先引擎、fallback 是否自动回退、order 优先级数组、paddle 飞桨云端参数（token 只写不回显）',
+          properties: {
+            primary: S('优先 OCR 引擎', { enum: ['cloud_paddle', 'cloud_mineru', 'local_mineru'] }),
+            fallback: { type: 'boolean' },
+            order: { type: 'array', items: S('引擎 ID') },
+            paddle: {
+              type: 'object',
+              properties: {
+                model: S('模型名，默认 PaddleOCR-VL-1.8'),
+                token: S('飞桨星河社区 Access Token（只写不回显）'),
+                clear_token: { type: 'boolean' },
+                max_pages_per_doc: { type: 'number' },
+                daily_limit: { type: 'number' },
+                use_orientation: { type: 'boolean' },
+                use_unwarping: { type: 'boolean' },
+                use_chart: { type: 'boolean' },
+              },
+            },
+          },
+        },
         digest_dir: S('「每日简报」产物目录（绝对路径，只登记不创建）；设置后启用首页简报卡与每日首开触发；空字符串或未设置＝不启用'),
         wechat_tool_dir: S('「每日简报」用的微信记录读取工具（wechat-decrypt 类）所在目录（绝对路径，只登记不创建）；填了自检优先看这里，空字符串＝改回自动查找'),
         category_dirs: {
@@ -110,9 +136,9 @@ const TOOLS = [
         },
         mail: {
           type: 'object',
-          description: '收件邮箱（mail_fetch 用 himalaya 读）：account 账号名（空＝himalaya 默认账号，即每日简报那个）、mailbox 文件夹（默认 INBOX）、since_days 首次收取回看天数（默认 3）、auto_minutes 自动收取间隔（默认 15，0＝关）、bridge_start 本地桥启动命令（himalaya 的 imap.server 指向本机前置服务才填）、signature 回信署名（定稿回信正文末尾自动带上）',
+          description: '收件邮箱（mail_fetch 用 himalaya 读）：account 账号名（空＝himalaya 默认账号，即每日简报那个）、mailbox 文件夹（默认 INBOX）、since_days 首次收取回看天数（默认 3）、auto_minutes 自动收取间隔（默认 15，0＝关）、signature 回信署名（定稿回信正文末尾自动带上）。本地桥启动命令仅限工作台「设置」面板修改。',
           properties: {
-            account: S('himalaya 账号名'), mailbox: S('文件夹'), since_days: { type: 'number', description: '1–60' }, auto_minutes: { type: 'number', description: '自动收取间隔（分钟）：0＝关，5–1440，默认 15；ZCode 开着时由插件定时收，须先手动收过一次' }, bridge_start: S('本地桥启动命令（TLS 桥一类前置服务；「测试连接」探不到端口时按它拉起一次）；空字符串＝清除'),
+            account: S('himalaya 账号名'), mailbox: S('文件夹'), since_days: { type: 'number', description: '1–60' }, auto_minutes: { type: 'number', description: '自动收取间隔（分钟）：0＝关，5–1440，默认 15；ZCode 开着时由插件定时收，须先手动收过一次' },
             signature: {
               type: 'object', description: '回信署名（定稿回信末尾的署名块，可带律所 logo），各项空字符串＝清除；姓名留空时用默认承办律师',
               properties: { name: S('姓名'), title: S('职务，如：律师 / 合伙人'), firm: S('律所'), phone: S('电话'), email: S('邮箱'), address: S('地址'), extra: S('补充行（最多 5 行，如网址、执业证号）'), logo: S('logo 图片绝对路径（PNG/JPG/GIF，200KB 内，会复制进工作台）；空字符串＝去掉'), logo_data: S('面板上传用：图片的 data: 地址') },
@@ -227,6 +253,22 @@ const TOOLS = [
           description: '面板上次位置：{ view: home|cat|proj|item, cat, projId, itemRel, at }；只存视图与项目/事项标识',
           properties: { view: S('home / cat / proj / item'), cat: S('分类 key'), catTab: S('projects / intake'), projId: S('项目 id'), itemRel: S('事项相对路径'), at: { type: 'number', description: '记录时间（毫秒时间戳）' } },
         },
+        proj_cols: {
+          type: 'object',
+          description: '项目列表自定义列与列宽配置（按视图 litigation / item / all 存列顺序、隐藏项与宽度像素）',
+        },
+      },
+    },
+    _meta: APP_ONLY,
+  },
+  {
+    name: 'ocr_probe',
+    description: '检测三种 OCR 引擎（云端 PaddleOCR / 云端 MinerU / 本地 MinerU）的当前可用状态；live_test=true 时对 PaddleOCR 发 1 张测试图实测完整链路（设置页专用）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: S('检测目标：all / cloud_paddle / cloud_mineru / local_mineru', { enum: ['all', 'cloud_paddle', 'cloud_mineru', 'local_mineru'] }),
+        live_test: { type: 'boolean' },
       },
     },
     _meta: APP_ONLY,
@@ -916,8 +958,8 @@ const TOOLS = [
   },
   {
     name: 'kb_status',
-    description: '检查本地 Obsidian LLM Wiki 知识库（默认 D:\\LawDeskKB\\012_知识库）挂载与索引状态（严格只读）。',
-    inputSchema: { type: 'object', properties: { kbRoot: S('可选：覆盖知识库目录') } },
+    description: '检查本地 Obsidian LLM Wiki 知识库挂载与索引状态（严格只读，路径由系统设置 kb_root 控制）。',
+    inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'kb_index',
@@ -925,7 +967,6 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        kbRoot: S('可选：覆盖知识库目录'),
         force: { type: 'boolean', description: 'true＝全量重建' },
       },
     },
@@ -941,7 +982,6 @@ const TOOLS = [
         tag: S('单个标签过滤'),
         tags: { type: 'array', items: { type: 'string' }, description: '标签数组过滤' },
         limit: { type: 'number', description: '最多返回条数（默认 10）' },
-        kbRoot: S('可选：覆盖知识库目录'),
       },
     },
   },
@@ -954,7 +994,6 @@ const TOOLS = [
         path: S('相对路径或标题（与 target 等价）'),
         target: S('相对路径或标题'),
         maxChars: { type: 'number', description: '最大返回字数（默认 16000）' },
-        kbRoot: S('可选：覆盖知识库目录'),
       },
     },
   },
@@ -973,7 +1012,6 @@ const TOOLS = [
         sources: { type: 'array', items: { type: 'string' } },
         related: { type: 'array', items: { type: 'string' } },
         overwrite: { type: 'boolean' },
-        kbRoot: S('可选：覆盖知识库目录'),
       },
       required: ['title', 'content'],
     },
@@ -1592,7 +1630,11 @@ function mailFetchText(r) {
 
 // ---------------------------------------------------------------- 工具实现
 
-async function handleCall(name, args = {}) {
+async function handleCall(name, args = {}, { caller = 'app' } = {}) {
+  const toolDef = TOOLS.find((t) => t.name === name);
+  if (caller === 'model' && Array.isArray(toolDef?._meta?.ui?.visibility) && !toolDef._meta.ui.visibility.includes('model')) {
+    throw new store.UserError(`安全限制：工具 ${name} 仅供工作台面板内部调用`);
+  }
   switch (name) {
     case 'lawdesk_board': {
       const data = boardData({ category: args.category, status: args.status });
@@ -1610,7 +1652,15 @@ async function handleCall(name, args = {}) {
     case 'board_data':
       return ok('ok', boardData(args));
     case 'lawdesk_settings': {
-      const has = args.library_root !== undefined || args.default_lawyer !== undefined || args.category_dirs !== undefined || args.allow_cloud_ocr !== undefined || args.digest_dir !== undefined || args.wechat_tool_dir !== undefined || args.check_update !== undefined || args.court_verify !== undefined || args.mail !== undefined || args.feishu !== undefined || args.feishu_calendar !== undefined || args.kb_root !== undefined || args.bid_radar !== undefined || args.tool_profile !== undefined;
+      if (caller === 'model') {
+        if (args.mail?.bridge_start !== undefined) {
+          throw new store.UserError('安全限制：本地邮件桥启动命令（mail.bridge_start）仅允许在工作台「设置」面板中修改');
+        }
+        if (args.ocr?.paddle?.endpoint !== undefined) {
+          throw new store.UserError('安全限制：云端 OCR 接口地址仅允许在工作台「设置」面板中修改');
+        }
+      }
+      const has = args.library_root !== undefined || args.default_lawyer !== undefined || args.category_dirs !== undefined || args.allow_cloud_ocr !== undefined || args.ocr !== undefined || args.digest_dir !== undefined || args.wechat_tool_dir !== undefined || args.check_update !== undefined || args.court_verify !== undefined || args.mail !== undefined || args.feishu !== undefined || args.feishu_calendar !== undefined || args.kb_root !== undefined || args.bid_radar !== undefined || args.tool_profile !== undefined;
       const cfg = has ? store.setConfig(args) : store.getConfig();
       if (args.tool_profile !== undefined) {
         memOverrides.on.clear();
@@ -1620,8 +1670,10 @@ async function handleCall(name, args = {}) {
       const dirs = CATEGORIES
         .map((c) => `  ${c.label}：${cfg.category_dirs?.[c.key] || `${cfg.library_root || '（未设置库根）'}\\${c.folder}（默认）`}`).join('\n');
       const digestDir = cfg.digest_dir ? cfg.digest_dir : cfg.digest_dir === '' ? '（已关闭）' : '（未设置——在面板设置页填写产物目录并保存后启用）';
+      const ocrLabel = { cloud_paddle: '云端 PaddleOCR', cloud_mineru: '云端 MinerU', local_mineru: '本地 MinerU' };
+      const ocrInfo = cfg.ocr || {};
       return ok(
-        `案件库根目录：${cfg.library_root || '（未设置）'}${cfg.library_root_source === 'env' ? '（来自环境变量 LAWDESK_LIBRARY_ROOT）' : ''}\n四类项目文件夹：\n${dirs}\n默认承办律师：${cfg.default_lawyer || '（未设置）'}\n模型侧工具档位：${cfg.tool_profile || 'standard'}${cfg.tool_profile_source === 'env' ? '（来自环境变量 LAWDESK_TOOL_PROFILE）' : ''}\n云端 OCR（MinerU 云端 API；本机 mineru CLI 解析不上传数据，不受此开关限制）：${cfg.allow_cloud_ocr ? '已授权（云端识别不再逐次询问）' : '未授权（云端识别前先征得同意；本机 mineru CLI 可直接用）'}\n昨日简报产物目录：${digestDir}\n法院送达核验：${cfg.court_verify.set ? `已设置（${cfg.court_verify.type === 'zjhm' ? '证件号' : '手机号'}后四位）` : '未设置'}\n收件邮箱：${cfg.mail.account || 'himalaya 默认账号'} / ${cfg.mail.mailbox}，首次回看 ${cfg.mail.since_days} 天，自动收取${cfg.mail.auto_minutes ? `每 ${cfg.mail.auto_minutes} 分钟（ZCode 开着时；须先手动收过一次）` : '已关'}\n回信署名：${[cfg.mail.signature.name || cfg.default_lawyer, cfg.mail.signature.title, cfg.mail.signature.firm, cfg.mail.signature.phone, cfg.mail.signature.email].filter(Boolean).join(' / ') || '（未设置）'}${cfg.mail.signature.logo ? '，带 logo' : ''}\n飞书 12368 短信群：${cfg.feishu.enabled ? (cfg.feishu.app_id && cfg.feishu.app_secret_set ? `已配置（App ID ${cfg.feishu.app_id}${cfg.feishu.chat_id ? `，群 ${cfg.feishu.chat_id}` : '，群 id 未填'}${cfg.feishu.config_path ? `；另有凭证文件 ${cfg.feishu.config_path}（直接凭证优先）` : ''}）` : cfg.feishu.config_path ? `已配置（凭证文件 ${cfg.feishu.config_path}${cfg.feishu.chat_id ? `，群 ${cfg.feishu.chat_id}` : ''}）` : '未配置（在设置 → 收件里填 App ID 和 App Secret，或用 lawdesk_settings 的 feishu 写入）') : '已停用'}`,
+        `案件库根目录：${cfg.library_root || '（未设置）'}${cfg.library_root_source === 'env' ? '（来自环境变量 LAWDESK_LIBRARY_ROOT）' : ''}\n四类项目文件夹：\n${dirs}\n默认承办律师：${cfg.default_lawyer || '（未设置）'}\n模型侧工具档位：${cfg.tool_profile || 'standard'}${cfg.tool_profile_source === 'env' ? '（来自环境变量 LAWDESK_TOOL_PROFILE）' : ''}\n文档识别（OCR）：优先 ${ocrLabel[ocrInfo.primary] || ocrInfo.primary || '本地 MinerU'}，允许云端上传：${cfg.allow_cloud_ocr ? '已开启' : '未开启'}，自动回退：${ocrInfo.fallback !== false ? '开' : '关'}，PaddleOCR 令牌：${ocrInfo.paddle?.token_set ? `已配置（${ocrInfo.paddle.token_hint}）` : '未配置'}\n昨日简报产物目录：${digestDir}\n法院送达核验：${cfg.court_verify.set ? `已设置（${cfg.court_verify.type === 'zjhm' ? '证件号' : '手机号'}后四位）` : '未设置'}\n收件邮箱：${cfg.mail.account || 'himalaya 默认账号'} / ${cfg.mail.mailbox}，首次回看 ${cfg.mail.since_days} 天，自动收取${cfg.mail.auto_minutes ? `每 ${cfg.mail.auto_minutes} 分钟（ZCode 开着时；须先手动收过一次）` : '已关'}\n回信署名：${[cfg.mail.signature.name || cfg.default_lawyer, cfg.mail.signature.title, cfg.mail.signature.firm, cfg.mail.signature.phone, cfg.mail.signature.email].filter(Boolean).join(' / ') || '（未设置）'}${cfg.mail.signature.logo ? '，带 logo' : ''}\n飞书 12368 短信群：${cfg.feishu.enabled ? (cfg.feishu.app_id && cfg.feishu.app_secret_set ? `已配置（App ID ${cfg.feishu.app_id}${cfg.feishu.chat_id ? `，群 ${cfg.feishu.chat_id}` : '，群 id 未填'}${cfg.feishu.config_path ? `；另有凭证文件 ${cfg.feishu.config_path}（直接凭证优先）` : ''}）` : cfg.feishu.config_path ? `已配置（凭证文件 ${cfg.feishu.config_path}${cfg.feishu.chat_id ? `，群 ${cfg.feishu.chat_id}` : ''}）` : '未配置（在设置 → 收件里填 App ID 和 App Secret，或用 lawdesk_settings 的 feishu 写入）') : '已停用'}`,
         cfg,
       );
     }
@@ -1642,8 +1694,14 @@ async function handleCall(name, args = {}) {
       depLines.push('', '每日简报依赖：', ...d.digest_deps.items.map((i) => `  【${dtag[i.status]}】${i.title}：${i.detail}${i.tech ? `；${i.tech}` : ''}${i.fix ? `（${i.fix}）` : ''}`));
       if (d.digest_deps.last_error) depLines.push(`  上次触发失败：${d.digest_deps.last_error}（日志 ${d.digest_deps.log_file}）`);
       const mu = d.mineru || {};
-      depLines.push('', '文档识别（MinerU）：', `  技能：${mu.skill ? `已装（${mu.skill.scope}）` : '未装'}；云端客户端 mineru-open-api：${mu.cli || '未装'}；本机解析 mineru：${mu.local || '未装'}；云端 token：${mu.token ? '已配置' : '未配置'}`);
-      if (!mu.ready) depLines.push('  建议：安装 MinerU 技能与 mineru-open-api（npm install -g mineru-open-api），或本机安装 mineru（pip install -U "mineru[all]"）——扫描件、图片才能识别成文字。');
+      const oc = d.ocr || {};
+      const oe = oc.engines || {};
+      depLines.push('', '文档识别（三引擎 OCR）：',
+        `  优先：${oe[oc.primary]?.label || oc.primary || '—'}；允许云端上传：${oc.cloud_allowed ? '已开启' : '未开启'}；自动回退：${oc.fallback !== false ? '开' : '关'}`,
+        `  1. 云端 PaddleOCR：${oe.cloud_paddle?.reason || '—'}`,
+        `  2. 云端 MinerU：${oe.cloud_mineru?.reason || '—'}（技能：${mu.skill ? `已装/${mu.skill.scope}` : '未装'}）`,
+        `  3. 本地 MinerU：${oe.local_mineru?.reason || '—'}`);
+      if (!oc.ready && !mu.ready) depLines.push('  建议：在 设置 → 文档识别 配置云端 PaddleOCR 令牌、云端 MinerU 或本地 MinerU——扫描件、图片才能识别成文字。');
       if (!d.issues.length) return ok([`已检查 ${d.skills.length} 个技能，未发现与工作台冲突的地方。`, ...depLines].join('\n'), d);
       const tag = { conflict: '冲突', warn: '注意', info: '提示' };
       const lines = [`已检查 ${d.skills.length} 个技能：冲突 ${d.counts.conflict}、注意 ${d.counts.warn}、提示 ${d.counts.info}。`];
@@ -1666,39 +1724,60 @@ async function handleCall(name, args = {}) {
       return ok(`${accounts.length} 个账号`, { accounts, providers: QUOTA_PROVIDERS });
     }
     case 'ui_prefs': {
-      // 与界面增强辅助服务共用 <HOME>/ui.json（helper 每次请求现读，改了立即生效；同时持久化面板外观偏好，
-      // 供 Antigravity 等隔离 origin iframe 宿主重载时恢复，并与 ZCode 共享同一套偏好）
+      // 与界面增强辅助服务共用 <HOME>/ui.json（withFileLock 防并发覆盖字段）
       const file = path.join(store.HOME, 'ui.json');
-      const cur = store.readJson(file, {}) || {};
-      const panel = (cur.panel && typeof cur.panel === 'object') ? { ...cur.panel } : {};
-      let dirty = false;
-      if (typeof args.stats_bar === 'boolean') { cur.statsBar = args.stats_bar; dirty = true; }
-      if (['atlas', 'minimal'].includes(args.style)) { panel.style = args.style; dirty = true; }
-      if (['auto', 'light', 'dark'].includes(args.theme)) { panel.theme = args.theme; dirty = true; }
-      if (['full', 'reduce', 'system'].includes(args.motion)) { panel.motion = args.motion; dirty = true; }
-      if (Number.isFinite(Number(args.soon_days)) && Number(args.soon_days) >= 1 && Number(args.soon_days) <= 60) {
-        panel.soonDays = Math.round(Number(args.soon_days));
-        dirty = true;
-      }
-      if (['strip', 'axis', 'cluster'].includes(args.tl_style)) { panel.tlStyle = args.tl_style; dirty = true; }
-      if (typeof args.quota_card === 'boolean') { panel.quotaCard = args.quota_card; dirty = true; }
-      // 面板上次位置（2026-12-09）：切到会话再回工作台时接着用。只收视图与项目/事项标识，长度设限，不落材料内容
-      if (args.last_location && typeof args.last_location === 'object') {
-        const l = args.last_location;
-        panel.last_location = {
-          view: ['home', 'cat', 'proj', 'item'].includes(l.view) ? l.view : 'home',
-          cat: CATEGORIES.some((c) => c.key === l.cat) ? l.cat : '',
-          projId: String(l.projId || '').slice(0, 80),
-          itemRel: String(l.itemRel || '').replace(/\\/g, '/').slice(0, 200),
-          at: Number(l.at) || Date.now(),
-        };
-        dirty = true;
-      }
-      if (dirty) {
-        cur.panel = panel;
-        fs.mkdirSync(store.HOME, { recursive: true });
-        store.writeJsonAtomic(file, cur);
-      }
+      const cur = store.withFileLock(file, () => {
+        const nextCur = store.readJsonStrict(file) || {};
+        const panel = (nextCur.panel && typeof nextCur.panel === 'object') ? { ...nextCur.panel } : {};
+        let dirty = false;
+        if (typeof args.stats_bar === 'boolean') { nextCur.statsBar = args.stats_bar; dirty = true; }
+        if (['atlas', 'minimal'].includes(args.style)) { panel.style = args.style; dirty = true; }
+        if (['auto', 'light', 'dark'].includes(args.theme)) { panel.theme = args.theme; dirty = true; }
+        if (['full', 'reduce', 'system'].includes(args.motion)) { panel.motion = args.motion; dirty = true; }
+        if (Number.isFinite(Number(args.soon_days)) && Number(args.soon_days) >= 1 && Number(args.soon_days) <= 60) {
+          panel.soonDays = Math.round(Number(args.soon_days));
+          dirty = true;
+        }
+        if (['strip', 'axis', 'cluster'].includes(args.tl_style)) { panel.tlStyle = args.tl_style; dirty = true; }
+        if (typeof args.quota_card === 'boolean') { panel.quotaCard = args.quota_card; dirty = true; }
+        // 面板上次位置（2026-12-09）：切到会话再回工作台时接着用。只收视图与项目/事项标识，长度设限，不落材料内容
+        if (args.last_location && typeof args.last_location === 'object') {
+          const l = args.last_location;
+          panel.last_location = {
+            view: ['home', 'cat', 'proj', 'item'].includes(l.view) ? l.view : 'home',
+            cat: CATEGORIES.some((c) => c.key === l.cat) ? l.cat : '',
+            projId: String(l.projId || '').slice(0, 80),
+            itemRel: String(l.itemRel || '').replace(/\\/g, '/').slice(0, 200),
+            at: Number(l.at) || Date.now(),
+          };
+          dirty = true;
+        }
+        if (args.proj_cols && typeof args.proj_cols === 'object' && !Array.isArray(args.proj_cols)) {
+          const clean = {};
+          for (const prof of ['litigation', 'item', 'all']) {
+            const entry = args.proj_cols[prof];
+            if (!entry || typeof entry !== 'object') continue;
+            const cols = Array.isArray(entry.cols) ? [...new Set(entry.cols.map((x) => String(x || '').slice(0, 32)).filter(Boolean))].slice(0, 20) : [];
+            const widths = {};
+            if (entry.widths && typeof entry.widths === 'object') {
+              for (const [k, v] of Object.entries(entry.widths)) {
+                const n = Math.round(Number(v));
+                if (/^[a-z_]{1,32}$/.test(k) && Number.isFinite(n) && n >= 56 && n <= 800) widths[k] = n;
+              }
+            }
+            if (cols.length || Object.keys(widths).length) clean[prof] = { cols, widths };
+          }
+          panel.projCols = clean;
+          dirty = true;
+        }
+        if (dirty) {
+          nextCur.panel = panel;
+          fs.mkdirSync(store.HOME, { recursive: true });
+          store.writeJsonAtomic(file, nextCur);
+        }
+        return { ...nextCur, panel };
+      });
+      const panel = cur.panel || {};
       const r = {
         stats_bar: cur.statsBar !== false,
         style: panel.style === 'minimal' ? 'minimal' : 'atlas',
@@ -1709,16 +1788,21 @@ async function handleCall(name, args = {}) {
         quota_card: panel.quotaCard !== false,
         panel_saved: Boolean(cur.panel && Object.keys(cur.panel).length),
         last_location: panel.last_location || null,
+        proj_cols: panel.projCols || null,
       };
       return ok(`界面偏好：风格 ${r.style}、主题 ${r.theme}、会话统计条 ${r.stats_bar ? '开' : '关'}`, r);
+    }
+    case 'ocr_probe': {
+      const r = await ocrProbe({ target: args.target || 'all', liveTest: args.live_test === true });
+      return ok('OCR 状态检测完成', r);
     }
     case 'ui_reveal': {
       const target = String(args.path || '').trim();
       if (!target || !path.isAbsolute(target)) throw new store.UserError('路径无效');
-      const resolved = path.resolve(target);
+      const resolved = store.resolveRealPath(target);
       const cfg = store.getConfig();
       const allowedRoots = [cfg.library_root, ...Object.values(cfg.category_dirs || {}), digestDir()]
-        .filter(Boolean).map((r) => path.resolve(r));
+        .filter(Boolean).map((r) => store.resolveRealPath(r));
       const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
       const resCmp = cmp(resolved);
       const okRoot = allowedRoots.some((r) => {
@@ -1729,6 +1813,9 @@ async function handleCall(name, args = {}) {
       if (!fs.existsSync(resolved)) throw new store.UserError(`路径不存在：${resolved}`);
       const isDir = fs.statSync(resolved).isDirectory();
       const openDefault = args.open === true && !isDir;
+      if (openDefault && DANGEROUS_OPEN_EXTS.has(path.extname(resolved).toLowerCase())) {
+        throw new store.UserError('安全限制：不允许直接运行可执行或脚本文件，请仅在文件夹中定位查看');
+      }
       let bin, spawnArgs;
       if (process.platform === 'win32') {
         bin = 'explorer.exe';
@@ -2162,7 +2249,8 @@ async function handleCall(name, args = {}) {
     }
     // ---- v1.5–v1.8 升级工具实现 ----
     case 'contract_host_check': {
-      const r = checkContract({ text: args.text, filePath: args.filePath, attachments: args.attachments });
+      const safeFile = args.filePath ? store.assertSafeReadPath(args.filePath, { label: '合同文件' }) : undefined;
+      const r = checkContract({ text: args.text, filePath: safeFile, attachments: args.attachments });
       return ok(
         r.ok
           ? `合同确定性硬核验通过（检查 ${r.summary.checksRun.length} 项，0 处硬错误）`
@@ -2171,10 +2259,12 @@ async function handleCall(name, args = {}) {
       );
     }
     case 'delivery_check': {
+      const safeFiles = Array.isArray(args.files) ? args.files.map((f) => store.assertSafeReadPath(f, { label: '交付文件' })) : [];
+      const safeMatterDir = args.matterDir ? store.assertSafeReadPath(args.matterDir, { label: '案卷目录' }) : undefined;
       const r = runDeliveryCheck({
-        files: args.files || [],
+        files: safeFiles,
         expectedSnippets: args.expectedSnippets,
-        matterDir: args.matterDir,
+        matterDir: safeMatterDir,
         text: args.text,
       });
       return ok(
@@ -2188,7 +2278,7 @@ async function handleCall(name, args = {}) {
       let rawText = args.text;
       let sourceFile = '';
       if (!rawText && args.filePath) {
-        const fp = path.resolve(String(args.filePath));
+        const fp = store.assertSafeReadPath(args.filePath, { label: '待脱敏文件' });
         if (!fs.existsSync(fp)) throw new store.UserError(`文件不存在：${fp}`);
         sourceFile = fp;
         if (/\.docx$/i.test(fp)) {
@@ -2259,11 +2349,11 @@ async function handleCall(name, args = {}) {
       );
     }
     case 'kb_status': {
-      const r = kbStatus({ kbRoot: args.kbRoot });
+      const r = kbStatus({});
       return ok(`本地知识库（${r.kbRoot}）：${r.ok ? `共 ${r.wikiPageCount} 篇 wiki 页，已索引 ${r.indexedCount} 篇` : '目录未就绪'}`, r);
     }
     case 'kb_index': {
-      const r = kbIndex({ kbRoot: args.kbRoot, force: args.force === true });
+      const r = kbIndex({ force: args.force === true });
       return ok(
         r.ok ? `知识库索引完成：共 ${r.total} 篇（新增 ${r.added}、更新 ${r.updated}、跳过 ${r.skipped}、移除 ${r.removed}，耗时 ${r.durationMs}ms）` : `索引失败：${r.error}`,
         { ...r, indexed: r.total },
@@ -2271,7 +2361,7 @@ async function handleCall(name, args = {}) {
     }
     case 'kb_search': {
       const tags = Array.isArray(args.tags) ? args.tags : (args.tag ? [args.tag] : []);
-      const kbRoot = resolveKbRoot(args.kbRoot);
+      const kbRoot = resolveKbRoot();
       const r = kbSearch({
         kbRoot,
         query: args.query || '',
@@ -2287,7 +2377,7 @@ async function handleCall(name, args = {}) {
     }
     case 'kb_read': {
       const target = args.target || args.path || '';
-      const r = kbRead({ kbRoot: args.kbRoot, target, maxChars: args.maxChars });
+      const r = kbRead({ target, maxChars: args.maxChars });
       if (!r.ok) return fail(r.error || `读取知识页失败：${target}`);
       const parts = String(r.relPath || '').split('/');
       const category = parts.length >= 3 ? parts[1] : 'wiki';
@@ -2306,7 +2396,6 @@ async function handleCall(name, args = {}) {
     }
     case 'kb_capture': {
       const r = kbCapture({
-        kbRoot: args.kbRoot,
         title: args.title,
         content: args.content,
         summary: args.summary,
@@ -2319,30 +2408,32 @@ async function handleCall(name, args = {}) {
       return ok(`已沉淀写入本地知识库：${r.relPath}（index.md=${r.indexUpdated ? '已更新' : '不变'}，log.md=${r.logUpdated ? '已更新' : '不变'}）`, r);
     }
     case 'visual_render_timeline': {
-      const html = renderCaseTimelineHtml(args, { outputPath: args.outputPath });
+      const safeOut = args.outputPath ? store.assertSafeWritePath(args.outputPath, { label: '时间轴输出路径', allowedExts: ['.html', '.htm'] }) : undefined;
+      const html = renderCaseTimelineHtml(args, { outputPath: safeOut });
       const audit = auditZeroOutbound(html);
       return ok(
-        `已生成零外联事实时间轴 HTML（${html.length} 字符，零外联审计：${audit.pass ? 'PASS' : `FAIL(${audit.violations.length})`}）${args.outputPath ? `\n路径：${args.outputPath}` : ''}`,
-        { ok: audit.pass, outputPath: args.outputPath || '', length: html.length, audit, html: args.outputPath ? undefined : html },
+        `已生成零外联事实时间轴 HTML（${html.length} 字符，零外联审计：${audit.pass ? 'PASS' : `FAIL(${audit.violations.length})`}）${safeOut ? `\n路径：${safeOut}` : ''}`,
+        { ok: audit.pass, outputPath: safeOut || '', length: html.length, audit, html: safeOut ? undefined : html },
       );
     }
     case 'visual_render_graph': {
-      const html = renderCaseGraphHtml(args, { outputPath: args.outputPath });
+      const safeOut = args.outputPath ? store.assertSafeWritePath(args.outputPath, { label: '关系图输出路径', allowedExts: ['.html', '.htm'] }) : undefined;
+      const html = renderCaseGraphHtml(args, { outputPath: safeOut });
       const audit = auditZeroOutbound(html);
       return ok(
-        `已生成零外联案件关系图 HTML（${html.length} 字符，零外联审计：${audit.pass ? 'PASS' : `FAIL(${audit.violations.length})`}）${args.outputPath ? `\n路径：${args.outputPath}` : ''}`,
-        { ok: audit.pass, outputPath: args.outputPath || '', length: html.length, audit, html: args.outputPath ? undefined : html },
+        `已生成零外联案件关系图 HTML（${html.length} 字符，零外联审计：${audit.pass ? 'PASS' : `FAIL(${audit.violations.length})`}）${safeOut ? `\n路径：${safeOut}` : ''}`,
+        { ok: audit.pass, outputPath: safeOut || '', length: html.length, audit, html: safeOut ? undefined : html },
       );
     }
     case 'visual_read_html': {
       const target = String(args.path || '').trim();
       if (!target || !path.isAbsolute(target)) throw new store.UserError('路径无效');
-      const resolved = path.resolve(target);
+      const resolved = store.resolveRealPath(target);
       const ext = path.extname(resolved).toLowerCase();
       if (!['.html', '.htm'].includes(ext)) throw new store.UserError('仅支持预览 .html / .htm 成果文件');
       const cfg = store.getConfig();
       const allowedRoots = [cfg.library_root, ...Object.values(cfg.category_dirs || {}), digestDir()]
-        .filter(Boolean).map((r) => path.resolve(r));
+        .filter(Boolean).map((r) => store.resolveRealPath(r));
       const cmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
       const resCmp = cmp(resolved);
       const okRoot = allowedRoots.some((r) => {
@@ -2445,17 +2536,21 @@ async function handleCall(name, args = {}) {
       return ok(`已将标讯转为投标项目：${r.project_dir}`, { ...r, folder, project: { name: folder, root: r.project_dir } });
     }
     case 'material_retry_pages': {
-      const r = await retryPdfPages(args.pdfPath, args.convertedMdPath, args.pages);
+      const safePdf = store.assertSafeReadPath(args.pdfPath, { label: 'PDF 文件', allowedExts: ['.pdf'] });
+      const safeMd = store.assertSafeWritePath(args.convertedMdPath, { label: '转换件路径', allowedExts: ['.md'] });
+      const r = await retryPdfPages(safePdf, safeMd, args.pages);
       return ok(`PDF 单页重试完成：成功 ${r.updatedPages.length} 页、失败 ${r.failedPages.length} 页`, r);
     }
     case 'material_extract_docx_images': {
-      const r = await extractDocxImages(args.docxPath, { destDir: args.destDir || '' });
+      const safeDocx = store.assertSafeReadPath(args.docxPath, { label: 'Word 文件', allowedExts: ['.docx'] });
+      const safeDest = args.destDir ? store.assertSafeWritePath(args.destDir, { label: '图片输出目录' }) : '';
+      const r = await extractDocxImages(safeDocx, { destDir: safeDest });
       return ok(`已提取 .docx 内嵌图片 ${r.count} 张（跳过 ${r.skipped.length} 项）→ ${r.destDir}`, r);
     }
     case 'habit_diff_propose': {
       const readDoc = (fp) => {
         if (!fp) return '';
-        const p = path.resolve(String(fp));
+        const p = store.assertSafeReadPath(fp, { label: '文稿路径' });
         if (!fs.existsSync(p)) return '';
         return /\.docx$/i.test(p) ? extractDocxContent(p).text : fs.readFileSync(p, 'utf8');
       };
@@ -2538,10 +2633,13 @@ async function handleCall(name, args = {}) {
   }
 }
 
-/** 工具调用的统一出口：业务错误（UserError）原样给出可读提示，其他异常记 stderr。 */
-async function callTool(name, args) {
+/** 工具调用的统一出口：业务错误（UserError）原样给出可读提示，其他异常记 stderr。
+ *  JS 直接调用默认 caller='app'（helper / preview / selftest 面板与测试通道）；JSON-RPC dispatch 按 __app_token 区分。 */
+async function callTool(name, rawArgs, { caller = 'app' } = {}) {
   try {
-    return await handleCall(name, args || {});
+    const argsObj = (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) ? rawArgs : {};
+    const { __app_token: _tok, ...args } = argsObj;
+    return await handleCall(name, args, { caller });
   } catch (e) {
     if (!(e instanceof store.UserError)) console.error('[r-lawdesk]', e?.stack || e);
     return fail(e instanceof store.UserError ? e.message : `调用失败：${e?.message || e}`);
@@ -2572,18 +2670,27 @@ async function dispatch(msg) {
     return rpcResult(id, { protocolVersion: msg.params?.protocolVersion || PROTOCOL_VERSION, capabilities: { tools: { listChanged: true }, resources: {} }, serverInfo: SERVER_INFO });
   }
   if (method === 'tools/list') return rpcResult(id, { tools: visibleTools() });
-  if (method === 'tools/call') return rpcResult(id, await callTool(msg.params?.name, msg.params?.arguments || {}));
+  if (method === 'tools/call') {
+    const rawArgs = msg.params?.arguments || {};
+    const isApp = typeof rawArgs.__app_token === 'string' && rawArgs.__app_token === APP_CALL_TOKEN;
+    return rpcResult(id, await callTool(msg.params?.name, rawArgs, { caller: isApp ? 'app' : 'model' }));
+  }
   if (method === 'resources/list') return rpcResult(id, { resources: RESOURCES });
   if (method === 'resources/read') {
     const uri = String(msg.params?.uri || '');
     if (uri === BOARD_URI) {
       const file = path.join(PLUGIN_ROOT, 'dist', 'board.html');
       try {
+        const rawHtml = fs.readFileSync(file, 'utf8');
+        const tokenScript = `<script>window.__LAWDESK_APP_TOKEN__=${JSON.stringify(APP_CALL_TOKEN)};</script>`;
+        const html = /<head[^>]*>/i.test(rawHtml)
+          ? rawHtml.replace(/<head[^>]*>/i, (m) => `${m}${tokenScript}`)
+          : `${tokenScript}${rawHtml}`;
         return rpcResult(id, {
           contents: [{
             uri,
             mimeType: 'text/html;profile=mcp-app',
-            text: fs.readFileSync(file, 'utf8'),
+            text: html,
             _meta: { ui: { prefersBorder: false } },
           }],
         });

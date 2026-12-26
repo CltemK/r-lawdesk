@@ -140,6 +140,7 @@ function onKey(e) {
   if (k === 'Home' && !cur.input) { setActive(0); e.preventDefault(); return true; }
   if (k === 'End' && !cur.input) { setActive(cur.items.length - 1); e.preventDefault(); return true; }
   if (k === 'Enter' || (k === ' ' && !cur.input)) {
+    if (k === 'Enter' && (e.isComposing || e.keyCode === 229)) return false;
     const n = cur.items[cur.active];
     if (n) choose(Number(n.dataset.i));
     e.preventDefault();

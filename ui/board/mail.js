@@ -173,7 +173,7 @@ function styleBlock(st) {
   if (st.busy) return '<div class="note" style="margin-top:6px">正在检查…</div>';
   if (st.error) return `<div class="err-text" style="margin-top:6px">${esc(st.error)}</div>`;
   if (st.clean) return `<div class="note" style="margin-top:6px">去 AI 味自查：没有命中${st.note ? `（${esc(st.note)}）` : ''}</div>`;
-  return `<div class="note" style="margin-top:6px;padding:8px 10px;border-radius:8px;background:var(--warn-bg, #fff7e6)"><b>去 AI 味自查</b>${st.note ? `（${esc(st.note)}）` : ''}：
+  return `<div class="note" style="margin-top:6px;padding:8px 10px;border-radius:8px;background:var(--warn-bg)"><b>去 AI 味自查</b>${st.note ? `（${esc(st.note)}）` : ''}：
     ${st.flags.map((x) => `<div>· ${esc(x.name)}${x.samples.length ? `：${x.samples.map(esc).join(' / ')}` : ''}</div>`).join('')}
     ${st.fails.map((x) => `<div>· ${esc(x.item)}：${esc(x.actual)}（基准 ${esc(x.baseline)}）</div>`).join('')}</div>`;
 }
@@ -206,7 +206,7 @@ function renderReplyModal() {
         <div class="note">发件：${esc(p.account.email)}　收件：${esc(p.to.map((a) => a.email).join('、'))}　抄送：${p.cc.length ? esc(p.cc.map((a) => a.email).join('、')) : '无'}</div>
         <div class="note">附件：${p.attachments.length ? p.attachments.map((a) => `${esc(a.name)}（${fmtSize(a.size)}）`).join('、') : '无'}</div>
         <div class="note" style="margin:10px 0 4px">对方收到的样子：</div>
-        <iframe class="rp-mail" sandbox="" srcdoc="${srcdoc(p.html)}" style="width:100%;height:400px;border:1px solid var(--line, #e5e7eb);border-radius:8px;background:#fff"></iframe>
+        <iframe class="rp-mail" sandbox="" srcdoc="${srcdoc(p.html)}" style="width:100%;height:400px;border:1px solid var(--border-subtle);border-radius:8px;background:var(--bg-canvas)"></iframe>
         <div class="note" style="margin-top:8px">点「发送」立即发出，发出后无法撤回；回信会存档到事项工作目录。不显示网页格式的邮箱看到的是同样内容的纯文本版。</div>
       </div>
       <div class="modal-foot">
@@ -354,7 +354,7 @@ function renderMailModal() {
   openModal(`
     ${modalHead(`${m.source === 'wechat' ? '微信确认' : '收件确认'} · ${esc(m.subject || '（无主题）')}`)}
     <div class="modal-body">
-      ${m.source === 'wechat' ? `<div class="note"><b>微信·疑似</b>：${esc(m.chat)}${m.signals?.watched ? '（关注会话）' : ''}</div><blockquote class="note" style="margin:6px 0;padding-left:10px;border-left:3px solid var(--line, #ddd)">${esc(m.excerpt || '')}</blockquote>` : ''}
+      ${m.source === 'wechat' ? `<div class="note"><b>微信·疑似</b>：${esc(m.chat)}${m.signals?.watched ? '（关注会话）' : ''}</div><blockquote class="note" style="margin:6px 0;padding-left:10px;border-left:3px solid var(--border-subtle)">${esc(m.excerpt || '')}</blockquote>` : ''}
       <div class="note">${esc(sender(m))}${m.from?.email && m.from?.name ? ` &lt;${esc(m.from.email)}&gt;` : ''} · ${esc(timeAgo(Date.parse(m.received_at)))}${m.attachments.length ? ` · 附件 ${m.attachments.map(esc).join('、')}` : ' · 无附件'}</div>
       ${t?.summary ? `<div class="note"><b>AI 概括</b>：${esc(t.summary)}${t.due ? `（期限 ${esc(t.due)}）` : ''}</div>` : `<div class="note">${esc(m.excerpt || '')}</div>`}
       <div style="margin:12px 0 8px">${seg([['exist', '归入已有项目'], ['new', '新建项目']], f.mode, 'mf-mode')}</div>
