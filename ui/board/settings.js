@@ -455,7 +455,7 @@ function deadlineGroups() {
           <option value="mark"${(fcal.on_close || 'mark') === 'mark' ? ' selected' : ''}>标记 [已办结]（推荐留痕）</option>
           <option value="delete"${fcal.on_close === 'delete' ? ' selected' : ''}>同步删除已映射日程</option>
         </select>`)}
-      ${row('期限保存时自动增量同步', '关闭则仅在手动点击「同步飞书日历」时执行',
+      ${row('期限保存时自动增量同步', '开启后每次保存或删除期限，只把该项目的变更同步到飞书；关闭则仅在手动点击「同步飞书日历」时执行',
         `<label class="switch"><input type="checkbox" id="s-fcal-auto" ${fcal.auto_sync ? 'checked' : ''} /><span></span></label>`)}
       <div class="set-actions in-card">
         <button class="btn primary" data-act="save-fcal">保存飞书日历设置</button>

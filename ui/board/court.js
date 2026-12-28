@@ -5,6 +5,7 @@
 // 归位后可撤销（court_place undo：文书退回中转站）。
 
 import { $, PROC_STAGES, call, esc, findProject, on, onChange, rememberNext, roleOptionsHtml, splitNames, state, toast, withBtn } from './core.js';
+import { fcalNote } from './deadlines.js';
 import { closeModal, modalHead, openModal } from './modal.js';
 import { go, refresh } from './nav.js';
 
@@ -144,6 +145,7 @@ function resultBody(r) {
     <div class="fm-list" style="margin-top:6px">${r.items.map((it) => `<div class="fm-row"><div class="fm-main"><b>${esc(it.name)}</b><span>${esc(it.placed)}</span></div></div>`).join('')}</div>
     ${r.deadline ? `<div class="note" style="margin-top:6px">已登记期限：${esc(r.deadline.date)} ${esc(r.deadline.title)}（未核验，请对照传票原件）</div>` : ''}
     ${(r.notes || []).map((n) => `<div class="note">${esc(n)}</div>`).join('')}
+    ${r.feishu_sync?.note ? `<div class="note" style="margin-top:6px">${esc(r.feishu_sync.note)}</div>` : ''}
     ${(r.errors || []).map((e) => `<div class="err-text">${esc(e.rel)}：${esc(e.error)}</div>`).join('')}`;
 }
 
@@ -227,7 +229,7 @@ on({
     const r = await call('court_place', { id: f.id, undo: true });
     state.courtForm = null;
     closeModal();
-    toast(`已撤销：${r.restored} 份文书退回诉讼中转站${r.created_project ? `；新建的项目「${r.project_name}」保留，不需要请自行删除` : ''}`, 5000);
+    toast(`已撤销：${r.restored} 份文书退回诉讼中转站${r.created_project ? `；新建的项目「${r.project_name}」保留，不需要请自行删除` : ''}${fcalNote(r)}`, r.feishu_sync ? 6500 : 5000);
     refresh({ quiet: true, force: true });
   }, { keepOnOk: true }),
 });

@@ -138,6 +138,37 @@ function extractEventId(json) {
   ).trim();
 }
 
+/**
+ * `calendar +update` 的命令参数。统一带 --skip-room-check：工作台日程从不带会议室参会人，而 lark-cli 1.0.101
+ * 默认先调会议室可用性预检接口（/calendar/v4/freebusy/room_availability_check，实测 404），不带该开关每次更新都会失败。
+ */
+function buildUpdateArgs(eventId, payload, calendarId) {
+  const args = [
+    'calendar', '+update', '--skip-room-check',
+    '--event-id', eventId,
+    '--summary', payload.summary,
+    '--start', payload.start,
+    '--end', payload.end,
+    '--description', payload.description,
+    '--format', 'json',
+  ];
+  if (calendarId && calendarId !== 'primary') args.push('--calendar-id', calendarId);
+  return args;
+}
+
+/** 执行 +update；lark-cli 版本不认识 --skip-room-check 时（参数解析阶段即报错、未发出请求）去掉该开关重试一次。 */
+async function runLarkUpdate(args, opts) {
+  const res = await runLark(args, opts);
+  if (res.ok || !/unknown (flag|shorthand flag)/i.test(`${res.stderr}\n${res.stdout}`)) return res;
+  return runLark(args.filter((a) => a !== '--skip-room-check'), opts);
+}
+
+/** 飞书侧这条日程已被手动删除：飞书留有只读墓碑（+get 仍能读到 status=cancelled），但改、删都报 code 193003 event is deleted。
+ *  对账本映射来说等同「飞书里已经没有了」：该标办结/该撤销的直接移出账本，期限本身还活跃的按新建处理。 */
+function isEventGone(res) {
+  return /193003|event is deleted/i.test(`${res.stdout}\n${res.stderr}`);
+}
+
 /** 构造日历事件载荷与内容哈希。 */
 function buildEventPayload(project, deadline, { calendarId = 'primary', closed = false, tz } = {}) {
   const catLabel = project.category_label || project.category || '案件';
@@ -179,6 +210,59 @@ function writeLedger(ledgerPath, ledger) {
   });
 }
 
+// ---------------------------------------------------------------- 同步互斥锁
+// 各会话各有一个工作台服务进程：开了自动同步后，两个进程同时同步会「读账本→各改各的→整表回写」互相覆盖，
+// 丢掉的映射会让下次同步在飞书里重复建日程。整次同步（含中间的 lark-cli 调用）用锁目录串行化；
+// store.withFileLock 只适合毫秒级临界区（30s 就会被破门），这里是长操作，自带心跳续期。
+
+const SYNC_LOCK_STALE_MS = 30_000;
+const SYNC_LOCK_HEARTBEAT_MS = 5_000;
+const SYNC_LOCK_WAIT_MS = 180_000;
+
+async function withSyncLock(ledgerPath, fn) {
+  const lockPath = `${ledgerPath}.sync-lock`;
+  const ownerPath = path.join(lockPath, 'owner.json');
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  const beat = () => {
+    try { fs.writeFileSync(ownerPath, `${JSON.stringify({ pid: process.pid, at: Date.now() })}\n`); } catch { /* 心跳写失败不影响互斥 */ }
+  };
+  const waitUntil = Date.now() + SYNC_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      fs.mkdirSync(lockPath);
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      // 与 store.withFileLock 同一套破门规则：锁目录与 owner 心跳都陈旧（持锁进程已死）才回收
+      let stale = false;
+      try {
+        if (Date.now() - fs.statSync(lockPath).mtimeMs > SYNC_LOCK_STALE_MS) {
+          const ow = readJson(ownerPath, null);
+          stale = !ow?.at || Date.now() - ow.at > SYNC_LOCK_STALE_MS;
+        }
+      } catch { stale = false; }
+      if (stale) {
+        const hostage = `${lockPath}.stale-${process.pid}-${Date.now()}`;
+        try {
+          fs.renameSync(lockPath, hostage);
+          fs.rmSync(hostage, { recursive: true, force: true });
+          continue;
+        } catch { /* 别人先破，继续等 */ }
+      }
+      if (Date.now() > waitUntil) throw new Error('另一次飞书日历同步长时间未结束，本次放弃；若持续出现，请关闭其他会话后重试');
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+  beat();
+  const timer = setInterval(beat, SYNC_LOCK_HEARTBEAT_MS);
+  try {
+    return await fn();
+  } finally {
+    clearInterval(timer);
+    try { fs.rmSync(lockPath, { recursive: true, force: true }); } catch { /* */ }
+  }
+}
+
 /**
  * 按账本键精确撤销并删除飞书日历事件（严格隔离：只处理映射账本内已登记的 eventId，绝不触碰未映射的个人日程）。
  *
@@ -191,6 +275,11 @@ function writeLedger(ledgerPath, ledger) {
  * @param {string} [options.larkBin]
  */
 export async function revokeFeishuLedgerEntries(keys, options = {}) {
+  if (options.dryRun) return revokeUnlocked(keys, options);
+  return withSyncLock(options.ledgerPath || DEFAULT_LEDGER_PATH(), () => revokeUnlocked(keys, options));
+}
+
+async function revokeUnlocked(keys, options = {}) {
   const {
     ledgerPath = DEFAULT_LEDGER_PATH(),
     dryRun = false,
@@ -229,7 +318,7 @@ export async function revokeFeishuLedgerEntries(keys, options = {}) {
     }
 
     const res = await runLark(args, { execImpl, larkBin });
-    if (!res.ok) {
+    if (!res.ok && !isEventGone(res)) {
       failed++;
       const msg = res.stderr || res.stdout || `exit ${res.code}`;
       errors.push(`撤销飞书日程失败（${key}）：${msg}`);
@@ -296,6 +385,11 @@ function resolveProjectsForSync({ projectRef, projects }) {
  * @param {string} [options.larkBin]      lark-cli 可执行名，默认 'lark-cli'
  */
 export async function syncDeadlinesToFeishu(options = {}) {
+  if (options.dryRun) return syncUnlocked(options); // 预演不写账本，不必排队
+  return withSyncLock(options.ledgerPath || DEFAULT_LEDGER_PATH(), () => syncUnlocked(options));
+}
+
+async function syncUnlocked(options = {}) {
   const {
     projectRef,
     projects: injectedProjects,
@@ -323,6 +417,47 @@ export async function syncDeadlinesToFeishu(options = {}) {
   const activeKeys = new Set();
   const syncedProjectIds = new Set();
   const projectById = new Map();
+
+  // 新建日程并写入账本条目（首次同步与「飞书侧日程被删后重建」共用）；返回 true＝已记新建，false＝已记失败
+  const createNow = async (key, project, pid, dl, did, payload, targetCal, isClosed, reason = '') => {
+    const args = [
+      'calendar', '+create',
+      '--summary', payload.summary,
+      '--start', payload.start,
+      '--end', payload.end,
+      '--description', payload.description,
+      '--format', 'json',
+    ];
+    if (targetCal && targetCal !== 'primary') args.push('--calendar-id', targetCal);
+    const res = await runLark(args, { execImpl, larkBin });
+    const eventId = extractEventId(res.json);
+    if (!res.ok || !eventId) {
+      summary.failed++;
+      const msg = res.stderr || res.stdout || (res.ok ? '返回结果缺少 event_id' : `exit ${res.code}`);
+      errors.push(`创建飞书日程失败（${key}）：${msg}`);
+      actions.push({ action: 'error', op: 'create', key, error: msg });
+      return false;
+    }
+    nextEntries[key] = {
+      eventId,
+      hash: payload.hash,
+      calendarId: targetCal,
+      projectId: pid,
+      projectName: project.name,
+      projectCategory: project.category || '',
+      deadlineId: did,
+      title: dl.title,
+      date: dl.date,
+      source: dl.source || '',
+      verified: Boolean(dl.verified),
+      status: isClosed ? 'closed' : 'open',
+      closedMarked: isClosed,
+      syncedAt: nowIso(),
+    };
+    summary.created++;
+    actions.push({ action: 'create', ...(reason ? { reason } : {}), key, eventId, calendarId: targetCal, summary: payload.summary });
+    return true;
+  };
 
   for (const project of projects) {
     const pid = String(project.id || project.root || project.name || '');
@@ -361,7 +496,7 @@ export async function syncDeadlinesToFeishu(options = {}) {
             continue;
           }
           const res = await runLark(args, { execImpl, larkBin });
-          if (!res.ok) {
+          if (!res.ok && !isEventGone(res)) {
             summary.failed++;
             errors.push(`撤销误同步非诉期限失败（${key}）：${res.stderr || res.stdout || `exit ${res.code}`}`);
             actions.push({ action: 'error', op: 'revoke', key, eventId: existing.eventId, error: res.stderr || res.stdout });
@@ -407,7 +542,7 @@ export async function syncDeadlinesToFeishu(options = {}) {
             continue;
           }
           const res = await runLark(args, { execImpl, larkBin });
-          if (!res.ok) {
+          if (!res.ok && !isEventGone(res)) {
             summary.failed++;
             errors.push(`删除已办结事件失败（${key}）：${res.stderr || res.stdout || `exit ${res.code}`}`);
             actions.push({ action: 'error', op: 'delete', key, eventId: existing.eventId, error: res.stderr || res.stdout });
@@ -427,22 +562,19 @@ export async function syncDeadlinesToFeishu(options = {}) {
           continue;
         }
         const targetCal = existing.calendarId || calendarId;
-        const args = [
-          'calendar', '+update',
-          '--event-id', existing.eventId,
-          '--summary', payload.summary,
-          '--start', payload.start,
-          '--end', payload.end,
-          '--description', payload.description,
-          '--format', 'json',
-        ];
-        if (targetCal && targetCal !== 'primary') args.push('--calendar-id', targetCal);
         if (dryRun) {
           summary.closed++;
           actions.push({ action: 'close_mark', dryRun: true, key, eventId: existing.eventId, summary: payload.summary });
           continue;
         }
-        const res = await runLark(args, { execImpl, larkBin });
+        const res = await runLarkUpdate(buildUpdateArgs(existing.eventId, payload, targetCal), { execImpl, larkBin });
+        if (!res.ok && isEventGone(res)) {
+          // 飞书侧已被手动删除：无从标记，直接移出账本
+          delete nextEntries[key];
+          summary.deleted++;
+          actions.push({ action: 'delete', reason: 'event_gone', key, eventId: existing.eventId, title: dl.title });
+          continue;
+        }
         if (!res.ok) {
           summary.failed++;
           errors.push(`标记已办结失败（${key}）：${res.stderr || res.stdout || `exit ${res.code}`}`);
@@ -468,47 +600,12 @@ export async function syncDeadlinesToFeishu(options = {}) {
       const payload = buildEventPayload(project, dl, { calendarId: targetCal, closed: isClosed, tz });
 
       if (!existing) {
-        const args = [
-          'calendar', '+create',
-          '--summary', payload.summary,
-          '--start', payload.start,
-          '--end', payload.end,
-          '--description', payload.description,
-          '--format', 'json',
-        ];
-        if (targetCal && targetCal !== 'primary') args.push('--calendar-id', targetCal);
         if (dryRun) {
           summary.created++;
           actions.push({ action: 'create', dryRun: true, key, calendarId: targetCal, summary: payload.summary, start: payload.start });
           continue;
         }
-        const res = await runLark(args, { execImpl, larkBin });
-        const eventId = extractEventId(res.json);
-        if (!res.ok || !eventId) {
-          summary.failed++;
-          const msg = res.stderr || res.stdout || (res.ok ? '返回结果缺少 event_id' : `exit ${res.code}`);
-          errors.push(`创建飞书日程失败（${key}）：${msg}`);
-          actions.push({ action: 'error', op: 'create', key, error: msg });
-          continue;
-        }
-        nextEntries[key] = {
-          eventId,
-          hash: payload.hash,
-          calendarId: targetCal,
-          projectId: pid,
-          projectName: project.name,
-          projectCategory: project.category || '',
-          deadlineId: did,
-          title: dl.title,
-          date: dl.date,
-          source: dl.source || '',
-          verified: Boolean(dl.verified),
-          status: isClosed ? 'closed' : 'open',
-          closedMarked: isClosed,
-          syncedAt: nowIso(),
-        };
-        summary.created++;
-        actions.push({ action: 'create', key, eventId, calendarId: targetCal, summary: payload.summary });
+        await createNow(key, project, pid, dl, did, payload, targetCal, isClosed);
         continue;
       }
 
@@ -520,22 +617,17 @@ export async function syncDeadlinesToFeishu(options = {}) {
       }
 
       // 哈希变更：更新
-      const args = [
-        'calendar', '+update',
-        '--event-id', existing.eventId,
-        '--summary', payload.summary,
-        '--start', payload.start,
-        '--end', payload.end,
-        '--description', payload.description,
-        '--format', 'json',
-      ];
-      if (targetCal && targetCal !== 'primary') args.push('--calendar-id', targetCal);
       if (dryRun) {
         summary.updated++;
         actions.push({ action: 'update', dryRun: true, key, eventId: existing.eventId, summary: payload.summary, start: payload.start });
         continue;
       }
-      const res = await runLark(args, { execImpl, larkBin });
+      const res = await runLarkUpdate(buildUpdateArgs(existing.eventId, payload, targetCal), { execImpl, larkBin });
+      if (!res.ok && isEventGone(res)) {
+        // 飞书侧日程已被手动删除而期限仍在：工作台是权威方，按新建处理并改记新的 eventId
+        await createNow(key, project, pid, dl, did, payload, targetCal, isClosed, 'event_gone');
+        continue;
+      }
       if (!res.ok) {
         summary.failed++;
         errors.push(`更新飞书日程失败（${key}）：${res.stderr || res.stdout || `exit ${res.code}`}`);
@@ -578,7 +670,7 @@ export async function syncDeadlinesToFeishu(options = {}) {
         continue;
       }
       const res = await runLark(args, { execImpl, larkBin });
-      if (!res.ok) {
+      if (!res.ok && !isEventGone(res)) {
         summary.failed++;
         errors.push(`撤销已删非诉期限失败（${key}）：${res.stderr || res.stdout || `exit ${res.code}`}`);
         continue;
@@ -598,7 +690,7 @@ export async function syncDeadlinesToFeishu(options = {}) {
         continue;
       }
       const res = await runLark(args, { execImpl, larkBin });
-      if (!res.ok) {
+      if (!res.ok && !isEventGone(res)) {
         summary.failed++;
         errors.push(`清理已删期限失败（${key}）：${res.stderr || res.stdout || `exit ${res.code}`}`);
         continue;
@@ -615,22 +707,19 @@ export async function syncDeadlinesToFeishu(options = {}) {
       const fakeProject = { id: entryPid, name: entry.projectName || entryPid, category_label: '案件' };
       const fakeDl = { id: entry.deadlineId || key.split(':')[1], title: entry.title || '已移除期限', date: entry.date || today(), verified: false };
       const payload = buildEventPayload(fakeProject, fakeDl, { calendarId: targetCal, closed: true, tz });
-      const args = [
-        'calendar', '+update',
-        '--event-id', entry.eventId,
-        '--summary', payload.summary,
-        '--start', payload.start,
-        '--end', payload.end,
-        '--description', payload.description,
-        '--format', 'json',
-      ];
-      if (targetCal && targetCal !== 'primary') args.push('--calendar-id', targetCal);
       if (dryRun) {
         summary.closed++;
         actions.push({ action: 'close_mark', dryRun: true, reason: 'removed_from_case', key, eventId: entry.eventId, summary: payload.summary });
         continue;
       }
-      const res = await runLark(args, { execImpl, larkBin });
+      const res = await runLarkUpdate(buildUpdateArgs(entry.eventId, payload, targetCal), { execImpl, larkBin });
+      if (!res.ok && isEventGone(res)) {
+        // 期限已从项目移除、飞书侧日程也被手动删除：两边都没有了，账本条目直接清掉
+        delete nextEntries[key];
+        summary.deleted++;
+        actions.push({ action: 'delete', reason: 'event_gone', key, eventId: entry.eventId });
+        continue;
+      }
       if (!res.ok) {
         summary.failed++;
         errors.push(`标记已移除期限失败（${key}）：${res.stderr || res.stdout || `exit ${res.code}`}`);
@@ -661,6 +750,47 @@ export async function syncDeadlinesToFeishu(options = {}) {
     ledgerPath,
     mappedCount: Object.keys(nextEntries).length,
   };
+}
+
+/**
+ * 期限保存/删除后的自动增量同步：只处理指定的一个项目，等待有上限，任何失败都只体现在返回值里——
+ * 期限本身已经保存成功，飞书同步只是附带动作，不能反过来让保存失败。
+ *
+ * @param {object} [options]
+ * @param {boolean} [options.enabled]     未开启直接返回 attempted=false（调用方按设置传入）
+ * @param {string} [options.projectRef]   仅同步该项目（id / 名称 / 路径）
+ * @param {Array}  [options.projects]     测试注入；与 projectRef 都没有时拒绝执行，绝不退化成全库同步
+ * @param {number} [options.budgetMs]     最多等多久，超时后同步在后台继续、结果不再上报
+ * @param {number} [options.callTimeoutMs] 单次 lark-cli 调用上限（手动同步是 30s，这里压短免得拖住保存）
+ */
+export async function autoSyncProjectDeadlines(options = {}) {
+  const {
+    enabled = false,
+    projectRef,
+    projects,
+    calendarId = 'primary',
+    onClose = 'mark',
+    ledgerPath = DEFAULT_LEDGER_PATH(),
+    execImpl = defaultExecImpl,
+    larkBin = 'lark-cli',
+    budgetMs = 20_000,
+    callTimeoutMs = 8_000,
+  } = options;
+  if (!enabled) return { attempted: false, ok: true, timedOut: false, summary: null, errors: [] };
+  if (!projectRef && !Array.isArray(projects)) {
+    return { attempted: false, ok: false, timedOut: false, summary: null, errors: ['自动同步缺少项目，未执行'] };
+  }
+  const cappedExec = (bin, args, opts) => execImpl(bin, args, { ...opts, timeout: Math.min(opts?.timeout ?? callTimeoutMs, callTimeoutMs) });
+  const run = syncDeadlinesToFeishu({ projectRef, projects, calendarId, onClose, ledgerPath, execImpl: cappedExec, larkBin })
+    .then((r) => ({ attempted: true, timedOut: false, ok: r.ok, summary: r.summary, errors: r.errors }))
+    .catch((e) => ({ attempted: true, timedOut: false, ok: false, summary: null, errors: [e?.message || String(e)] }));
+  let timer;
+  const budget = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ attempted: true, timedOut: true, ok: false, summary: null, errors: ['自动同步等待超时（可能另一次同步正在进行）'] }), budgetMs);
+  });
+  const r = await Promise.race([run, budget]);
+  clearTimeout(timer);
+  return r;
 }
 
 /**

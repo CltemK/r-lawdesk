@@ -10,6 +10,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { listHeadlessModels, parseModelRef, pidAlive, startHeadless } from './headless.mjs';
 import { skillUsable } from './doctor.mjs';
@@ -93,6 +94,21 @@ function briefMd(c) {
   const bench = skillUsable('lawdesk-casebench', p.root);
   const benchPy = bench.ok ? path.join(bench.dir, 'scripts', 'bench.py') : '';
   const materialArgs = `project=${JSON.stringify(p.id)}${c.itemRel ? `, item_rel=${JSON.stringify(c.itemRel)}` : ''}`;
+  const cloudOcr = getConfig().allow_cloud_ocr === true;
+  const libDir = path.dirname(fileURLToPath(import.meta.url));
+  const matModUrl = pathToFileURL(path.join(libDir, 'materials.mjs')).href;
+  const ocrModUrl = pathToFileURL(path.join(libDir, 'ocr.mjs')).href;
+  const matFallbackScript = [
+    `import { materialUpdate } from '${matModUrl}';`,
+    `const PROJECT = ${JSON.stringify(p.id)};`,
+    `const ITEM = ${JSON.stringify(c.itemRel || '')};`,
+    'for (;;) {',
+    '  const r = await materialUpdate(PROJECT, ITEM, { convert: true, waitSeconds: 45 });',
+    '  const j = r.job || {};',
+    "  console.log(JSON.stringify({ status: j.status, phase: j.phase, done: j.done, total: j.total, converted: j.converted, pending: j.pending, failed: j.failed, current: j.current, error: j.error || '' }));",
+    "  if (j.status === 'done' || j.status === 'failed') break;",
+    '}',
+  ].join('\n');
   return [
     `# 前置工作任务书 · ${c.title}`,
     '',
@@ -115,13 +131,17 @@ function briefMd(c) {
     '## 开工前：定档与路线',
     '',
     '先调 `workflow_brief`（task 填一句话任务，如「梳理材料并研判争点」；tier 按上面的档位），拿到该读哪些文件、各步的小标题与硬规则摘要；不要通读 SKILL.md。',
-    '当前没暴露 `material_update` 等工具时，先调 `lawdesk_tools`（action=enable, group=write）打开建案与写入组。',
+    '当前没暴露 `material_update` 等工具时，先调 `lawdesk_tools`（action=enable, group=write）打开建案与写入组（注意：工具表可能要下一轮才刷新；若 `tool_profile` 为 `minimal` 或会话加载的插件版本低于 1.4.3，开启后本轮工具表里仍不会有 `material_update`）。',
     '',
-    '## 第一步 更新材料索引（工作台程序完成，不要自己逐份 OCR）',
+    '## 第一步 更新材料索引（优先走工作台管线，不要自己逐份硬识）',
     '',
     `调 \`material_update\`（${materialArgs}, wait_seconds=50），没到 status=done 就接着调。`,
+    '若按上面开启后本轮仍调不到 `material_update`（工具表未热刷新 / `minimal` 档位限制 / 插件缓存版本低于 1.4.3 不含该工具），**不要反复重试工具，也不要改由主模型逐页看图硬啃大批扫描件**，直接把下面脚本存为临时 `run_mat.mjs` 用 `node` 执行（同一进程内轮询至 done，跑完删除脚本；与 `material_update` 内部调用同一函数，会自动去重、转换、优先走已配置的云端 OCR、生成索引并登记）：',
+    '```js\n' + matFallbackScript + '\n```',
     '读返回的结果：新增、转换、待识读、失败各多少份。索引在 `90_转换件/_清单/材料索引.md`，转换件在 `90_转换件/` 下（路径与原件镜像，带页码锚点 `<!-- 第 N 页 -->`）。',
-    '待识读的页（本机没有识别引擎或识别失败）：按 lawdesk-material-prep 的转换规则用读图逐页识读，写回对应转换件并注明「视觉识读」，识读完删除 `_pages/`。待识读超过 30 页时只识读与「重点关注」相关的页，其余列进待确认事项。',
+    cloudOcr
+      ? `待识读或识别失败的页：云端 OCR 已授权（\`allow_cloud_ocr=true\`），材料上传至已配置的云端 OCR 服务（PaddleOCR 云端 API / MinerU 云端 API）属于已授权行为，不受下文“禁止上传”限制。剩余待识读页优先用临时 \`.mjs\` 调工作台 OCR 模块批量识别（同样用完删脚本）：\`const { ocrMarkdown } = await import('${ocrModUrl}'); const r = await ocrMarkdown(原件绝对路径); /* r.ok 时 r.markdown / r.pages 写回对应转换件 */ \`。主模型读图只用于核对关键页的金额、日期、主体、印章、签名，或少量 OCR 仍失败的页（注明「视觉识读」，读图后删除 \`_pages/\`），不要逐页读图硬啃几十上百页扫描件。`
+      : '待识读的页（本机没有识别引擎或识别失败，且未授权云端 OCR）：按 lawdesk-material-prep 的转换规则用读图逐页识读，写回对应转换件并注明「视觉识读」，识读完删除 `_pages/`。待识读超过 30 页时只识读与「重点关注」相关的页，其余列进待确认事项。',
     '',
     '## 第二步 材料处理（lawdesk-material-prep）',
     '',
@@ -156,7 +176,16 @@ function briefMd(c) {
     '- 原件只读不改；引用回原件页码；识读不了的标「〔本页无法识读〕」。',
     '- 需要登录的查询（企业信息、法律数据库）返回未登录时不要调用登录工具、不要打开浏览器（无人值守没人扫码），直接跳过并写明「未登录，未查」。',
     '- 可以联网检索、可以派子代理分担；派发失败不要反复重试，改在本会话里直接完成，并记一句。',
-    '- 本轮已被工作台限制：不能收发邮件、不能把材料上传或发送到任何外部地址、不弹出浏览器或登录窗、只在本项目目录内读写。',
+    c.interactive
+      ? (cloudOcr
+        ? '- 本轮在对话框会话运行，遵守以下边界：不能收发邮件、不能把材料上传到未经批准的地址（例外：**云端 OCR 已授权（allow_cloud_ocr=true），可将本案材料上传至已配置的 PaddleOCR 云端 API / MinerU 云端 API 做文字识别**）；不主动弹出浏览器或登录窗。'
+        : '- 本轮在对话框会话运行，遵守以下边界：不能收发邮件、不能把材料上传或发送到任何外部地址（含云端 OCR，除非律师当次明确授权）；不主动弹出浏览器或登录窗。')
+      : (cloudOcr
+        ? '- 本轮已被工作台限制（护栏钩子拦截）：不能收发邮件、不能把材料上传到未经批准的地址（非云端 OCR 地址的上传会被拦下）；**云端 OCR 已授权（allow_cloud_ocr=true），可走工作台材料索引或直接向 paddleocr.aistudio-app.com、mineru.net 等已配置 OCR 端点上传本案材料做文字识别**；不弹出浏览器或登录窗。'
+        : '- 本轮已被工作台限制（护栏钩子拦截）：不能收发邮件、不能把材料上传或发送到任何外部地址（含未授权云端 OCR）；不弹出浏览器或登录窗。'),
+    c.interactive
+      ? `- 读写范围：成果、索引与工作脚本写在本项目目录内（临时转换缓存可用系统临时目录 %TEMP%，用完清理）；`
+      : `- 只在本项目目录内用 Write/Edit 写入（写项目外路径会被护栏拦截；程序临时转换缓存用系统临时目录 %TEMP% 自清）；`,
     `- 只读目录（客户原件、对方提交、法院文件等）不写；\`${presetOf(p.category).item_structure?.dirs?.[0] || '01_客户文件'}\` 一律不动。`,
     '- 无人值守：遇到需要人判断的问题不要停下来等，按最稳妥的方案写，并在「待律师确认或决策的事项」里说明。',
     '',

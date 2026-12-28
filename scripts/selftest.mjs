@@ -1408,10 +1408,22 @@ try {
     assert.deepEqual(ocred.sort(), ['上诉状.pdf', '传票.pdf'], '只识别传票、诉辩文书，判决书不跑');
     assert.deepEqual(pre2.info.plaintiffs, ['某某银行股份有限公司']);
 
-    // 据此新建诉讼项目并归集
-    const placed = await call('court_place', { id: e8, hearing: { date: pre.hearing.date, time: pre.hearing.time, place: pre.hearing.place },
-      create: { name: '某某银行诉某某公司民间借贷纠纷', client: '某某公司', role: '被告', opponents: ['某某银行股份有限公司'], cause: pre.suggest.cause } });
+    // 据此新建诉讼项目并归集。顺带验证法院文书登记开庭期限后的飞书自动同步：开启 auto_sync，并在调用期间把 lark-cli 拿走
+    // （PATH 清掉 + APPDATA 指向空目录）——真实命令行不可用，同步应如实报未完成且不影响归位；全程不碰真实飞书。
+    await call('lawdesk_settings', { feishu_calendar: { enabled: true, auto_sync: true } });
+    const withoutLark = async (fn) => {
+      const keep = { PATH: process.env.PATH, APPDATA: process.env.APPDATA };
+      process.env.PATH = process.platform === 'win32' ? `${process.env.SystemRoot}\\System32` : '';
+      process.env.APPDATA = path.join(tmp, 'no-roaming');
+      try { return await fn(); } finally { process.env.PATH = keep.PATH; process.env.APPDATA = keep.APPDATA; }
+    };
+    const placed = await withoutLark(() => call('court_place', { id: e8, hearing: { date: pre.hearing.date, time: pre.hearing.time, place: pre.hearing.place },
+      create: { name: '某某银行诉某某公司民间借贷纠纷', client: '某某公司', role: '被告', opponents: ['某某银行股份有限公司'], cause: pre.suggest.cause } }));
     assert.equal(placed.created_project, true); assert.equal(placed.moved, 3);
+    assert.equal(placed.feishu_sync?.attempted, true, '法院文书登记开庭期限后应触发飞书自动同步');
+    assert.equal(placed.feishu_sync.ok, false, 'lark-cli 不可用时应如实报未完成');
+    assert.match(placed.feishu_sync.errors[0], /创建飞书日程失败/);
+    assert.match(placed.feishu_sync.note, /^飞书日历自动同步未完成/);
     const np = store.resolveProject(placed.project.id);
     assert.equal(court.caseKey(np.case_number), court.caseKey(C8), '案号默认取送达里的');
     assert.equal(np.court, '武汉市某某区人民法院'); assert.equal(np.procedure_stage, '一审');
@@ -1427,9 +1439,11 @@ try {
     assert.equal((await call('court_log', {})).deliveries.find((d) => d.case_number === C8).project, np.folder, '台账补记项目');
     await assert.rejects(call('court_place', { id: e8, project: proj.id }), /已经处理完/);
 
-    // 撤销：退回中转站、删掉未核验的开庭期限、条目回到待处理；新建的项目保留
-    const un = await call('court_place', { id: e8, undo: true });
+    // 撤销：退回中转站、删掉未核验的开庭期限、条目回到待处理；新建的项目保留（删掉的期限同样触发飞书自动同步收尾）
+    const un = await withoutLark(() => call('court_place', { id: e8, undo: true }));
     assert.equal(un.restored, 3); assert.equal(un.removed_deadline, true); assert.equal(un.created_project, true);
+    assert.equal(un.feishu_sync?.attempted, true, '撤销归位删掉开庭期限后应触发飞书自动同步');
+    await call('lawdesk_settings', { feishu_calendar: { enabled: false, auto_sync: false } });
     assert.equal(store.deadlinesOf(np.root).length, 0);
     for (const it of placed.items) assert.ok(!exists(np.root, it.placed));
     const back8 = fs.readdirSync(path.join(lib, '诉讼', '12_诉讼中转站')).find((n) => n.startsWith('法院送达_') && n.endsWith('8号'));

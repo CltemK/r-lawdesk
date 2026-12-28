@@ -125,23 +125,53 @@ export function decide(payload, env = process.env, opts = {}) {
     return '';
   }
 
+  // 剔除空设备/文件描述符重定向（2>/dev/null、>/dev/null、2>&1 等），避免把丢弃错误输出误判成写文件
+  const stripNullRedirects = (s) => String(s || '')
+    .replace(/\d?\s*>\s*(?:\/dev\/null|nul)(?=$|[\s;&|])/gi, ' ')
+    .replace(/\d?\s*>\s*&\s*\d+/g, ' ');
+  const WRITE_WORD_RE = /(?:^|[\s;&|(])(?:rm|del|erase|rmdir|rd|touch|tee|chmod|chown|attrib|sed\s+-i|perl\s+-[^\s]*i|Set-Content|Add-Content|Out-File|Remove-Item|New-Item|Clear-Content)(?:\.exe)?(?=$|[\s;&|"'])/i;
+  const MOVE_WORD_RE = /(?:^|[\s;&|(])(?:mv|move|ren|rename|Move-Item|Rename-Item)(?:\.exe)?(?=$|[\s;&|"'])/i;
+  const COPY_WORD_RE = /(?:^|[\s;&|(])(?:cp|copy|Copy-Item)(?:\.exe)?(?=$|[\s;&|"'])/i;
+  const CODE_WRITE_RE = /writeFileSync|writeFile\(|open\([^)]*['"][wa]/i;
+
   if (SHELL_TOOL.test(name)) {
     const cmd = String(input.CommandLine || input.command || input.cmd || input.script || input.commandLine || '');
-    if (!cmd || !SHELL_MUTATE.test(cmd)) return '';
-    const expanded = expandShellVars(cmd, env);
-    const cmdNorm = process.platform === 'win32' ? expanded.toLowerCase().replace(/\//g, '\\') : expanded;
-    const shellCwd = String(input.Cwd || input.cwd || cwd);
-    const tokens = extractCmdTokens(expanded);
-    // ① 命令本身直接写到了受保护目录路径（含展开环境变量/家目录后匹配）
-    for (const r of roots) {
-      const rn = normCmp(r);
-      if (cmdNorm.includes(rn)) return why(r);
-      // ② 命令行相对路径（如 ../plugins/r-lawdesk/...）按 shellCwd 解析后再比对
-      for (const tok of tokens) {
-        if (within(r, tok, shellCwd)) return why(tok);
+    const cleaned = stripNullRedirects(cmd);
+    if (!cleaned.trim() || !SHELL_MUTATE.test(cleaned)) return '';
+    const expanded = expandShellVars(cleaned, env);
+    let curCwd = String(input.Cwd || input.cwd || cwd);
+    // 按 &&、||、;、|、换行切分成独立语句段：只把「含写操作特征的那一段」里的写入目标作为候选，
+    // 且区分重定向目标与源文件参数，不再用整条命令 includes 匹配（修：grep <插件目录> > 外部文件、2>/dev/null 等纯读取被误拦）。
+    const segments = expanded.split(/&&|\|\||[;|\n]/);
+    for (const seg of segments) {
+      const cdM = seg.match(/^\s*(?:cd|chdir|pushd|Set-Location)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/i);
+      if (cdM) {
+        const t = (cdM[1] || cdM[2] || cdM[3] || '').trim();
+        if (t) curCwd = path.resolve(curCwd || '.', t);
+        continue;
       }
-      // ③ 若当前 cwd 本身就在受保护目录内
-      if (within(r, shellCwd, shellCwd)) return why(shellCwd);
+      if (!SHELL_MUTATE.test(seg)) continue;
+      const targets = [];
+      for (const m of seg.matchAll(/>{1,2}\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/g)) {
+        const t = (m[1] || m[2] || m[3] || '').trim();
+        if (t && !/^&\d+$/.test(t)) targets.push(t);
+      }
+      if (WRITE_WORD_RE.test(seg) || MOVE_WORD_RE.test(seg) || CODE_WRITE_RE.test(seg)) {
+        targets.push(...extractCmdTokens(seg));
+        // node -e "..." 外层引号包住内层引号时，再把内层无嵌套引号的路径串单独提出来
+        for (const q of seg.matchAll(/['"]([^'"]*[\\/][^'"]*)['"]/g)) targets.push(q[1]);
+      } else if (COPY_WORD_RE.test(seg)) {
+        // cp/copy 只写目标路径（最后一个非选项 token），复制出来自受保护目录的源文件不算改插件
+        const toks = extractCmdTokens(seg).filter((t) => !path.basename(t).startsWith('-'));
+        if (toks.length) targets.push(toks[toks.length - 1]);
+      }
+      for (const r of roots) {
+        for (const tok of targets) {
+          if (within(r, tok, curCwd)) return why(tok);
+        }
+        // 当前 cwd（或段内 cd 进入的目录）本身就在受保护目录内，且本段有写操作
+        if (within(r, curCwd, curCwd) && SHELL_MUTATE.test(seg)) return why(curCwd);
+      }
     }
   }
 

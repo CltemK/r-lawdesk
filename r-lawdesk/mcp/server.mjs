@@ -41,7 +41,7 @@ import { checkContract, extractDocxContent } from './lib/contract-check.mjs';
 import { runDeliveryCheck } from './lib/delivery-gate.mjs';
 import { desensitizePack, desensitizeRestore, desensitizeScan } from './lib/desensitize.mjs';
 import { habitConfirm, habitDiffPropose, habitList, habitPromptBlock } from './lib/habits.mjs';
-import { feishuAgenda, feishuCalendarStatus, syncDeadlinesToFeishu } from './lib/feishu-calendar.mjs';
+import { autoSyncProjectDeadlines, feishuAgenda, feishuCalendarStatus, syncDeadlinesToFeishu } from './lib/feishu-calendar.mjs';
 import { kbCapture, kbIndex, kbRead, kbSearch, kbStatus, resolveKbRoot } from './lib/local-kb.mjs';
 import { auditZeroOutbound, renderCaseGraphHtml, renderCaseTimelineHtml } from './lib/visual-html.mjs';
 import { radarList, radarMark, radarRefresh, radarRules, radarToProject } from './lib/bid-radar/index.mjs';
@@ -49,7 +49,7 @@ import { checkPdfEncrypted, extractDocxImages, extractQrHints, materialFingerpri
 import { courierAdd, courierDelete, courierList, courierUpdate } from './lib/courier.mjs';
 import { getChecklist, listChecklists, searchChecklists } from './lib/checklists.mjs';
 
-const SERVER_INFO = { name: 'r-lawdesk', version: '1.5.1' };
+const SERVER_INFO = { name: 'r-lawdesk', version: '1.5.2' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BOARD_URI = 'ui://r-lawdesk/board.html';
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1425,6 +1425,29 @@ function deadlineBrief(d) {
   return `${d.title} ${d.date}（${d.days_left < 0 ? `已过 ${-d.days_left} 天` : `剩 ${d.days_left} 天`}）`;
 }
 
+/** 期限保存/删除后的飞书日历自动增量同步（设置里启用同步且打开 auto_sync 才执行）。
+ *  期限已经保存成功，同步结果只附在回复里（note 一句话 + feishu_sync 明细），不让它把保存变成失败。返回 null＝未执行。 */
+async function autoSyncNote(projectRef) {
+  const cfg = store.getConfig().feishu_calendar || {};
+  if (!cfg.enabled || !cfg.auto_sync) return null;
+  const r = await autoSyncProjectDeadlines({
+    enabled: true,
+    projectRef,
+    calendarId: cfg.calendar_id || 'primary',
+    onClose: cfg.on_close || 'mark',
+  });
+  const s = r.summary;
+  const changed = s ? s.created + s.updated + s.closed + s.deleted + s.revoked : 0;
+  return {
+    ...r,
+    note: r.ok
+      ? (changed
+        ? `飞书日历已同步（新增 ${s.created}、更新 ${s.updated}、办结标记 ${s.closed}${s.deleted ? `、删除 ${s.deleted}` : ''}${s.revoked ? `、撤销误同步 ${s.revoked}` : ''}）`
+        : '飞书日历已是最新')
+      : `飞书日历自动同步未完成：${String(r.errors[0] || '').slice(0, 160)}（可点「同步飞书日历」重试）`,
+  };
+}
+
 /** 中转站类工具的模式：传了 category＝分类公共中转站，否则＝单项目旧中转站（project）。 */
 const isShared = (args) => args.category !== undefined && args.category !== '';
 
@@ -1891,11 +1914,13 @@ async function handleCall(name, args = {}, { caller = 'app' } = {}) {
     }
     case 'deadline_save': {
       const r = store.deadlineSave(args.project, args);
-      return ok(`已保存「${r.project}」期限 ${r.saved.deadline_id}：${r.saved.title} ${r.saved.date}${r.saved.verified ? '' : '（未核验）'}（共 ${r.deadlines.length} 条）${r.note ? `\n注意：${r.note}` : ''}`, r);
+      const fcal = await autoSyncNote(args.project);
+      return ok(`已保存「${r.project}」期限 ${r.saved.deadline_id}：${r.saved.title} ${r.saved.date}${r.saved.verified ? '' : '（未核验）'}（共 ${r.deadlines.length} 条）${r.note ? `\n注意：${r.note}` : ''}${fcal ? `\n${fcal.note}` : ''}`, fcal ? { ...r, feishu_sync: fcal } : r);
     }
     case 'deadline_remove': {
       const r = store.deadlineRemove(args.project, args.id);
-      return ok(`已删除「${r.project}」期限 ${r.removed}（剩 ${r.deadlines.length} 条）`, r);
+      const fcal = await autoSyncNote(args.project);
+      return ok(`已删除「${r.project}」期限 ${r.removed}（剩 ${r.deadlines.length} 条）${fcal ? `\n${fcal.note}` : ''}`, fcal ? { ...r, feishu_sync: fcal } : r);
     }
     case 'project_list': {
       const list = store.listProjects(args);
@@ -2015,7 +2040,9 @@ async function handleCall(name, args = {}, { caller = 'app' } = {}) {
     }
     case 'court_fetch': {
       const r = await courtFetch(args);
-      return ok(courtText(r), r);
+      // 传票登记了开庭期限 → 与手动保存期限同样走飞书自动增量同步（未开启时 fcal 为 null，行为不变）
+      const fcal = r.deadline ? await autoSyncNote(r.collected?.project_id || r.collected?.project) : null;
+      return ok(`${courtText(r)}${fcal ? `\n  ${fcal.note}` : ''}`, fcal ? { ...r, feishu_sync: fcal } : r);
     }
     case 'court_prefill': {
       const r = await courtPrefill(args.id, { ocr: args.ocr === true });
@@ -2034,16 +2061,20 @@ async function handleCall(name, args = {}, { caller = 'app' } = {}) {
     case 'court_place': {
       if (args.undo) {
         const r = courtUnplace(args.id);
-        return ok(`已撤销：${r.restored} 份文书退回诉讼中转站${r.removed_deadline ? '，删掉了当时登记的开庭期限' : ''}${r.errors.length ? `；${r.errors.map((e) => `${e.rel}：${e.error}`).join('；')}` : ''}${r.created_project ? `。当时新建的项目「${r.project_name}」保留，不需要请自行删除` : ''}${r.recorded && !['none', 'already'].includes(r.recorded) ? '；记进项目的案号保留' : ''}`, r);
+        // 撤销时删掉了开庭期限 → 同步收尾（飞书侧标 [已办结] 或删除）
+        const fcal = r.removed_deadline && r.project_root ? await autoSyncNote(r.project_root) : null;
+        return ok(`已撤销：${r.restored} 份文书退回诉讼中转站${r.removed_deadline ? '，删掉了当时登记的开庭期限' : ''}${r.errors.length ? `；${r.errors.map((e) => `${e.rel}：${e.error}`).join('；')}` : ''}${r.created_project ? `。当时新建的项目「${r.project_name}」保留，不需要请自行删除` : ''}${r.recorded && !['none', 'already'].includes(r.recorded) ? '；记进项目的案号保留' : ''}${fcal ? `；${fcal.note}` : ''}`, fcal ? { ...r, feishu_sync: fcal } : r);
       }
       const r = courtPlace(args.id, args);
+      const fcal = r.deadline ? await autoSyncNote(r.project.root) : null;
       return ok([
         `已${r.created_project ? '新建诉讼项目并' : ''}归入「${r.project.name}」：${r.moved} 份文书（批次 ${r.batch}）${r.recorded_text ? `；案号${r.recorded_text}` : ''}`,
         ...r.items.map((it) => `  ${it.name} → ${it.placed}`),
         r.deadline ? `登记期限：${r.deadline.date} ${r.deadline.title}（未核验，请对照传票原件）` : '',
         ...r.notes,
+        fcal?.note || '',
         `撤销：court_place id=${r.id} undo=true`,
-      ].filter(Boolean).join('\n'), r);
+      ].filter(Boolean).join('\n'), fcal ? { ...r, feishu_sync: fcal } : r);
     }
     case 'court_log': {
       const list = courtLog(Math.max(1, Math.min(100, Number(args.limit) || 20)));
@@ -2323,9 +2354,17 @@ async function handleCall(name, args = {}, { caller = 'app' } = {}) {
         onClose: args.onClose || fcal.on_close || 'mark',
       });
       const s = r.summary;
+      const counts = `新增 ${s.created}、更新 ${s.updated}、办结标记 ${s.closed}、删除 ${s.deleted}${s.revoked ? `、撤销误同步 ${s.revoked}` : ''}、跳过 ${s.skipped}`;
+      const structured = { ...r, created: s.created, updated: s.updated, skipped: s.skipped, closed: s.closed, deleted: s.deleted, revoked: s.revoked, failed: s.failed };
+      // 有条目没写进飞书就按失败返回（isError），否则面板与调用方只看到「新增 0」、失败数被吞掉
+      if (s.failed) {
+        const shown = r.errors.slice(0, 3).map((e) => (e.length > 160 ? `${e.slice(0, 160)}…` : e));
+        const text = `${s.failed} 项未写入飞书（${counts}）：${shown.join('；')}${r.errors.length > shown.length ? `；另有 ${r.errors.length - shown.length} 项，见 errors` : ''}`;
+        return { ...fail(text), structuredContent: structured };
+      }
       return ok(
-        `${r.dryRun ? '飞书日历同步预演' : '飞书日历同步完成'}：新增 ${s.created}、更新 ${s.updated}、办结标记 ${s.closed}、删除 ${s.deleted}${s.revoked ? `、撤销误同步 ${s.revoked}` : ''}、跳过 ${s.skipped}${s.failed ? `、失败 ${s.failed}` : ''}`,
-        { ...r, created: s.created, updated: s.updated, skipped: s.skipped, closed: s.closed, deleted: s.deleted, revoked: s.revoked },
+        `${r.dryRun ? '飞书日历同步预演' : '飞书日历同步完成'}：${counts}`,
+        structured,
       );
     }
     case 'calendar_feishu_agenda': {

@@ -54,25 +54,31 @@ export function feishuSyncBadgeHtml() {
   return `<button class="btn xs outline fcal-btn ${cls}" data-act="fcal-sync" title="通过本机 lark-cli 将案件期限单向同步到飞书日历（不修改未映射的个人日程）">${ICON.calendarSync}<span>${label}</span></button>`;
 }
 
-/** 飞书日历同步（支持 dryRun 预演）：调 calendar_feishu_sync，若后端尚未接入则给出清晰提示。 */
+/** 飞书日历同步（支持 dryRun 预演）：调 calendar_feishu_sync；条目写不进飞书时服务端按失败返回，这里把计数和失败明细一并提示。 */
 export async function triggerFeishuCalendarSync(btn, { dryRun = false } = {}) {
   state.feishuCal = { ...(state.feishuCal || {}), syncing: true, error: '' };
   return withBtn(btn, async () => {
     try {
       const r = await call('calendar_feishu_sync', { dryRun });
-      const created = r.created ?? r.toCreate ?? 0;
-      const updated = r.updated ?? r.toUpdate ?? 0;
-      const skipped = r.skipped ?? 0;
-      state.feishuCal = { syncing: false, lastOk: true, at: Date.now(), summary: { created, updated, skipped } };
+      if ((r.failed ?? 0) > 0) throw new Error(`${r.failed} 项未写入飞书`);
+      const n = (k) => r[k] ?? 0;
+      const detail = [
+        `新增 ${n('created')} 条`, `更新 ${n('updated')} 条`,
+        n('closed') ? `办结标记 ${n('closed')} 条` : '',
+        n('deleted') ? `删除 ${n('deleted')} 条` : '',
+        n('revoked') ? `撤销误同步 ${n('revoked')} 条` : '',
+        `跳过 ${n('skipped')} 条`,
+      ].filter(Boolean).join('、');
+      state.feishuCal = { syncing: false, lastOk: true, at: Date.now(), summary: { created: n('created'), updated: n('updated'), closed: n('closed'), skipped: n('skipped') } };
       toast(dryRun
-        ? `预演结果：新增 ${created} 条、更新 ${updated} 条、跳过 ${skipped} 条（未写入飞书）`
-        : `飞书日历已同步：新增 ${created} 条、更新 ${updated} 条、跳过 ${skipped} 条`, 4200);
+        ? `预演结果：${detail}（未写入飞书）`
+        : `飞书日历已同步：${detail}`, 4200);
     } catch (e) {
       const msg = e?.message || String(e);
       state.feishuCal = { syncing: false, lastOk: false, error: msg };
-      toast(/Unknown tool|未找到|not found/i.test(msg)
+      toast(/Unknown tool|tool .*not found|工具.*(?:未找到|不存在)/i.test(msg)
         ? '飞书日历同步工具（calendar_feishu_sync）待 Wave 2 接线启用，可在 设置 → 期限与提醒 预配日历 ID'
-        : `飞书日历同步失败：${msg}`, 4600);
+        : `飞书日历同步失败：${msg}`, 8000);
     }
     if (state.view === 'home' && !state.settings) renderHome();
     else if (modalOpen() && state.dl) redrawDlModal();
@@ -285,16 +291,19 @@ async function registerDeadline(btn) {
     const res = await call('deadline_save', args);
     s.date = '';
     for (const id of ['dl-date', 'dl-free-title', 'dl-note', 'dl-from', 'dl-days']) if ($(id)) $(id).value = '';
-    toast(`已登记：${res.saved.title} ${res.saved.date}${tail}`, ms);
+    toast(`已登记：${res.saved.title} ${res.saved.date}${tail}${fcalNote(res)}`, res.feishu_sync ? Math.max(ms, 6000) : ms);
     afterDlWrite(s.pid, res.deadlines);
   });
 }
+
+/** 自动同步飞书日历的结果（服务端未启用或未执行时为空串），附在期限/法院送达归位等操作提示后面；有结果时提示停久一点。 */
+export const fcalNote = (r) => (r?.feishu_sync?.note ? `；${r.feishu_sync.note}` : '');
 
 /** 改一条期限（改日期/核验、办结/重开、删除共用）：成功后提示并同步弹窗与看板。 */
 function saveDeadline(btn, pid, patch, okMsg) {
   return withBtn(btn, async () => {
     const r = await call(patch.remove ? 'deadline_remove' : 'deadline_save', { project: pid, id: patch.id, ...patch.fields });
-    toast(okMsg);
+    toast(`${okMsg}${fcalNote(r)}`, r?.feishu_sync ? 6000 : undefined);
     afterDlWrite(pid, r.deadlines);
   }, { keepOnOk: true });
 }

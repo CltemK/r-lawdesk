@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  autoSyncProjectDeadlines,
   feishuAgenda,
   feishuCalendarStatus,
   syncDeadlinesToFeishu,
@@ -221,6 +222,7 @@ console.log('\n=== WP-04: Feishu Calendar Sync ===');
     assert.equal(mock.calls.length, beforeCalls + 1);
     const updCall = mock.calls.at(-1);
     assert.equal(updCall.args[1], '+update');
+    assert.ok(updCall.args.includes('--skip-room-check'), '+update 必须带 --skip-room-check（lark-cli 1.0.101 默认会议室预检接口 404）');
     assert.equal(mock.events.get('evt_sync_001').start.startsWith('2027-01-05'), true);
   });
 
@@ -289,6 +291,196 @@ console.log('\n=== WP-04: Feishu Calendar Sync ===');
     assert.equal(st.cliAvailable, true);
     assert.equal(st.calendars.length, 2);
     assert.equal(st.mappedCount, 0);
+  });
+
+  await runTest('全程所有 +update 调用都带 --skip-room-check（办结标记与更新两条路径）', async () => {
+    const updates = mock.calls.filter((c) => c.args[1] === '+update');
+    assert.ok(updates.length >= 2, `应至少有 2 次 +update，实际 ${updates.length}`);
+    for (const c of updates) {
+      assert.ok(c.args.includes('--skip-room-check'), `+update 缺少 --skip-room-check：${c.args.join(' ')}`);
+    }
+  });
+
+  await runTest('lark-cli 不认识 --skip-room-check 时去掉该开关重试一次（旧版兼容）', async () => {
+    const legacyLedger = path.join(tmp, 'feishu-legacy-flag-sync.json');
+    const inner = createMockLark();
+    const seen = [];
+    const execImpl = async (bin, args) => {
+      seen.push([...args]);
+      if (args[1] === '+update' && args.includes('--skip-room-check')) {
+        return { code: 1, stdout: '', stderr: 'Error: unknown flag: --skip-room-check' };
+      }
+      return inner.execImpl(bin, args);
+    };
+    const projs = sampleProjects();
+    await syncDeadlinesToFeishu({ projects: projs, calendarId: 'cal_work_01', ledgerPath: legacyLedger, execImpl });
+    projs[0].deadlines[1].date = '2027-01-08';
+    seen.length = 0;
+    const res = await syncDeadlinesToFeishu({ projects: projs, calendarId: 'cal_work_01', ledgerPath: legacyLedger, execImpl });
+    assert.equal(res.ok, true);
+    assert.equal(res.summary.updated, 1);
+    assert.equal(res.summary.failed, 0);
+    const retries = seen.filter((a) => a[1] === '+update');
+    assert.equal(retries.length, 2, '应恰好调用 2 次：带开关失败后去开关重试');
+    assert.equal(retries[0].includes('--skip-room-check'), true);
+    assert.equal(retries[1].includes('--skip-room-check'), false);
+    assert.equal(retries[0][retries[0].indexOf('--event-id') + 1], retries[1][retries[1].indexOf('--event-id') + 1]);
+    assert.equal(inner.events.get('evt_sync_002').start.startsWith('2027-01-08'), true);
+  });
+
+  await runTest('+update 被飞书拒绝时 ok=false、failed 计数并保留失败明细，账本哈希不变以便下次重试', async () => {
+    const failLedger = path.join(tmp, 'feishu-fail-sync.json');
+    const inner = createMockLark();
+    let reject = false;
+    const execImpl = async (bin, args) => {
+      if (reject && args[1] === '+update') return { code: 1, stdout: '', stderr: 'HTTP 404: 404 page not found' };
+      return inner.execImpl(bin, args);
+    };
+    const projs = sampleProjects();
+    await syncDeadlinesToFeishu({ projects: projs, calendarId: 'cal_work_01', ledgerPath: failLedger, execImpl });
+    const hashBefore = JSON.parse(fs.readFileSync(failLedger, 'utf8')).entries['proj-001:DL-0001'].hash;
+    projs[0].deadlines[0].date = '2027-01-05';
+    reject = true;
+    const res = await syncDeadlinesToFeishu({ projects: projs, calendarId: 'cal_work_01', ledgerPath: failLedger, execImpl });
+    assert.equal(res.ok, false);
+    assert.equal(res.summary.failed, 1);
+    assert.equal(res.summary.updated, 0);
+    assert.equal(res.errors.length, 1);
+    assert.ok(res.errors[0].includes('更新飞书日程失败') && res.errors[0].includes('404 page not found'), res.errors[0]);
+    assert.ok(res.actions.some((a) => a.action === 'error' && a.op === 'update' && a.key === 'proj-001:DL-0001'));
+    assert.equal(JSON.parse(fs.readFileSync(failLedger, 'utf8')).entries['proj-001:DL-0001'].hash, hashBefore);
+    assert.equal(inner.events.get('evt_sync_001').start.startsWith('2026-12-30'), true, '失败时飞书侧不应有变更');
+    // 失败不是终态：飞书恢复后同一条会被再次更新
+    reject = false;
+    const again = await syncDeadlinesToFeishu({ projects: projs, calendarId: 'cal_work_01', ledgerPath: failLedger, execImpl });
+    assert.equal(again.ok, true);
+    assert.equal(again.summary.updated, 1);
+    assert.equal(inner.events.get('evt_sync_001').start.startsWith('2027-01-05'), true);
+  });
+
+  await runTest('autoSyncProjectDeadlines：未开启不执行；缺项目拒绝执行（绝不退化成全库同步）', async () => {
+    const offLedger = path.join(tmp, 'feishu-auto-off.json');
+    const off = await autoSyncProjectDeadlines({ enabled: false, projects: sampleProjects(), ledgerPath: offLedger, execImpl: mock.execImpl });
+    assert.equal(off.attempted, false);
+    assert.equal(fs.existsSync(offLedger), false);
+
+    const noProjLedger = path.join(tmp, 'feishu-auto-noproj.json');
+    const noProj = await autoSyncProjectDeadlines({ enabled: true, ledgerPath: noProjLedger, execImpl: mock.execImpl });
+    assert.equal(noProj.attempted, false);
+    assert.equal(noProj.ok, false);
+    assert.equal(fs.existsSync(noProjLedger), false);
+  });
+
+  await runTest('autoSyncProjectDeadlines：只处理指定项目、单次调用压到 8s 内；lark-cli 失败只体现在返回值、不上抛', async () => {
+    const autoLedger = path.join(tmp, 'feishu-auto-sync.json');
+    const inner = createMockLark();
+    let reject = false;
+    const execImpl = async (bin, args, opts) => {
+      assert.ok(opts.timeout <= 8000, `自动同步单次调用超时须压到 8s 内，实际 ${opts.timeout}`);
+      if (reject) throw new Error('spawn lark-cli ENOENT');
+      return inner.execImpl(bin, args);
+    };
+    const projs = sampleProjects();
+    const okRun = await autoSyncProjectDeadlines({ enabled: true, projects: projs, calendarId: 'cal_work_01', ledgerPath: autoLedger, execImpl });
+    assert.equal(okRun.attempted, true);
+    assert.equal(okRun.ok, true);
+    assert.equal(okRun.summary.created, 2);
+    assert.equal(inner.calls.length, 2);
+
+    projs[0].deadlines[1].date = '2027-01-08';
+    reject = true;
+    const badRun = await autoSyncProjectDeadlines({ enabled: true, projects: projs, calendarId: 'cal_work_01', ledgerPath: autoLedger, execImpl });
+    assert.equal(badRun.attempted, true);
+    assert.equal(badRun.ok, false);
+    assert.equal(badRun.errors.length, 1);
+    assert.match(badRun.errors[0], /ENOENT/);
+  });
+
+  await runTest('autoSyncProjectDeadlines：超过等待上限返回 timedOut，同步在后台照常完成并记账', async () => {
+    const slowLedger = path.join(tmp, 'feishu-auto-slow.json');
+    const inner = createMockLark();
+    const slowExec = async (bin, args) => {
+      await new Promise((r) => setTimeout(r, 150));
+      return inner.execImpl(bin, args);
+    };
+    const r = await autoSyncProjectDeadlines({ enabled: true, projects: sampleProjects(), calendarId: 'cal_work_01', ledgerPath: slowLedger, execImpl: slowExec, budgetMs: 60 });
+    assert.equal(r.timedOut, true);
+    assert.equal(r.ok, false);
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(Object.keys(JSON.parse(fs.readFileSync(slowLedger, 'utf8')).entries).length, 2);
+  });
+
+  await runTest('并发同步互斥：两次同步同时跑，CLI 调用不重叠、账本条目不互相覆盖、锁目录用完即清', async () => {
+    const concLedger = path.join(tmp, 'feishu-concurrent.json');
+    const mk = (id, name) => ({
+      id, name, category: 'litigation', category_label: '诉讼',
+      deadlines: [{ id: 'DL-0001', deadline_id: 'DL-0001', title: '开庭1', date: '2027-03-01', status: 'open' }],
+    });
+    let running = 0;
+    let peak = 0;
+    let seq = 0;
+    const concExec = async () => {
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((r) => setTimeout(r, 40));
+      running--;
+      return { code: 0, stdout: JSON.stringify({ data: { event: { event_id: `evt_c_${++seq}` } } }), stderr: '' };
+    };
+    const projA = mk('cA', '甲案');
+    const projB = mk('cB', '乙案');
+    await Promise.all([
+      syncDeadlinesToFeishu({ projects: [projA], calendarId: 'primary', ledgerPath: concLedger, execImpl: concExec }),
+      syncDeadlinesToFeishu({ projects: [{ ...projA }, projB], calendarId: 'primary', ledgerPath: concLedger, execImpl: concExec }),
+    ]);
+    assert.equal(peak, 1, `CLI 调用出现重叠（峰值并发 ${peak}）`);
+    const { entries } = JSON.parse(fs.readFileSync(concLedger, 'utf8'));
+    assert.ok(entries['cA:DL-0001'], '甲案的新映射应留在账本');
+    assert.ok(entries['cB:DL-0001'], '乙案的新映射应留在账本（不得被另一次同步整表覆盖）');
+    assert.equal(fs.existsSync(`${concLedger}.sync-lock`), false);
+  });
+
+  await runTest('飞书侧日程被手动删除（193003 event is deleted）：活跃期限按新建重建并改记新 eventId，不计失败', async () => {
+    const GONE = { code: 1, stdout: '', stderr: JSON.stringify({ ok: false, error: { type: 'api', code: 193003, message: 'event is deleted' } }) };
+    const eventIdOf = (args) => { const i = args.indexOf('--event-id'); return i >= 0 ? args[i + 1] : ''; };
+    const goneLedger = path.join(tmp, 'feishu-gone-rebuild.json');
+    const inner = createMockLark();
+    let gone = new Set();
+    const execImpl = async (bin, args) => (args[1] !== '+create' && gone.has(eventIdOf(args)) ? GONE : inner.execImpl(bin, args));
+    const projs = sampleProjects();
+    await syncDeadlinesToFeishu({ projects: projs, calendarId: 'cal_work_01', ledgerPath: goneLedger, execImpl });
+    projs[0].deadlines[0].date = '2027-01-05';
+    gone = new Set(['evt_sync_001']);
+    const r = await syncDeadlinesToFeishu({ projects: projs, calendarId: 'cal_work_01', ledgerPath: goneLedger, execImpl });
+    assert.equal(r.ok, true);
+    assert.equal(r.summary.failed, 0);
+    assert.equal(r.summary.created, 1);
+    assert.equal(r.summary.updated, 0);
+    const act = r.actions.find((a) => a.reason === 'event_gone');
+    assert.equal(act.action, 'create');
+    assert.notEqual(act.eventId, 'evt_sync_001');
+    assert.equal(JSON.parse(fs.readFileSync(goneLedger, 'utf8')).entries['proj-001:DL-0001'].eventId, act.eventId);
+    assert.equal(inner.events.get(act.eventId).start.startsWith('2027-01-05'), true);
+  });
+
+  await runTest('飞书侧日程被手动删除：已办结/已移除期限不再报失败（mark 与 delete 两种策略），账本条目直接清掉', async () => {
+    const GONE = { code: 1, stdout: '', stderr: JSON.stringify({ ok: false, error: { type: 'api', code: 193003, message: 'event is deleted' } }) };
+    const eventIdOf = (args) => { const i = args.indexOf('--event-id'); return i >= 0 ? args[i + 1] : ''; };
+    for (const [onClose, tag] of [['mark', 'mark'], ['delete', 'delete']]) {
+      const goneLedger = path.join(tmp, `feishu-gone-remove-${tag}.json`);
+      const inner = createMockLark();
+      let gone = new Set();
+      const execImpl = async (bin, args) => (args[1] !== '+create' && gone.has(eventIdOf(args)) ? GONE : inner.execImpl(bin, args));
+      const projs = sampleProjects();
+      await syncDeadlinesToFeishu({ projects: projs, calendarId: 'cal_work_01', ledgerPath: goneLedger, execImpl });
+      projs[0].deadlines = [projs[0].deadlines[0]]; // DL-0002 从项目移除
+      projs[0].deadlines[0].status = 'closed'; // DL-0001 办结
+      gone = new Set(['evt_sync_001', 'evt_sync_002']);
+      const r = await syncDeadlinesToFeishu({ projects: projs, calendarId: 'cal_work_01', ledgerPath: goneLedger, execImpl, onClose });
+      assert.equal(r.ok, true, `${onClose}: ${r.errors.join('；')}`);
+      assert.equal(r.summary.failed, 0, onClose);
+      assert.equal(r.summary.deleted, 2, onClose);
+      assert.equal(r.mappedCount, 0, onClose);
+    }
   });
 
   await runTest('isScheduleDeadline 准入过滤：非诉自动期限被排除，诉讼及非诉手动/已核验期限正常同步', async () => {

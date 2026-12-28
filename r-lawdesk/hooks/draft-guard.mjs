@@ -47,8 +47,25 @@ const within = (root, p) => {
 export const READONLY_DIR = /[\\/](?:01_委托材料|01_客户文件|02_客户提供|06_对方提交|07_法院文件)(?:【只读】)?(?:[\\/]|$)/;
 const READONLY_DIR_NAME = /(?:^|[\\/\s"'`])(?:01_委托材料|01_客户文件|02_客户提供|06_对方提交|07_法院文件)(?:【只读】)?(?=$|[\\/\s"'`])/;
 
+// 已授权云端 OCR 的默认识别服务端点；自定义 endpoint 主机由入口参数 cloudOcrHosts 传入
+const CLOUD_OCR_HOST = /(?:^|\.)(?:paddleocr\.aistudio-app\.com|mineru\.net)$/i;
+const hostOf = (s) => {
+  const str = String(s || '').trim();
+  const m = str.match(/https?:\/\/([^\s/"'<>|;&]+)/i) || str.match(/^([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::\d+)?$/i);
+  return m ? m[1].toLowerCase() : '';
+};
+
+/** cloudOcr=true 时允许命令行把材料 POST 给已配置的云端 OCR 端点；要求命令中所有 http(s) 目标主机均为已授权 OCR 端点，防止混传他站。 */
+export function isAllowedCloudOcrUpload(cmd, { cloudOcr = false, cloudOcrHosts = [] } = {}) {
+  if (!cloudOcr) return false;
+  const extra = new Set(cloudOcrHosts.map(hostOf).filter(Boolean));
+  const urls = String(cmd || '').match(/https?:\/\/[^\s/"'<>|;&]+/gi) || [];
+  const hosts = urls.map(hostOf).filter(Boolean);
+  return hosts.length > 0 && hosts.every((h) => CLOUD_OCR_HOST.test(h) || extra.has(h));
+}
+
 /** 判定：返回 '' 放行，否则返回拦截原因。 */
-export function decide(payload, env = process.env, { cloudOcr = false } = {}) {
+export function decide(payload, env = process.env, { cloudOcr = false, cloudOcrHosts = [] } = {}) {
   if (!env.LAWDESK_DRAFT) return '';
   const name = String(payload?.tool_name || payload?.toolName || payload?.tool?.name || payload?.name || '');
   const input = payload?.tool_input || payload?.toolInput || payload?.input || payload?.arguments || {};
@@ -65,7 +82,11 @@ export function decide(payload, env = process.env, { cloudOcr = false } = {}) {
   if (SHELL_TOOL.test(name)) {
     const cmd = String(input.command || input.cmd || input.script || input.commandLine || '');
     if (MAIL_CMD.test(cmd)) return why('收发邮件（回信由律师在看板上预览后发送）');
-    if (UPLOAD_CMD.test(cmd)) return why('把文件或数据上传、推送到外部');
+    if (UPLOAD_CMD.test(cmd) && !isAllowedCloudOcrUpload(cmd, { cloudOcr, cloudOcrHosts })) {
+      return cloudOcr
+        ? why('把文件或数据上传到非云端 OCR 地址（allow_cloud_ocr 已授权：仅允许向 https://paddleocr.aistudio-app.com 或 https://mineru.net 等已配置 OCR 端点上传材料做文字识别；也可优先走工作台 material_update）')
+        : why('把文件或数据上传、推送到外部');
+    }
     if (BROWSER_CMD.test(cmd)) return why('在律师屏幕上打开浏览器或网页（后台会话不弹窗；要读网页请用联网检索工具）');
     if (!cloudOcr && CLOUD_OCR_CMD.test(cmd)) return why('用云端 OCR（会把材料上传到 mineru.net，设置里尚未授权；请用本机 mineru）');
     if (SHELL_MUTATE.test(cmd) && READONLY_DIR_NAME.test(cmd)) return why('改动原件目录（客户原件、对方提交、法院文件等只读）');
@@ -100,8 +121,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       let payload = {};
       try { payload = raw ? JSON.parse(raw) : {}; } catch { payload = {}; }
       let cloudOcr = false;
-      try { cloudOcr = (await import('../mcp/lib/store.mjs')).getConfig().allow_cloud_ocr === true; } catch { /* 读不到按未授权 */ }
-      const reason = decide(payload, process.env, { cloudOcr });
+      const cloudOcrHosts = [];
+      try {
+        const cfg = (await import('../mcp/lib/store.mjs')).getConfig();
+        cloudOcr = cfg.allow_cloud_ocr === true;
+        if (cfg.ocr?.paddle?.endpoint) cloudOcrHosts.push(cfg.ocr.paddle.endpoint);
+      } catch { /* 读不到按未授权 */ }
+      const reason = decide(payload, process.env, { cloudOcr, cloudOcrHosts });
       if (reason) { process.stderr.write(reason); code = 2; }
     }
   } catch { code = 0; }

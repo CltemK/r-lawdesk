@@ -221,5 +221,5 @@ export function courtUnplace(id) {
     x.history.push({ at: nowIso(), action: 'court_unplaced', project: pl.project_name });
     return x;
   });
-  return { ...summary(m), restored: r.restored, errors: r.errors, removed_deadline: removedDeadline, project_name: pl.project_name, created_project: pl.created_project, recorded: pl.recorded };
+  return { ...summary(m), restored: r.restored, errors: r.errors, removed_deadline: removedDeadline, project_name: pl.project_name, project_root: pl.root, created_project: pl.created_project, recorded: pl.recorded };
 }
