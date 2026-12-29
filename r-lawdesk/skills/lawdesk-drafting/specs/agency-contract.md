@@ -33,4 +33,4 @@ file_name: "民事委托代理合同_{委托人简称}.docx"
 
 ## 来源与变更
 - 完整原文：`legacy/china-civil-filing-materials/SKILL.md`；统一录入结构 `references/filing-intake-schema.md`。
-- 0.1.0：由 china-civil-filing-materials 的 通用民事委托代理合同模板 迁入。
+- 0.1.0：由 china-civil-filing-materials 的通用民事委托代理合同模板迁入。

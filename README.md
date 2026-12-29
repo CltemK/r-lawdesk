@@ -1,61 +1,53 @@
-# 律所工作台 · ZCode 插件 + 界面增强（Law Desk）
+# 律所工作台 · ZCode / Antigravity 插件 + 界面增强（Law Desk）
 
-> MIT 许可（见 LICENSE）；第三方组件与方法论来源见 THIRD-PARTY-NOTICES.md。
+> 当前版本：**v1.5.2** · [版本发布页（Releases）](https://github.com/CltemK/r-lawdesk/releases) · MIT 许可（见 LICENSE）；第三方组件与方法论来源见 THIRD-PARTY-NOTICES.md。
 
 <img src="screenshots/home.png" width="900">
 
-在 ZCode 里办案用的「律所工作台」：只做**程序性**的事（客户、建档、收料归集、项目看板），对话、读文件、起草都交给 ZCode 本身和 ZCode 里装的技能。分两层（做法分别对标 luxi233/ZcodePro 与 duanluan/zcode-pro）：
+在 **ZCode** 与 **Antigravity** 里办案用的「律所工作台」：聚焦**程序性事务与工作流基础设施**（建档、材料归集与索引、期限与飞书日历同步、收件与法院送达、招投标雷达、本地知识库、项目看板），对话、读文件与法律起草交给宿主本身和办案技能。分两层（做法分别对标 luxi233/ZcodePro 与 duanluan/zcode-pro）：
 
 | 层 | 目录 | 作用 |
 |---|---|---|
-| **插件** r-lawdesk | `r-lawdesk/` | 官方插件格式：MCP 工具 + 命令 + 侧栏面板 + 钩子。**自带一套去品牌通用版办案技能与检索/文档子代理** |
-| **界面增强** 律所工作台 Pro | `lawdesk-pro/` | 启动器经调试端口向 ZCode 窗口注入脚本（不改 ZCode 文件），在侧栏插入自建独立区块（未读专属行 + 收口行） |
+| **插件** r-lawdesk | `r-lawdesk/` | 官方插件格式：89 个 MCP 工具（分层按需暴露，省 Token）+ 命令 + 侧栏/全页看板 + 钩子。**自带一套去品牌通用版办案技能与 3 个子代理**，同时支持 ZCode 与 Antigravity 双宿主联动 |
+| **界面增强** 律所工作台 Pro | `lawdesk-pro/` | 启动器经调试端口向 ZCode 窗口注入脚本（不改 ZCode 文件），在侧栏插入自建独立区块（待查看/运行中行 + 收口行）与输入框统计条 |
 
-视觉：暖灰表面、陶土主色、发丝细边、状态灯、分段胶囊（Atlas 风格界面）。
+视觉：**Hybrid D 桌面工作台**（220px 三组结构化侧栏导航、浅/深双主题、灵动 Atlas 与简约 Claude 双风格、离线内联变量字体 `Inter Variable` + `JetBrains Mono Variable`、单文件零外联）。
+
+> **v1.5.2 最新更新**：加固飞书日历同步可靠性（`--skip-room-check` 规避 `lark-cli 1.0.101` 404 及旧版自动回退、识别 `193003` 已删日程重建/清理、`owner.json` 心跳互斥锁）、新增单项目期限变更自动增量同步、对齐已授权云端 OCR 护栏与任务书指引，并修复 `plugin-guard` 对只读/复制命令的误拦问题。完整变更见 [v1.5.2 Release](https://github.com/CltemK/r-lawdesk/releases/tag/v1.5.2)。
 
 ## 和其他台、和技能的关系
 
 - **范围**：客户只作为项目里的文字记录，不做客户库与利益冲突检索。
-- **自带通用版技能**：`r-lawdesk/skills/` 下带案件管理（lawdesk-casebench）、材料预处理（lawdesk-material-prep）、法律检索分析（lawdesk-research-analysis）、文书生成（lawdesk-drafting）、合同审查（contract-review）五个通用版技能（面板内调用名 `r-lawdesk:<名>`，裸名亦可）与 legal-research、doc-gen 两个子代理，开箱即用；你另装的同类用户级技能以裸名优先，想用自己的版本直接装即可。建档目录**照 lawdesk-casebench 目录协议**：
-  - `NN_名称` 目录；
-  - `matter.type` 只用 litigation / counsel / non-litigation；
-  - 建档同时写 `_case_state.json`；
-  - 案卷名按「客户简称_类型_事项简称_年度」。
-- **设置页（1.1.0 分区化）**：常规 / 外观与动效（浅色·深色·跟随 ZCode，页头 ◐ 一键切换；动效标准·减弱·跟随系统）/ 期限与提醒 / 事项类型 / 文档识别（检测 MinerU 技能、`mineru-open-api`、本机 `mineru` 与 token，未就绪时首页提示安装）/ 技能（法律相关技能清单，用户级与工作区技能可停用·启用）/ 数据服务（只读列出已配置的 MCP 服务，推荐法规检索与企业信息两类）/ **收件**（1.2.0：邮箱与飞书 12368 短信群的设置、就绪检查、测试连接、检测群，缺什么可「让 AI 帮我配置」）/ 每日简报（1.1.1 起检测简报定时任务、邮箱账号、读取的微信账号，缺什么可「让 AI 帮我部署」）/ 关于（版本、**新版本检查**）。
-- **技能冲突检查**：面板「设置 → 技能」或对话里让 AI 调 `lawdesk_doctor`。它会扫描 ZCode 能发现的技能（`~/.zcode/skills`、`~/.agents/skills`、案件库上溯的 `.zcode/skills`、已装插件的 skills），列出和工作台约定打架的地方，**给出技能文件与行号，由你去改技能**。目前检查：
-  - 目录预设与工作台不一致（对比技能 `assets/presets/*.json`）；
-  - 技能让 AI 自行归类、归档材料（与中转站人工归集冲突）；
-  - 收料口还是「原始案卷/原始材料」，或目录名还是「NN - 名称」/emoji；
-  - 「其他」类项目不在技能的三种类型里（提示）；
-  - 用户级命令和 /lawdesk、/new-matter、/intake 重名。
+- **自带通用版技能与子代理**：`r-lawdesk/skills/` 下带案件管理（`lawdesk-casebench`）、材料预处理（`lawdesk-material-prep`）、法律检索分析（`lawdesk-research-analysis`）、文书生成（`lawdesk-drafting`）、合同审查（`contract-review`）五个通用版技能（面板内调用名 `r-lawdesk:<名>`，裸名亦可）与 `legal-research`、`doc-gen`、`draft-writer` 三个子代理，开箱即用。
+  - **L1 / L2 / L3 轻重分层减负**（1.4.1）：日常短咨询与 ≤3 份短件走 L1 极速档（靶向核验 1–3 点、免建 RA/底稿目录、收工 `quick-note`）；常规文书与合同审查走 L2 常规档；重大诉讼/意见书/尽调走 L3 重案档（最多 2 份研判文档、最多 1 轮实质把关 + 1 轮出厂机检，不套娃复核）。
+  - **三轨排版与去 AI 味**：`lawdesk-drafting` 内置商业常法 / 诉讼递交 / 合同交易三轨排版令牌（`lawdesk_standard.py` + `verify.py`，渲染图进系统 `%TEMP%`）与去 AI 味引擎 `style_guard.py`；`contract-review` 内置 `docx_review_guard.py` 交付时间分布与防泄漏护栏。
+  - **按需停用与自定义**（1.4.3）：你另装的同类用户级技能以裸名优先；部署 Antigravity 时自动跳过同名自带技能防重复占用上下文；设置页支持停用/启用自带技能或一键复制到用户级目录自定义改造。
+  - 建档目录**照 `lawdesk-casebench` 目录协议**：`NN_名称` 目录、`matter.type` 只用 `litigation` / `counsel` / `non-litigation`、建档同时写 `_case_state.json`、案卷名按「客户简称_类型_事项简称_年度」。
+- **设置页（13 个分区）**：常规（案件库、对话工具档位、省 Token 体检与一键优化）/ 外观与动效（灵动·简约双风格、浅色·深色·跟随 ZCode、动效）/ 期限与提醒（临近口径、法定期限规则、飞书日历同步与自动增量同步）/ 事项类型 / 文档识别（PaddleOCR 云端 / MinerU 云端 / 本地 MinerU 三引擎与在线探测）/ 收件（邮箱与飞书 12368 短信群）/ 技能（停用·启用·自定义·冲突检查）/ 数据服务（只读列出已配置 MCP）/ 每日简报 / 招投标雷达 / 个人改稿习惯 / AI 额度 / 关于（版本、新版本检查、完整性检查与诊断）。
+- **技能冲突检查**：面板「设置 → 技能」或对话里让 AI 调 `lawdesk_doctor`。它会扫描宿主能发现的技能，列出与工作台约定冲突的位置（文件与行号），支持一键「让 AI 帮我修复」。目前检查目录预设一致性、AI 自行归档冲突、旧收料口/目录命名、「其他」分类提示与命令重名。
 
 <img src="screenshots/settings.png" width="720">
 
-## 功能
+## 核心功能
 
 | 功能 | 说明 |
 |---|---|
-| **项目分类** | **诉讼**（含仲裁、行政、执行）/ **顾问**（常法卷）/ **专项** / **其他**（只做区分，几个通用目录，不套技能规范）。四类可在设置里各指定一个存放文件夹 |
-| **新建项目** | 头部「＋ 新建项目」专注弹窗或 `/new-matter`；目录名按「客户简称_类型_事项简称_年度」自动生成，可改。**建案不选程序**——程序由「我方地位 + 当前程序阶段」自然体现，案件推进时在项目卡「程序」弹窗里设置/完结并推进（旧程序永久进 `matter.procedure.history`） |
-| **常法事项** | 顾问项目卡片「新建事项」专注弹窗或工具 `counsel_item_add`：`01_合同审核/YYMMDD_事项名/{01_客户文件, 02_律师工作, 90_转换件}` |
-| **编辑 / 删除项目** | 项目卡「编辑」专注弹窗（1.1.1 起与新建项目共用同一张字段表，诉讼案可在其中补录历经阶段；目录名与分类只读——改目录会断会话链接）；「删除」红色确认弹窗 → **整卷移入 `案件库\99_回收站`**（带时间戳、可恢复、不物理删除；运行中有会话的项目拒绝删除；扫描器跳过回收站）。对话里也可用 `project_update` / `project_delete`（后者必须 `confirm: true`） |
-| **案件会话** | 案件 = ZCode 项目，案件下多会话：侧栏未读专属行不承载会话——切换/新开走面板项目卡的会话区（抽屉里点会话卡经注入层代理点击原生行；「＋ 新会话」走该案分区的原生按钮），或直接点 ZCode 原生列表。**新草稿确认后自动预填项目/事项绝对目录，只填不发送**；空工作区通过 ZCode 官方 `onOpenWorkspacePath` 事件确认，不再拿旧会话选中行误判切换失败（0.4.32 / 注入 0.5.24）。0.4.49 / 注入 0.5.31 起「＋新会话并填目录」**优先走官方通道**：插件自带的扩展（`r-lawdesk/extension`，声明在 plugin.json 的 `extension` 字段，由 ZCode 扩展宿主加载）调用 `workbench.startDraft`，ZCode 自己在目标工作区开草稿并预填，不模拟点击、不往输入框打字；扩展没连上（旧版 ZCode、扩展未激活）才退回备用路径，并改按主区顶栏的 draft 标记确认草稿（旧判据「侧栏没有选中行」在切换工作区时会卡住） |
-| **专注工作台**（0.4.22） | ①分类页**点项目卡标题进专注页**（两栏：左=信息+事项(顾问)/会话，右=期限+成果）；②顾问**事项实体化**：`project_workspace` 从目录推导事项（类别/日期/文件计数/挂接会话数）并带回该项目全部会话，点进**事项专注页**；③**会话↔事项归属**：事项页「＋新会话」的会话自动挂到该事项——helper 登记意图，只把「意图登记之后新建」的会话挂过去（按 ZCode 记的会话创建时间配对；扩展在线时再绑定到具体草稿），同项目的旧会话永不被改挂（0.4.49 重做，此前按侧栏选中行/更新时间认会话会把旧会话改挂）；顾问项目级「＋新会话」先弹**事项选择器**；④**成果卡**：优先展示 lawdesk-casebench 登记的 `_case_state.json.artifacts[]`，无登记列成果目录/事项 02_律师工作 文件，点击 reveal 定位（`/api/reveal` 白名单放宽到案件库内）；⑤**会话移动**（0.4.49）：项目页会话清单、事项页会话行的「移动」或工具 `session_link`，在同一项目的事项之间改挂或解除挂接（已挂事项的会话带事项名小签）——**跨项目不支持**，会话的工作目录在新建时就固定了，要归到别的项目请在那边新开会话 |
-| **文件归集** | 每类一个**公共中转站** `<该类文件夹>/12_<分类>中转站`（`12_诉讼中转站`/`12_顾问中转站`/`12_专项中转站`/`12_其他中转站`，资源管理器快速访问里一眼可分；旧名 `12_文件中转站` 首次访问自动改名）：看板点进该分类 →「文件归集」页签树状列出（自动解压 zip、标重复、按文件名**预填**目标项目与去向；同客户多项目等猜不准的不预填）→ 你逐件或逐文件夹确认 → **移动**归位（可选加 `YYMMDD_` 前缀）→ 每批记在 `_staging.json`，可整批撤销；不要的移入 `_回收站`。归集弹窗先列项目/单位，点进才列目录/事项，二级目录默认折叠；**上次实际去向优先定位并标「上次」，但不自动选中**；勾选/折叠/点选去向时列表保持滚动位置不跳首行（0.4.36）。「归集快照」四处失效兜底（0.4.37）：新建/编辑/删除项目、新建事项成功即静默重扫（pokeIntake，保留勾选）；切回归集页、显式刷新也顺手重扫；「按建议归集」执行前重扫（旧快照的建议永远指向不了新建项目）；去向第一步「刚建项目（≤7 天）」置顶带「新建」徽章、搜索可按案卷名命中；第二步（已进某项目）搜索无命中时自动回退跨项目搜索（0.4.38）。存量案件自己的旧收料口仍可按项目归集 |
-| **期限** | 首页看板「期限日历」（月历 + 当日/近 30 天议程，一键办结）或项目卡「期限」：诉讼类按 13 条期限规则登记（**仅诉讼类可用，数据层校验**）——有算法的填起算日自动推算（开始日不计入、按月/年的月末对齐；**不顺延节假日**），开庭日等无算法的填文书载明的截止日；也可切到「自定义期限」（1.3.1）自填期限类型（如收集证据、提交鉴定材料，可从以前填过的和常见类型里选），截止日直接填或按「起算日＋天数」推算；顾问/专项/其他项目不套规则，直接填日期自由登记。日期须为真实存在的日历日（2026-02-31 这类拒绝）；可改日期、标核验、办结、删除。一律先标「未核验」，回原件核对后再勾。条目写在 `_case_state.json`，编号 `DL-0001`、状态 `open/closed`，与 lawdesk-casebench 的 `deadline add/close` 互通 |
-| **扫描件 OCR** | `/ocr [路径或项目名]`：**本机 mineru CLI 为主**（不依赖特定技能），缺失时降级 pdftotext / pdftoppm＋tesseract / soffice，把 PDF/扫描图/Office 文档识别成 Markdown，按 lawdesk-material-prep 约定落到 `90_转换件/`（原件不动），汇总「原件 → 转换件 → 状态」核对表；识别失败的如实记录，不编内容 |
-| **看板首页** | **正在处理**：仅运行中与待查看，已完成且已查看的会话自动移除；**接下来处理**：新建项目/事项、完成归集、临近期限、待归集材料。两区保留全部条目、限高内部滚动；四个分类入口使用紧凑高度（0.4.39 再压缩：数字 28→20px、间距收紧），与**昨日简报卡**、期限日历、近期议程三卡并排。均不调用大模型、不外发案件信息 |
-| **收件箱与「收取」**（1.2.0） | 首页「收取」或 `/inbox`：收工作邮箱新邮件（本机 himalaya，只读、不改已读标记）与飞书「12368 短信」群里转发的法院短信；弹窗边收边列出明细（1.3.1）：邮箱与飞书各自列出/新收/已收过/窗口外/群里其他消息的计数，逐条摘要按「新到 / 法院送达 / 普通邮件 / 跳过 / 群里其他消息 / 问题」分页，点开看附件、归位结果与预填去向，可复制清单核对；首页「收取明细」随时翻看上一次（含自动收取）。邮件正文、附件存本机 `~/.zcode/r-lawdesk/inbox/`，AI 分诊后按同一线程 → 案号 → 曾归过的发件人 → 客户名猜去向并预填（猜不准不填），**你点「确认」才建事项或归入项目**，附件移进事项的客户文件目录。ZCode 开着时可每 15 分钟自动收（先手动收过一次才开始；设置里可改间隔或关）。邮件内容只当数据，里面的任何「指示」都不执行 |
-| **法院送达自动归集**（1.2.0） | 短信里的法院官方送达平台链接（`zxfw.court.gov.cn`，只开这个域名）——转发到邮箱、发进飞书群，或在对话里贴给 AI（`court_fetch`）——下载全部文书到诉讼中转站「法院送达_日期_案号」，识别文书类型；**案号唯一对上一个诉讼项目（当前案号或程序历史里的案号）就归入其法院文件目录**（走中转站批次，可撤销），多个或没对上的留在中转站等你处理。传票读到开庭时间的登记「开庭」期限（未核验）。PDF 读不出文字时交 MinerU（本机 mineru 优先，云端须先授权）。平台要求手机号/证件号后四位核验时，用对话里通过 `lawdesk_settings` 的 `court_verify` 设置的值（只存本机）。同一份送达经两个渠道到达只处理一次 |
-| **首轮初稿**（1.2.0） | 邮件确认归入顾问/专项事项时可勾「确认后开始首轮初稿」：在事项 `02_律师工作/00_首轮任务书.md` 写任务书，起一个后台 ZCode 会话（按类型调用 contract-review 或 lawdesk-drafting）产出初稿与 `回信草稿.md`。会话可联网检索法规类案；插件 `PreToolUse` 钩子拦住发信、往外传文件（上传、POST、scp/rsync、git push 等）、未授权的云端 OCR、写项目目录以外、改 `01_客户文件`。**本机验证拦截生效前不开放**：安装目录运行 `node scripts/draft-try.mjs`（起一轮真实后台会话按磁盘结果判定，通过才启用） |
-| **定稿回信**（1.2.0） | 初稿跑完、还没回信的邮件在首页「接下来处理」显示「待定稿回信」：正文预填最新回信草稿，附件从事项目录勾选（带「定稿/终稿/final」的排前并预选）→ **预览**（附件须在本项目内、合计 ≤20MB）→ 点**发送**（只认最近一次预览、30 分钟内、用一次作废；预览后附件改过就拒发）。用 himalaya 发出，`In-Reply-To`/`References` 接上原线程，已发原文存为事项目录 `YYMMDD_已发回信_主题.eml`。也可「不回信，办结」 |
-| **AI 额度**（1.3.0） | 首页最下方「AI 额度」卡：智谱 GLM / Kimi / MiniMax 的 Coding Plan 各窗口（5 小时、本周）**还剩**多少与重置倒计时，DeepSeek 显示按量余额；剩余 <35% 标橙、<15% 标红，查询失败的账号单独提示（带服务商原始报错）。账号在 **设置 → AI 额度** 增删（同一服务商可多个），Key 只存本机 `~/.zcode/r-lawdesk/ai-quota.json`、不回传面板（只显示尾号）。服务端直连各家接口，每 10 分钟刷新一次（卡上 ⟳ 立即刷新）；Kimi 依次试 Kimi Code 与 Moonshot 开放平台地址。对话里让 AI 调 `ai_quota` 也能问「额度还剩多少」 |
-| **会话统计条**（1.3.0，需律所版启动器） | ZCode 会话输入框正下方一排无底色小胶囊：生成中实时 tok/s（空闲时显示轮次/步骤与平均速度）、本会话 Token 总量与缓存命中、上下文占用、**当前模型对应的订阅余量**；点胶囊看明细。数据只读本机 ZCode 会话库 `<数据目录>/.zcode/cli/db/db.sqlite`；条高 18px 贴在输入框下方，让开 ZCode 自己的元素；条尾 × 或 设置 → 外观与动效 开关 |
-| **期限时间轴**（1.3.0） | 首页期限卡三种样式（设置 → 期限与提醒）：**日历条**（默认，14 天一天一格，有期限的格铺紧急度底色、格内细线表示项数，点格看当天，同日其他项收成小胶囊）/ **时间轴**（标签铺在轴上，按道排布、不重叠不出界，轴上圆点标真实日期）/ **聚合轴**（同日合成一枚计数圆点，只给选中那天挂标签） |
-| **昨日简报**（0.4.39） | 首页与期限日历、议程并排的**简报卡**：展示 ZCode 自动化「每日邮件微信简报」的产物（昨日微信+邮件工作摘要 caption、全文、图卡 PNG），状态徽标（今日已出/生成中/今日未生成）。**每个自然日第一次打开 ZCode（律所版启动器随 ZCode 启动）自动触发**该自动化任务（无头 CLI 复用任务的 prompt/工作区/模型，日志与状态在 `~/.zcode/r-lawdesk/digest-run.log` / `digest-state.json`）；当天产物已出或原生定时已跑过会自动让路；也可点「立即生成/重跑」手动补跑。**可选功能**：在设置页填「每日简报产物目录」并保存后才启用（未设置＝整卡不出现、触发跳过）。简报的数据源工具（如 himalaya 命令行邮件客户端、微信记录读取工具）**由你自行在本机部署**，见下方「每日简报自备指南」 |
-| **导航与返回** | 分类页 / 项目沉浸页 / 事项页的返回键**按来路回退**（0.4.24 导航栈）：从分类页进项目页返回回分类页，不再一律跳看板；文案跟随实际去向。项目卡与进行中行显示**最近一次会话时间**、会话行带运行中标记——哪个案子最近工作过一眼可辨 |
-| **事项管理（顾问）** | 专注页事项按 **待处理 → 最近工作 → 其他事项** 分组：运行中、待查看、新建待开始（本地记录 + 近三天无工作稿/无会话兜底）、刚归集材料进入待处理，陶土边条与状态签突出；其他事项降低视觉权重。事项页可**改名**（沿用日期前缀，挂接的会话跟着改指）与**删除**（整夹移入 99_回收站，有会话在跑时拒绝）。归集弹窗常法卷为**两步式**：先选顾问单位再选事项（与新建事项第一步同构，切换时保留单位） |
-| **省 Token 工具分层与工作流简报**（1.3.4） | 模型每次请求都会携带 MCP 工具说明。工作台按职责拆层：**默认（均衡 `standard` 档）只下发 16 个日常办案与写入工具**，把收件/法院送达/回信（`inbox`）、管理维护（`maintenance`）与删除（`danger`）默认收起，模型侧工具上下文较旧版直降 62%；在 **设置 → 常规 → 对话工具档位** 可一键下拉切换 **省流（8 工具，省约 87%）/ 均衡（16 工具，默认）/ 全量（40 工具）**，保存到案件库 `_lawdesk.json`（环境变量 `LAWDESK_TOOL_PROFILE` 可覆盖）。需要时模型或斜杠命令调用 `lawdesk_tools` 按组开关；**面板所有功能不受影响**。另增 `workflow_brief` 工具：按文书类型或一句话任务返回技能路由、文件路径、小标题与硬规则摘要（1–2KB），替代通读整份 SKILL.md 与 `_registry.json` |
+| **桌面工作台 UI v2（Hybrid D）**（1.4.5–1.5.1） | 左侧 220px 三组导航（**概览看板 / 业务卷宗 / 情报与知识**），支持浅/深双主题与 **灵动（Atlas）/ 简约（Claude）** 双风格切换。首页为极简双排结构（「晨报 + 期限 / 正在处理 \| 接下来处理」），内置离线变量字体 `Inter Variable` + `JetBrains Mono Variable`（零外联）。分类页项目列表为**双向网格表格**，按分类区分默认列、支持列头拖拽调宽（双击还原）与字段显隐/顺序持久化 |
+| **双宿主联动（ZCode + Antigravity）**（1.4.0–1.4.4） | 一套案件库、运行态与界面偏好双向互通（`ui.json` 服务端持久化）。`lawdesk_board` 声明 `com.google.antigravity/ui` 双入口（右侧辅助窗 `aux_pane` + 左侧全页视图 `global`）；`hooks/running.mjs` 与 `hooks/plugin-guard.mjs` 支持 `--antigravity` 协议模式；面板内直发新对话、`fileView` / `ui_reveal` 打开文件；Antigravity 下被工具档位收起的工具自动标 `_meta.ui.visibility = ['app']`（模型侧 0 Token，面板全功能直调） |
+| **项目分类与增删改** | **诉讼**（含仲裁、行政、执行）/ **顾问**（常法卷）/ **专项** / **其他**（四类可分别指定存放文件夹）。新建/编辑共用专注弹窗（建案不选程序，推进时在「程序」弹窗设置并留存历史）；删除整卷移入 `案件库\99_回收站`（运行中有会话拒绝删除，可恢复、不物理删除）。对话里支持 `project_update` / `project_delete`（需 `confirm: true`） |
+| **顾问事项与全路径检索** | 顾问项目下可新建/改名/删除事项（`01_合同审核/YYMMDD_事项名/{01_客户文件, 02_律师工作, 90_转换件}`），专注页按 **待处理 → 最近工作 → 其他事项** 分组。项目页「事项」卡、分类页搜索与全局 `Ctrl/⌘+K` 搜索面板均支持按事项名、类别、日期多词即时检索并直达事项页 |
+| **案件会话与状态对账** | 案件 = 项目，案件下多会话；优先通过扩展通道调用 `workbench.startDraft` 在目标工作区开草稿并预填目录（失败时退回三路就绪检测备用路径）。`session_link` 支持在同一项目的事项之间移动会话。`reconcileRunning` 结合 ZCode 回合台账、子智能体状态与进程存续对账，并支持只读索引 Antigravity 对话；自动过滤孤儿未读与无头会话误标，避免会话结束后仍挂「运行中 / 待查看」 |
+| **文件归集与公共中转站** | 每类一个公共中转站 `<该类文件夹>/12_<分类>中转站`（`12_诉讼中转站`/`12_顾问中转站`/`12_专项中转站`/`12_其他中转站`）：自动解压 zip、标重复、按文件名预填目标项目与去向（猜不准不预填），支持树状勾选、整夹移动（可选加 `YYMMDD_` 前缀）、批次撤销与回收站；新建/编辑/删除项目或事项后自动静默重扫，常法卷采用两步式（先选单位再选事项） |
+| **材料索引与一键前置工作**（1.4.3–1.5.2） | **`material_scan` / `material_update`**：按 SHA-256 指纹增量扫描原件目录，仅处理新增/变更文件，生成 `90_转换件/_清单/材料索引.{json,md}`（与 `lawdesk-material-prep` 互通）。**`prep_start` / `prep_status`**：一键启动前置工作会话衔接材料梳理与初步研究；对话型任务超 12 小时无小结自动判失败，同项目/事项重开自动顶掉旧未完成记录，失败超 14 天不带入看板 |
+| **三引擎文档识别（OCR）**（1.5.1） | `/ocr [路径或项目名]` 及材料索引支持三路径切换与顺延回退：**云端 PaddleOCR**（异步任务 API，超长 PDF 自动切片回填）、**云端 MinerU CLI**（`mineru-open-api`）与 **本地 MinerU CLI**（纯离线不上传）；缺失时降级 pdftotext / pdftoppm+tesseract / soffice。设置页提供 `ocr_probe` 在线探测、1 页实测与本地用量估算 |
+| **期限、时间轴与飞书日历同步**（1.3.0–1.5.2） | 诉讼类按 13 条规则自动推算（不含节假日顺延）或切换「自定义期限」；非诉讼项目禁止 AI 自动写入期限，仅允许诉讼法院文书自动登记或面板手动登记（`source=manual`）。首页期限卡支持 **日历条 / 时间轴 / 聚合轴** 三种样式。**飞书日历单向同步**（基于本机 `lark-cli`）：严格按 `isScheduleDeadline` 准入并自动撤销误同步事件（附存量清理脚本 `scripts/clean-legacy-deadlines.mjs`）；`+update` 带 `--skip-room-check`（规避 `lark-cli 1.0.101` 404 并兼容旧版回退）；识别 `193003 event is deleted`（活跃重建、已办结/已移除直接清账本）；自带 `owner.json` 心跳互斥锁；开启「期限保存时自动增量同步」后，期限增改删与法院送达归位/撤销（涉及开庭期限）均仅同步当前项目（失败只提示、不阻断保存）；手动同步如实报告失败明细 |
+| **本地知识库（Obsidian LLM Wiki）**（1.5.0） | 原位只读优先挂载本地 Obsidian 知识库（遵循 `.wiki-schema.md`，`raw/` 严格只读、`wiki/` 读写），基于 SQLite FTS5 提供中文/2 字短词/别名展开/标签分类检索（结果 ≤8 KB）、`[[双链]]` 跳转、一跳反链与 `kb_capture` 知识沉淀；支持设置页或 `LAWDESK_KB_ROOT` 覆盖根目录 |
+| **招投标雷达**（1.5.0） | 接入 **AlphaLawyer 法律招标** 数据源，支持地区限定、关键词筛选、公告去重、中标结果关联、追踪标记与一键转化为项目 |
+| **收件箱、法院送达、初稿与回信**（1.2.0–1.3.1） | 首页「收取」或 `/inbox` 收取工作邮箱（himalaya 只读）与飞书「12368 短信」群，弹窗边收边展示分tab明细，支持每 15 分钟自动收取。短信里的 `zxfw.court.gov.cn` 官方链接自动下载到诉讼中转站，案号唯一命中诉讼项目即归入 `07_法院文件` 并从传票登记「开庭」期限（支持批次撤销，跨域重定向剥离核验 Cookie）。确认归入顾问/专项事项可勾选启动「首轮初稿」（须先跑 `node scripts/draft-try.mjs` 验证拦截生效），产出初稿与回信草稿后经「预览令牌（30 分钟/一次有效）→ 发送」完成定稿回信并按线程存档 |
+| **昨日简报**（0.4.39 / 1.5.1） | 首页与期限并排的可选简报卡：展示自动化「每日邮件微信简报」产物。**当天写出 `briefing_<覆盖日MMDD>fullday.txt` 即算今日已出**（图卡 PNG 与 `caption_<MMDD>.txt` 均为可选），并自动收口当天遗留异常状态，避免重复触发。每个自然日首次用律所版启动器打开 ZCode 时自动触发（未填目录则整卡隐藏、跳过触发） |
+| **AI 额度与会话统计条**（1.3.0） | 首页「AI 额度」卡直连智谱 GLM / Kimi / MiniMax / DeepSeek 查询 Coding Plan 余量与按量余额（Key 经 `vault.mjs` 加密落盘，不回传面板），每 10 分钟刷新；对话可调 `ai_quota`。ZCode 会话输入框下方显示 18px 无底色统计条：实时 tok/s、Token 总量与缓存命中、上下文占用与当前模型订阅余量 |
+| **安全护栏、脱敏、习惯与辅助工具**（1.5.0–1.5.2） | 面板专用 `APP_ONLY` 工具（15 个）增加服务端 `__app_token` 硬拦截；`vault.mjs` 对 OCR 令牌、飞书 Secret、送达核验码与 AI 额度 Key 加密落盘（Windows DPAPI / AES-256-GCM）；`draft-guard` 守卫五大 `【只读】` 原件目录并按 `allow_cloud_ocr` 白名单放行已配置 OCR 端点；`plugin-guard` 防范 `~/`、环境变量与相对路径绕过写入，同时剔除 `2>/dev/null` 等重定向并分段解析避免误拦只读/复制命令；另含零外连 HTML 时间轴与关系图沙箱预览、`contract_host_check`、`delivery_check`、按需可逆脱敏、个人改稿习惯学习、快递物流追踪与常见纠纷咨询清单 |
+| **省 Token 工具分层与 `workflow_brief`**（1.3.4–1.4.3） | 共 89 个注册工具，**默认 `standard`（均衡）档**只向模型展开日常办案与写入工具（较全量约省 62%），**`minimal`（省流）档**仅常驻 8 项核心工具（约省 87%），**`full`（全量）档**始终展开 40 项能力；`lawdesk_tools` 按组按需开关，面板直调不受限制。`workflow_brief` 按 L1/L2/L3 返回最小路径与硬规则；设置 → 常规提供「省 Token 体检与一键优化」 |
 
 <img src="screenshots/category.png" width="720">
 
@@ -70,35 +62,27 @@
 | 专项 | non-litigation | 00_日程管理 · 01_委托材料【只读】· 02_客户提供【只读】· 03_研究与分析 · 04_文书与交付 · 90_转换件 |
 | 其他 | other | 01_收到材料 · 02_工作文件 · 03_成果 · 90_转换件 |
 
-每个项目另有 `matter.json`、`_case_state.json`、`00-案件笔记.md`、信息卡（诉讼 `00-案件信息.md`，其余 `00-项目信息.md`）。存量案件（旧目录名、`12 - 📥 原始案卷` 等旧收料口）照样识别，按 `matter.json` 记录的实际目录名寻址，不强制迁移。
+每个项目另有 `matter.json`、`_case_state.json`、`00-案件笔记.md`、信息卡（诉讼 `00-案件信息.md`，其余 `00-项目信息.md`）。存量案件照样识别，按 `matter.json` 记录的实际目录名寻址，不强制迁移。
 
 ## ZCode 侧边栏改了什么（律所工作台 Pro）
 
-在 ZCode 侧栏「新建任务 / 自动化 / 插件市场」与任务列表之间插一个独立区块「律所工作台」。**不移动、不重建 ZCode 自己的节点**；原生项目/任务只做 CSS 视觉排序与状态样式，避免和 React 虚拟列表抢 DOM。
+在 ZCode 侧栏「新建任务 / 自动化 / 插件市场」与任务列表之间插一个独立区块「律所工作台」。**不移动、不重建 ZCode 自己的节点**；原生项目/任务保持原顺序，避免和 React 虚拟列表抢 DOM。
 
 <img src="screenshots/pro-sidebar.png" width="560">
 
-- **未读专属行**（2026-11-10 二轮定案：先砍四级 工作台→分类→项目→会话，再砍与原生列表的重复）：标题行 + **「待查看」行** + 收口行。侧栏与 ZCode 原生任务列表不再重复——**运行中原生有转圈、当前案原生有选中高亮，均不占行**；「运行完未读」是原生表达不了的唯一信号，才在区块占一行（行首色点=分类：陶土=诉讼 / 绿=顾问 / 蓝=专项 / 土黄=其他）。**点行＝直接切到该案最新一条未读会话**；工作台行、看板行和原生会话行三条打开路径都直接清 `unread.json`，不再只依赖选中样式识别（0.5.27）
-- **标题行计数**：●N 运行中 ●N 待查看 在办 N（钩子信号 + ZCode 侧栏转圈两路汇总）。1.1.1 起区块同时列出**运行中**与**待查看**的案件（同样式、不同标识），点运行中的行直接切到正在运行的会话；只有真正点开该会话、或在其对话区操作过才清除待查看（此前停留在选中状态的会话一跑完就被误清）；上限 8 行，超出时末行「还有 K 件 · 看板」。标题行即看板入口
-- **原生项目/任务保持 ZCode 原顺序**（0.4.34 / 注入 0.5.26）：运行中、待查看和最近会话统一在看板「正在处理」，下一步待办统一在「接下来处理」，不在侧栏重复做一套排序；热更新会清除旧版写入的 CSS order 与状态样式
-- **会话跳转与「＋ 新会话」都在抽屉沉浸页**（会话卡点击经注入层代理点击原生行；＋走该案分区的原生「新建任务」按钮，从未打开的案件先 `ZCode.exe --open-workspace` 无确认切过去再开）。`zcode://` 深链只在辅助服务不可用时兜底
-- **案件 = 项目，案件下多会话**：会话数据来自 ZCode 任务索引（自动发现数据目录：环境变量 → ZCode 自己 `setting.json` 的 `dataBaseDir` → 家目录，多候选取 tasks 库最新的——ZCode 把数据目录配在应用内时不丢会话）
-
-- **抽屉铺满对话区**：左缘贴侧栏右缘、顶天立地（侧栏折叠/变宽自动跟随）；**左缘把手一键收回贴右缘**，收起后右缘留小把手再展开（Alt+L 开关）
-- **抽屉盖在 ZCode 标题栏拖拽条上也能点**（注入 0.5.23）：抽屉声明 `-webkit-app-region: no-drag` 把自己从窗口拖拽区里挖掉，几何落定后补一次不可见的布局让拖拽区重算——不下移、不抖、不重载面板（复现件见 `lawdesk-pro/tools/drag-region-repro/`）。兜底：`~/.zcode/r-lawdesk/ui.json` 里写 `"safeTop": true`，抽屉改从拖拽条下方开始
-- **全屏专注**（0.4.22）：点进项目/事项专注页时抽屉**自动全屏**（左缘推到 0 盖住侧栏）；Esc 分层＝先退全屏（抽屉仍在）、再收抽屉——焦点在面板里也能退出（面板把 Esc 转发给注入层）
-- **专注弹窗**：新建项目 / 程序（设置·完结并推进）/ 期限 / 新建事项都进弹窗（**Esc 与点遮罩不关闭**——只有 ✕/取消/关闭按钮收，防止误触丢输入；0.4.19 起），弹窗渲染异常时自动收掉遮罩，不会挡死面板
-- 顶部「律所工作台」行（Alt+L）：右侧浮层打开完整工作台；「交给 AI 处理」直接填进 ZCode 输入框
+- **标题行 + 待查看/运行中行 + 收口行**：标题行汇总 `●N 运行中 ●N 待查看 在办 N`（钩子信号 + ZCode 侧栏转圈两路汇总），列出运行中与待查看的案件（行首色点 = 分类：陶土=诉讼 / 绿=顾问 / 蓝=专项 / 土黄=其他；上限 8 行，超出时末行提示）。点击运行中行直切对应会话，点击待查看行直切最新未读会话并同步清 `unread.json`。
+- **会话跳转与「＋ 新会话」**：优先走官方扩展通道 `workbench.startDraft`，失败时经注入层代理点击或 `--open-workspace` 兜底，三路信号确认主区就绪后预填项目/事项目录（只填不发送）。
+- **抽屉铺满对话区与全屏专注**：左缘贴侧栏右缘、支持 `-webkit-app-region: no-drag`（兜底可在 `ui.json` 设 `"safeTop": true`），点进项目/事项专注页自动全屏，Esc 分层退出；`Alt+L` 开关。
+- **专注弹窗**：新建项目 / 程序 / 期限 / 新建事项等均在弹窗内完成（Esc 与点遮罩不关闭，防止误触丢输入）。
 
 <img src="screenshots/pro-drawer.png" width="720">
 
-侧栏无显示开关（0.4.21 起「左侧栏显示」设置面板随未读专属行移除；`/api/prefs` 端点保留兼容，旧 `ui.json` 键被注入层忽略）。读 ZCode 项目索引需要运行时有 `node:sqlite`：「ZCode 律所版」快捷方式默认用 ZCode 自带的 Node 24 运行时，满足；读不到时退回按项目名匹配。
-
 ## 安装前提
 
-- **Node.js（必需）**：v18 及以上，建议 **v22 LTS** 及以上（低版本读不到 ZCode 的会话索引，「正在处理」等会话信息会缺失）。到 [nodejs.org](https://nodejs.org) 下载 LTS 安装包，安装时保持勾选「Add to PATH」。插件的 MCP 服务由 ZCode 以 `node mcp/server.mjs` 启动，**没有 Node 时插件能装上，但面板读不到任何数据**；两个安装脚本都会检查并提示。装好 Node 后完全退出 ZCode（含托盘）再打开即可，不必重装插件。
-  - macOS：用 nvm / volta / fnm 等版本管理器装的 node，从程序坞打开的 ZCode 可能找不到；面板没数据时，在终端里运行 `~/.local/bin/zcode-lawdesk` 打开，或另装一份系统级 Node。
-- **Python（可选）**：只有自带技能里的部分脚本（脱敏、文风检测等）需要。
+- **Node.js（必需）**：v18 及以上，建议 **v22 LTS** 及以上（低版本缺少 `node:sqlite` 会话索引与知识库 FTS5 能力）。到 [nodejs.org](https://nodejs.org) 下载 LTS 安装包并勾选「Add to PATH」。
+  - macOS：若使用 nvm / volta / fnm，从程序坞打开的 ZCode 可能找不到 `node`，建议通过 `~/.local/bin/zcode-lawdesk` 启动或安装系统级 Node。
+- **Python（可选）**：自带技能里的部分脚本（排版 `lawdesk_standard.py`、去 AI 味 `style_guard.py`、合同审查交付护栏 `docx_review_guard.py`、PDF 分片回退等）需要。
+- **外部可选 CLI**：`lark-cli`（飞书日历同步）、`himalaya`（工作邮箱收发）、`mineru` / `mineru-open-api`（本地/云端 OCR）均为按需自备。
 
 ## 一键安装（Windows，推荐）
 
@@ -108,107 +92,109 @@ cd D:\r-lawdesk
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Desktop
 ```
 
-脚本会：① 把本目录注册为 ZCode **本地插件市场**并用自带 CLI 安装 `r-lawdesk@r-lawdesk-market`（安装即启用；内置插件清单编译在 ZCode 程序里，seed 进 resources 是无效的，2026-11-07 真机证实）② 创建开始菜单/桌面快捷方式 **「ZCode 律所版」**。
+脚本会：① 将本目录注册为 ZCode 本地插件市场并安装 `r-lawdesk@r-lawdesk-market`；② 创建开始菜单/桌面快捷方式 **「ZCode 律所版」**；③ 检测到 `~/.gemini/config` 时自动顺带部署 Antigravity 插件副本（亦可单独使用参数 `-Antigravity`、`-AntigravityOnly`、`-SkipBundledSkills`、`-ForceBundledSkills`）。
 
-之后：**完全退出 ZCode（含托盘图标）→ 用「ZCode 律所版」打开**。首次打开抽屉会让你填案件库根目录（可直接填原来的 `…\案件库`）。
+之后：**完全退出 ZCode（含托盘图标）→ 用「ZCode 律所版」打开**（或在 Antigravity 中重启/刷新 MCP 服务）。首次打开填写案件库根目录即可。
 
-- 更新插件：改完 `r-lawdesk\` 并升版本号后重跑一次脚本（幂等）。
-- **新版本提示**（1.1.0 起）：工作台 MCP 服务每天最多两次向 GitHub 查询本仓库（`CltemK/r-lawdesk`，见插件 `package.json` 的 `lawdesk.updateRepo`）最新 Release 的版本号（没有 Release 时取最大的 `vX.Y.Z` 标签；草稿、预发布不算），比当前版本新就在首页晨报卡出「新版本 X.Y.Z」胶囊，「设置 → 关于 → 更新」显示更新说明、发布页与升级三步，可手动「检查更新」或关闭自动检查（`check_update`）。只发一次不带任何案件或身份信息的普通请求，网络不通时安静失败。对话里可让 AI 调 `update_check`。
+- 更新：在安装目录 `git pull`（或解压新版覆盖）后重跑一次安装脚本（幂等）。
+- **新版本提示**：工作台每天最多两次向 GitHub 查询 `CltemK/r-lawdesk` 最新正式 Release，比当前版本新就在首页晨报卡提示，「设置 → 关于 → 更新」可查看说明与手动检查（也可调 `update_check`）；只发一次不含任何案件或身份信息的普通请求。
 - 卸载：`-Uninstall`（案件库数据不动）。
-- 安全：界面增强经 ZCode 调试端口（CDP，仅监听 127.0.0.1）注入；运行期间该本机端口开放调试通道，若不需要侧栏增强可跳过启动器、只装插件（插件功能完整且不开调试端口）。辅助服务的所有接口要求随机 token，「打开文件夹/预览」按白名单只开放案件库与简报产物目录。
-- 用普通 ZCode 图标打开时没有侧栏增强（插件功能仍在）；ZCode 已在运行且未开调试端口时，「ZCode 律所版」只提示、不会强杀它。
-- 启动日志：`~\.zcode\r-lawdesk\lawdesk-pro.log`。
-- macOS / Linux：`./install.sh [ZCode.app]`，之后用 `~/.local/bin/zcode-lawdesk` 打开。
+- 安全边界：界面增强仅经本机 127.0.0.1 CDP 调试端口注入；不需要侧栏增强时可只装插件、跳过启动器。辅助服务所有接口要求随机 token，「打开文件夹/预览」按白名单校验。启动日志：`~\.zcode\r-lawdesk\lawdesk-pro.log`。
+- macOS / Linux：`./install.sh [ZCode.app]`（支持 `--antigravity` / `--antigravity-only`），之后用 `~/.local/bin/zcode-lawdesk` 打开。
 
-## 备选：手动只装插件（不跑脚本）
+## 备选：手动只装插件（ZCode）
 
-1. ZCode → **插件市场 → 添加 → 添加插件市场**，填本仓库的绝对路径（例如 `D:\r-lawdesk`）。
+1. ZCode → **插件市场 → 添加 → 添加插件市场**，填本仓库绝对路径（如 `D:\r-lawdesk`）。
 2. 在「个人」下找到 **r-lawdesk-market** 市场 → **律所工作台（r-lawdesk）→ 安装**。
-3. 开一个新会话：输入 `/lawdesk`，或在新标签页/侧栏打开「律所工作台」面板。首次会让你填**案件库根目录**（可直接填原来的 `…\案件库`）。
+3. 新建会话输入 `/lawdesk`，或打开侧栏「律所工作台」面板，首次填入**案件库根目录**。
 
-前置：本机 PATH 上有 `node`（见上文「安装前提」）。更新：改完版本号后在市场源面板刷新 → 重装插件 → 开新会话。
+## 可选功能配置说明
 
-## 每日简报（可选功能）· 自备工具指南
+### 1. 每日简报（自备数据源）
 
-工作台**不内置、不自动安装**任何邮件/微信读取工具；简报的数据源由你自行部署：
+工作台不内置邮件/微信读取工具，按需自行部署：
 
-1. **建一个 ZCode 自动化任务**，标题带「简报」二字（首开触发器按标题匹配），prompt 写清你的数据源与产物要求，例如：
-   > 1、用 himalaya 读取我的工作邮箱，给我昨日工作相关邮件摘要；2、读取我的微信聊天记录，给我工作简报（排除非工作群）。调用图卡能力把简报做成图片。
+1. 在 ZCode 建一个标题含「简报」的自动化任务，提示词说明数据源及落盘目录。
+   产物约定：`briefing_<覆盖日MMDD>fullday.txt`（全文，**当天写出即算今日已出**）、`caption_<MMDD>.txt`（卡片正文，可选）、`archive/<YYYYMMDD>-briefing/`（图卡 PNG 等，可选）。
+2. 按需自备 [himalaya](https://github.com/pimalaya/himalaya)（邮件）与合规的本机微信记录读取工具（仅限本人账号）。
+3. 在 **设置 → 每日简报** 填入「简报文件夹」并保存。不填则整卡隐藏、跳过首开触发。
 
-   产物约定（落到第 3 步设置的目录）：`caption_<MMDD>.txt`（卡片正文）、`briefing_<覆盖日MMDD>fullday.txt`（全文）、`archive/<YYYYMMDD>-briefing/`（图卡 PNG 等）。
-2. **部署数据源工具**（开源，自行安装并配置账号）：
-   - 邮件：[himalaya](https://github.com/pimalaya/himalaya)（CLI 邮件客户端，IMAP/SMTP，配置在 `%APPDATA%\himalaya\config.toml`）；
-   - 微信记录：任选开源方案（wechat-decrypt 类工具），**仅用于你自己的账号，注意合规**；
-   - 图卡：任何 HTML→PNG 途径（如 playwright）。
-3. **工作台 设置 → 每日简报**填「简报文件夹」＝第 1 步的落盘目录 → 保存。首页出现简报卡即已启用；不填则整卡不出现、每日首开触发跳过。
-4. 每个自然日第一次打开 ZCode（律所版启动器）自动替该任务跑一轮；自动化里停用原生定时可防双跑。
+### 2. 收件与法院送达
 
-## 收件与法院送达（可选功能）· 配置说明
+1. **邮箱（himalaya）**：安装并运行 `himalaya account configure` 配置工作邮箱（授权码自行在终端输入）。若邮箱需经本机 TLS 桥转发，可在设置高级项填入本地桥启动命令。
+2. **飞书「12368 短信」群**：在飞书开放平台创建企业自建应用并开通群消息只读权限（`im:message`），拉入收短信的群后在 **设置 → 收件** 填写 App ID 与 App Secret（密文保存），点「检测群」与「测试连接」。
+3. **短信转发进群**：在群里添加自定义机器人，将手机收到的含「12368」短信转发到 webhook；带 `zxfw.court.gov.cn` 链接的消息自动识别为法院送达，其余群消息忽略。
+4. **核验码（可选）**：对话里通过 `lawdesk_settings` 设置 `court_verify`（加密存本机）。
+5. **首轮初稿**：在安装目录运行一次 `node scripts/draft-try.mjs` 通过实测后，确认弹窗才会开放「确认后开始首轮初稿」。
 
-「收取」有两个渠道，用哪个配哪个，都不配也不影响工作台其他功能。设置 → 收件 页面有就绪状态、「测试连接」和同样的步骤说明，也可以点「让 AI 帮我配置」一步步来。
+### 3. 飞书日历单向同步
 
-1. **邮箱（himalaya）**：安装开源命令行邮件客户端 [himalaya](https://github.com/pimalaya/himalaya)，运行 `himalaya account configure` 配好工作邮箱（授权码自己在终端输入）。已经能用它收每日简报的话，这步跳过。设置里可指定账号（留空＝默认账号）、文件夹、第一次收取往前找几天、自动收取间隔。个别邮箱（如只支持旧式加密套件的服务器）需要经本机前置服务（TLS 桥）转发——himalaya 配置里的 `imap.server` 指向 `127.0.0.1` 时，在设置 → 收件填「本地桥启动命令」：桥没在跑时「测试连接」会如实报「本地邮件桥没在运行」并按它自动拉起一次，收取报错也会直接说明原因，而不是笼统的连接失败。
-2. **飞书「12368 短信」群（读取用应用）**：在飞书开放平台建一个企业自建应用，开通读取群消息的权限（im:message 相关只读权限），创建版本并发布，再把它加进收短信的群。在设置里填 App ID 和 App Secret（Secret 只存本机 `config.json`，界面和对话里都不显示），点「检测群」自动填群 id，「测试连接」变绿即可。
-3. **把短信转发进群（在工作台之外，一次配好）**：在群里加一个「自定义机器人」拿到 webhook 地址，手机上用短信转发类 App 把含「12368」的短信发到这个地址。转发内容带人民法院在线服务链接（`zxfw.court.gov.cn`）的，工作台即认作法院短信；模板为三段时（`来源：12368`、`短信正文：…`、`接收时间：…`）会照旧摘出正文与接收时间。不含该链接的群消息一律忽略。也可以不用飞书，直接把法院短信转发到工作邮箱。
-4. **核验码（可选）**：送达平台要求输入手机号或证件号后四位时才用；在对话里让 AI 用 `lawdesk_settings` 设置 `court_verify`，只存本机。
-5. **首轮初稿**：需要时在安装目录运行一次 `node scripts/draft-try.mjs`，通过后确认弹窗才出现「确认后开始首轮初稿」。
+1. 在本机安装并登录 `lark-cli`（授权日历读写权限）。
+2. 在 **设置 → 期限与提醒** 开启飞书日历同步、填写目标日历 ID（默认 `primary`）与办结策略（默认标记 `[已办结]` 留痕，或选择同步删除）。
+3. 按需开启「期限保存时自动增量同步」：开启后期限增改删及法院送达归位/撤销（涉及开庭期限）自动只同步当前项目；关闭则仅在手动点击「同步飞书日历」时执行。
+4. 若历史账本存在误同步的非诉讼自动期限，可在同步时自动撤销，或先用 `node scripts/clean-legacy-deadlines.mjs` 演练清理。
 
 ## 数据放在哪
 
 ```
 <案件库根>/
   诉讼/ 顾问/ 专项/ 其他/          各类项目（案卷目录；各类文件夹可在设置里改到别处）
-    12_诉讼中转站/                 该类公共中转站（顾问类为 12_顾问中转站，余类推）（_staging.json 批次记录、_回收站）
-~/.zcode/r-lawdesk/              插件本机状态：config.json（案件库路径与各项设置）、running.json / unread.json（运行中与未读）、ui.json（侧栏开关）
-  inbox/                         收件箱：每封邮件/每条短信一个目录（meta.json、body.md、attachments/），确认归入后附件移进项目
+    12_诉讼中转站/                 该类公共中转站（顾问/专项/其他类推，含 _staging.json、_回收站）
+~/.zcode/r-lawdesk/              本机状态：config.json（敏感凭据由 vault.mjs 密文存储）、running.json / unread.json、ui.json、feishu-calendar-sync.json
+  inbox/                         收件箱：每封邮件/每条短信一个目录（meta.json、body.md、attachments/）
 ```
 
-环境变量 `LAWDESK_LIBRARY_ROOT` 可强制指定案件库根（多机共用网盘时有用）。
-
-## 「运行中」「运行完未读」怎么判断
-
-插件钩子：`UserPromptSubmit` 时把「会话 → 所在项目目录（向上找 matter.json）」记为**运行中**；`Stop` 时转为**运行完未读**；在 ZCode 里点开那个会话，Pro 注入脚本识别到选中态后清除。残留标记：运行中 3 小时、未读 3 天自动过期，卡片上也有「清除标记」。Pro 还会读侧栏任务行的转圈图标作为第二路信号，并同步给面板。
+常用环境变量覆盖：`LAWDESK_LIBRARY_ROOT`（强制指定案件库根）、`LAWDESK_KB_ROOT`（强制指定本地知识库根）、`LAWDESK_TOOL_PROFILE`（覆盖 `minimal` / `standard` / `full` 对话工具档位）。
 
 ## 组成
 
 ```
-zcode-plugin/
-  install.ps1 / install.sh  一键安装（本地市场装插件 + 「ZCode 律所版」快捷方式）
-  marketplace.json          本地市场清单
-  r-lawdesk/               ← 装进 ZCode 的插件
-    .zcode-plugin/plugin.json   清单（命令、侧栏面板 ui.surfaces）
-    .mcp.json                   MCP 服务 lawdesk（node mcp/server.mjs）
-    mcp/server.mjs              49 个工具（默认 standard 档仅向模型暴露 16 个，可按组开关；面板直调不受限）
-    mcp/lib/                    presets（分类与目录，照 lawdesk-casebench）· store（客户、项目、运行状态）
-                                · staging（文件中转站，与诉讼台 staging.py 同契约）· doctor（技能冲突检查）· zip
-                                · court（法院送达）· mail（himalaya 与邮件解析）· feishu（12368 短信群）· inbox（收件箱）
-                                · draft / headless（首轮初稿与后台会话）· reply（定稿回信）· ocr（MinerU）· brief（工作流简报）· ai-quota（额度查询）
-    hooks/                      运行中 / 运行完未读钩子（POSIX/Windows 双入口，fail-open）＋首轮初稿拦截钩子 draft-guard（只对后台初稿会话生效）
-    commands/                   /lawdesk /new-matter /intake /ocr /inbox
-    dist/board.html             面板页（构建产物，已提交）
-  lawdesk-pro/              界面增强启动器（留在仓库原处）
+r-lawdesk-repo/
+  install.ps1 / install.sh          一键安装（ZCode 本地市场 + 启动器 + 可选 Antigravity 部署）
+  marketplace.json                  本地市场清单
+  r-lawdesk/                        ← 装进 ZCode / Antigravity 的插件
+    .zcode-plugin/plugin.json       清单（命令、侧栏/全页看板入口、extension）
+    .mcp.json                       MCP 服务 lawdesk（node mcp/server.mjs）
+    extension/index.mjs             官方扩展通道（workbench.startDraft）
+    mcp/server.mjs                  89 个工具（15 个 APP_ONLY，其余按 minimal / standard / full 分层）
+    mcp/lib/                        presets · store · staging · doctor · zip · update · vault
+                                    · court · court-intake · mail · mail-format · feishu · inbox · draft · draft-state · headless · reply
+                                    · ocr · materials · materials-extra · prep · brief · token-opt · digest · ai-quota · antigravity · zcode-sessions
+                                    · feishu-calendar · local-kb · visual-html · bid-radar/ · contract-check · delivery-gate · desensitize · habits · courier · checklists
+    hooks/                          running（运行中/未读）· draft-guard（首轮初稿护栏）· plugin-guard（插件目录只读护栏），支持 ZCode 与 --antigravity
+    commands/                       /lawdesk /new-matter /intake /ocr /inbox
+    agents/                         legal-research · doc-gen · draft-writer
+    skills/                         lawdesk-casebench · lawdesk-material-prep · lawdesk-research-analysis · lawdesk-drafting · contract-review
+    dist/board.html                 面板构建产物（已内联离线字体，单文件零外联）
+    integrity.json                  插件文件完整性校验清单
+  lawdesk-pro/                      界面增强启动器
     cli.mjs · start.vbs / start-win.cmd / start.sh
-    src/host/                   main（拉起 ZCode+调试端口、注入、重连）· cdp · helper（127.0.0.1 辅助服务）· zcode-index（只读 ZCode 项目索引）· paths
-    src/inject/inject.js        注入 ZCode 窗口的侧栏增强与浮层
-    src/inject/stats-bar.js     会话输入框下方的统计条（同源注入；数据见 src/host/session-stats.mjs）
-    src/panel-host.js → dist/panel-host.js   浮层宿主页（官方 AppBridge 承载面板）
-  ui/                       面板源码：board.html（样式与骨架）+ board.js（入口：事件委托/启动/轮询）
-    board/                    按职责拆分的模块（core 公共层 · modal · nav · home · projects · project-modals · focus · intake · deadlines · settings）
-  scripts/                  build · selftest · preview · e2e-pro
+    src/host/                       main · cdp · helper · zcode-index · session-stats · paths · reveal.ps1
+    src/inject/                     inject.js（侧栏增强与抽屉）· stats-bar.js（会话统计条）
+    src/panel-host.js → dist/panel-host.js
+  ui/                               面板源码：board.html + board.js
+    board/                          core · modal · nav · home · quota · digest · projects · project-modals · focus · intake
+                                    · materials · prep · deadlines · mail · court · preservation · kb · bid-radar · palette · select · settings
+  scripts/                          build · selftest · preview · e2e-home · e2e-intake-dialog · e2e-pro
+                                    · test-guards · test-audit-fixes · test-feishu-kb · test-feishu-autosync · test-integration-v15 · test-radar-mat
+                                    · clean-legacy-deadlines · draft-try · reply-try · court-try · feishu-try · mail-try · subagent-try
 ```
 
-开发：
+开发与测试：
 
 ```bash
-npm install          # 只在改面板时需要（esbuild + ext-apps SDK）
-npm run build        # 面板与浮层宿主页
-npm test             # （另有 e2e：scripts/e2e-home.mjs 看板与期限、e2e-intake-dialog.mjs 归集、e2e-pro.mjs 注入）临时目录全流程：四类建档、常法事项、单项目与公共中转站（解压/建议/并列不猜/移动/撤销）、期限（法定期间推算、与真实 bench.py 互通）、存量案件、钩子、看板、技能冲突检查
-npm run e2e          # 仿 ZCode 3.16 侧栏（折叠即卸载会话行）+ 仿项目索引库 + Chromium + 真实启动器注入：未读专属行（只列待查看/运行中不占行/色点/收口行）、点未读行直通该案最新未读会话（0.5.17 对话优先，零确认零深链）、沉浸页会话卡跳会话与＋新会话（分区原生按钮/--open-workspace 兜底）、未读清除行消失、返回键导航栈回归、浮层、填入输入框
-npm run preview      # http://127.0.0.1:8399/ 用演示数据预览面板（--real 用本机真实数据）
+npm install                        # 仅改面板/运行构建与测试时需要（esbuild + ext-apps SDK）
+npm run build                      # 构建面板、浮层宿主页与 integrity.json
+npm test                           # 自检 89 个工具：建档、常法事项、中转站、期限、法院送达、钩子、看板、技能冲突等
+node scripts/test-feishu-kb.mjs    # 飞书日历同步（含锁互斥/193003/--skip-room-check）、本地知识库 FTS5、零外连 HTML
+node scripts/test-feishu-autosync.mjs  # 飞书日历自动增量同步 stdio 协议级回归
+node scripts/test-guards.mjs       # 合同核验、交付闸门、脱敏、习惯与凭据保险箱
+node scripts/test-audit-fixes.mjs  # 安全边界与红队回归
+npm run e2e                        # ZCode 侧栏注入 E2E（另有 e2e-home.mjs / e2e-intake-dialog.mjs）
+npm run preview                    # http://127.0.0.1:8399/ 演示数据预览（--real 用本机真实数据）
 ```
 
 ## 界面增强的边界
 
-- 依赖 ZCode 侧栏 DOM（3.16.x：`section[data-project-id]`、`[data-task-item-key]`、`svg.lucide-loader`、选中态 `bg-selected`）。ZCode 改版后可能需要调 `lawdesk-pro/src/inject/inject.js`；失效时只是增强不显示，ZCode 本身和插件功能不受影响。
-- 排序用 CSS `order`、隐藏用 `display`，不挪动 React 管理的节点、不写 ZCode 数据库；关掉开关即恢复。
-- 辅助服务只监听 127.0.0.1，接口需随机 token；token 只注入 ZCode 自身页面。
+- 依赖 ZCode 侧栏 DOM（3.16.x：`section[data-project-id]`、`[data-task-item-key]`、`svg.lucide-loader`、选中态 `bg-selected`）。ZCode 改版后可能需要调整 `lawdesk-pro/src/inject/inject.js`；失效时仅影响侧栏增强，ZCode 本身与插件功能不受影响。
+- 不挪动 React 管理的节点、不写 ZCode 数据库；辅助服务仅监听 127.0.0.1 且接口需随机 token。

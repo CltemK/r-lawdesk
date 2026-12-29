@@ -201,7 +201,7 @@ try {
 
   await test('matchAwards links winning announcements back to tracked notices', () => {
     const notices = [
-      { id: 'bn-1', title: '某城投集团2026年常年法律顾问公开招标公告', project_code: 'MOCK-2026-001', purchaser: '某城投集团集团' },
+      { id: 'bn-1', title: '某城投集团2026年常年法律顾问公开招标公告', project_code: 'MOCK-2026-001', purchaser: '某城投集团' },
       { id: 'bn-2', title: '湖北省某医院专项法律服务竞争性磋商公告', project_code: '', purchaser: '某公立医院' },
     ];
     const awards = [
@@ -395,7 +395,7 @@ try {
                 bid: 'alpha-bid-001',
                 title: '某交通设计院2027年常年法律顾问服务询比采购公告',
                 publishDate: '2026-12-23',
-                bidEndTime: '2026-12-28',
+                bidEndTime: new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10),
                 bidTypeLevel2: '询价',
                 buyer: '某交通设计院股份有限公司',
                 province: '湖北省',
