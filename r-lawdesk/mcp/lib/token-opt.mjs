@@ -15,7 +15,7 @@ export const RULES_END = '<!-- lawdesk:token-budget:end -->';
 const AGENT_MANAGED_MARK = '<!-- lawdesk:managed:legal-research-whitelist -->';
 
 const PROFILE_ESTIMATE = {
-  minimal: { tools: 8, tokens: 1300, label: '省流（最省额度）' },
+  minimal: { tools: 10, tokens: 2200, label: '省流（最省额度）' },
   standard: { tools: 16, tokens: 3800, label: '均衡（默认推荐）' },
   full: { tools: 40, tokens: 9900, label: '全量（一步直达）' },
 };
@@ -61,7 +61,11 @@ const KNOWN_LEGAL_MCPS = [
 const RESEARCH_BASE_TOOLS = ['Bash', 'Read', 'Write', 'Edit', 'Grep', 'Glob'];
 
 function zcodeHome() {
-  return process.env.ZCODE_DATA_BASE_DIR || os.homedir();
+  // 用户级全局指令 ~/.zcode/AGENTS.md、~/.zcode/cli/config.json 与 ~/.zcode/agents/ 始终在用户主目录下，
+  // 不随 dataBaseDir 迁移；ZCode 给子进程（含本 MCP 服务）设的 ZCODE_DATA_BASE_DIR 指向数据目录，
+  // 用它定位会写到不存在的路径（设置页「同步省 Token 纪律」从此在 ZCode 里永远写不到真正的全局文件）。
+  // 与 Antigravity 侧 LAWDESK_AG_HOME 对称：显式覆盖 > 用户主目录。
+  return process.env.LAWDESK_ZCODE_HOME || os.homedir();
 }
 
 function ruleTargets() {
@@ -98,6 +102,7 @@ export function budgetRulesBlock() {
     '3. **大材料与重活隔离**：大文档（>30 页）、批量材料与长文书（>3000 字）交由专项子代理（`draft-writer` / `legal-research` / `doc-gen`）在隔离上下文中处理；新进材料优先使用工作台「材料索引」自动扫描转换，减少对话内重复读原件。',
     '4. **检索精准取数**：法规先定位再按条号点名取原文（禁整部或大区间拉取）；案例先看列表再取核心件裁判理由/全文；单次返回超过 8 KB 先摘清单、原文落 `_检索原文/`，禁止落盘几十个原始 JSON 文件。',
     '5. **防上下文膨胀**：同一文件尽量只读一次；命令行与脚本输出只回看尾部 20–30 行；中间稿看 diff 不整份回读；`WORKLOG.md` 单条限 ≤8 行 / ≤250 字（超过 50 条用 `worklog_archive.py` 归档）；临时预览图与解包统一走系统 `%TEMP%`。',
+    '6. **L2/L3 异构交叉复核**：凡 L2、L3 级任务输出正式交付成果，交付前调用 `cross_review(files, tier)` 交由工作台「设置 → 交叉复核」指定的对向引擎/异构模型做 1 轮只读实质把关（替代同端隔离审查，不叠加套娃），再调 `delivery_check(files, tier)` 过硬闸门；对向不可用时如实报告，绝不静默跳过。',
     RULES_END,
   ].join('\n');
 }

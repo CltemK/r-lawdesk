@@ -20,6 +20,7 @@ import {
 } from './presets.mjs';
 import { decryptSecret, encryptSecret } from './vault.mjs';
 import { OPEN_TURN_STALE_MS, zcodeActiveAgents, zcodeSessions, zcodeTurnLedger } from './zcode-sessions.mjs';
+import { mergeCrossReviewPatch, normalizeCrossReviewConfig } from './cross-review/config.mjs';
 
 export const HOME = process.env.LAWDESK_HOME || path.join(os.homedir(), '.zcode', 'r-lawdesk');
 const currentHome = () => process.env.LAWDESK_HOME || HOME;
@@ -494,6 +495,8 @@ export function getConfig() {
         rules: cfg.bid_radar?.rules && typeof cfg.bid_radar.rules === 'object' ? cfg.bid_radar.rules : null,
       };
     })(),
+    // L2/L3 异构模型交叉复核配置（公开透明、支持在设置页自选引擎与模型，不含任何 API Key）
+    cross_review: normalizeCrossReviewConfig(cfg.cross_review),
     // 微信疑似任务：关注的会话（群名/联系人名，包含即算）；auto_clients＝在办项目的客户简称也算关注
     wechat: {
       chats: Array.isArray(cfg.wechat?.chats) ? cfg.wechat.chats.filter((x) => typeof x === 'string' && x.trim()) : [],
@@ -837,6 +840,9 @@ export function setConfig(patch) {
       }
       if (patch.bid_radar.rules !== undefined) next.rules = patch.bid_radar.rules;
       cur.bid_radar = next;
+    }
+    if (patch.cross_review !== undefined && patch.cross_review && typeof patch.cross_review === 'object') {
+      cur.cross_review = mergeCrossReviewPatch(cur.cross_review, patch.cross_review);
     }
     if (patch.wechat !== undefined && patch.wechat && typeof patch.wechat === 'object') {
       const next = { chats: [], auto_clients: true, ...(cur.wechat || {}) };

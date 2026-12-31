@@ -1,6 +1,6 @@
 # 律所工作台 · ZCode / Antigravity 插件 + 界面增强（Law Desk）
 
-> 当前版本：**v1.5.2** · [版本发布页（Releases）](https://github.com/CltemK/r-lawdesk/releases) · MIT 许可（见 LICENSE）；第三方组件与方法论来源见 THIRD-PARTY-NOTICES.md。
+> 当前版本：**v1.6.0** · [版本发布页（Releases）](https://github.com/CltemK/r-lawdesk/releases) · MIT 许可（见 LICENSE）；第三方组件与方法论来源见 THIRD-PARTY-NOTICES.md。
 
 <img src="screenshots/home.png" width="900">
 
@@ -13,7 +13,7 @@
 
 视觉：**Hybrid D 桌面工作台**（220px 三组结构化侧栏导航、浅/深双主题、灵动 Atlas 与简约 Claude 双风格、离线内联变量字体 `Inter Variable` + `JetBrains Mono Variable`、单文件零外联）。
 
-> **v1.5.2 最新更新**：加固飞书日历同步可靠性（`--skip-room-check` 规避 `lark-cli 1.0.101` 404 及旧版自动回退、识别 `193003` 已删日程重建/清理、`owner.json` 心跳互斥锁）、新增单项目期限变更自动增量同步、对齐已授权云端 OCR 护栏与任务书指引，并修复 `plugin-guard` 对只读/复制命令的误拦问题。完整变更见 [v1.5.2 Release](https://github.com/CltemK/r-lawdesk/releases/tag/v1.5.2)。
+> **v1.6.0 最新更新**：新增 **L2/L3 异构模型交叉复核**（`cross_review`）——正式成果交付前交由对向引擎在严格只读的隔离上下文中评审，按文件 SHA-256 签发复核回执；`delivery_check` 升级为交叉复核硬闸门（未复核即拦截，改稿后未重审报 STALE），设置页可自选引擎、模型、档位与闸门模式；两个闸门工具改为任何工具档位常驻，避免省流档下闸门空转。完整变更见 [v1.6.0 Release](https://github.com/CltemK/r-lawdesk/releases/tag/v1.6.0)。
 
 ## 和其他台、和技能的关系
 
@@ -47,7 +47,8 @@
 | **昨日简报**（0.4.39 / 1.5.1） | 首页与期限并排的可选简报卡：展示自动化「每日邮件微信简报」产物。**当天写出 `briefing_<覆盖日MMDD>fullday.txt` 即算今日已出**（图卡 PNG 与 `caption_<MMDD>.txt` 均为可选），并自动收口当天遗留异常状态，避免重复触发。每个自然日首次用律所版启动器打开 ZCode 时自动触发（未填目录则整卡隐藏、跳过触发） |
 | **AI 额度与会话统计条**（1.3.0） | 首页「AI 额度」卡直连智谱 GLM / Kimi / MiniMax / DeepSeek 查询 Coding Plan 余量与按量余额（Key 经 `vault.mjs` 加密落盘，不回传面板），每 10 分钟刷新；对话可调 `ai_quota`。ZCode 会话输入框下方显示 18px 无底色统计条：实时 tok/s、Token 总量与缓存命中、上下文占用与当前模型订阅余量 |
 | **安全护栏、脱敏、习惯与辅助工具**（1.5.0–1.5.2） | 面板专用 `APP_ONLY` 工具（15 个）增加服务端 `__app_token` 硬拦截；`vault.mjs` 对 OCR 令牌、飞书 Secret、送达核验码与 AI 额度 Key 加密落盘（Windows DPAPI / AES-256-GCM）；`draft-guard` 守卫五大 `【只读】` 原件目录并按 `allow_cloud_ocr` 白名单放行已配置 OCR 端点；`plugin-guard` 防范 `~/`、环境变量与相对路径绕过写入，同时剔除 `2>/dev/null` 等重定向并分段解析避免误拦只读/复制命令；另含零外连 HTML 时间轴与关系图沙箱预览、`contract_host_check`、`delivery_check`、按需可逆脱敏、个人改稿习惯学习、快递物流追踪与常见纠纷咨询清单 |
-| **省 Token 工具分层与 `workflow_brief`**（1.3.4–1.4.3） | 共 89 个注册工具，**默认 `standard`（均衡）档**只向模型展开日常办案与写入工具（较全量约省 62%），**`minimal`（省流）档**仅常驻 8 项核心工具（约省 87%），**`full`（全量）档**始终展开 40 项能力；`lawdesk_tools` 按组按需开关，面板直调不受限制。`workflow_brief` 按 L1/L2/L3 返回最小路径与硬规则；设置 → 常规提供「省 Token 体检与一键优化」 |
+| **异构模型交叉复核与交付硬闸门**（1.6.0） | L2/L3 正式成果交付前调用 `cross_review(files, tier)`，按「设置 → 交叉复核」的公开透明路由把成果（`.docx` 含修订批注 / `.md` / `.txt`）与 `matter.json` 立场摘要发给对向引擎（ZCode 执行 → Antigravity CLI 复核，反向则调 ZCode CLI；预留 Codex 等引擎接口），复核端在 `LAWDESK_CROSS_REVIEW` 严格只读护栏下工作、禁止递归复核与任何写盘，返回结构化阻断项 / 优化建议，并按文件 SHA-256 签发本地回执；`delivery_check(tier)` 据此硬阻断（可配软提示 / 关闭，或经律师明示后 `skipCrossReviewReason` 跳过留痕），改稿后未重审报 STALE。闸门模式、档位、超时与各宿主引擎 / 模型 / 推理强度均可在设置页自选，`cross_review_probe` 探测连通与查最近复核台账 |
+| **省 Token 工具分层与 `workflow_brief`**（1.3.4–1.4.3） | 共 89 个注册工具，**默认 `standard`（均衡）档**只向模型展开日常办案与写入工具（较全量约省 62%），**`minimal`（省流）档**仅常驻 10 项核心工具（含交付闸门 `delivery_check` / `cross_review`，任何档位可见，约省 78%），**`full`（全量）档**始终展开 40 项能力；`lawdesk_tools` 按组按需开关，面板直调不受限制。`workflow_brief` 按 L1/L2/L3 返回最小路径与硬规则；设置 → 常规提供「省 Token 体检与一键优化」 |
 
 <img src="screenshots/category.png" width="720">
 

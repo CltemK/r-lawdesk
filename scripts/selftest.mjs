@@ -606,6 +606,14 @@ const setMin = await call('lawdesk_settings', { tool_profile: 'minimal' });
 assert.equal(setMin.tool_profile, 'minimal', 'lawdesk_settings 能切到 minimal 档');
 assert.equal(setMin.tool_profile_source, 'library', '档位写入案件库 _lawdesk.json');
 assert.ok(!(await dispatch({ jsonrpc: '2.0', id: 937, method: 'tools/list' })).result.tools.some((t) => t.name === 'project_create'), '切到 minimal 后 project_create 立即收起');
+{
+  // 交付闸门与交叉复核是 L2/L3 硬闸门的触发点，归 write 组会在 minimal 档被收起导致闸门空转——任何档位都必须可见
+  const minNames = (await dispatch({ jsonrpc: '2.0', id: 9371, method: 'tools/list' })).result.tools.map((t) => t.name);
+  assert.ok(minNames.includes('delivery_check'), 'minimal 档下 delivery_check 仍可见（交付闸门不随 write 组收起）');
+  assert.ok(minNames.includes('cross_review'), 'minimal 档下 cross_review 仍可见（交叉复核不随 write 组收起）');
+  assert.ok(!minNames.includes('cross_review_probe'), 'minimal 档下 cross_review_probe 仍收起（设置页专用）');
+  assert.ok(!minNames.includes('kb_search'), 'minimal 档下其余 write 组工具照旧收起');
+}
 const setFull = await call('lawdesk_settings', { tool_profile: 'full' });
 assert.equal(setFull.tool_profile, 'full', '能切到 full 档');
 assert.ok((await dispatch({ jsonrpc: '2.0', id: 938, method: 'tools/list' })).result.tools.some((t) => t.name === 'lawdesk_settings'), '切到 full 后全部工具立即可见');
@@ -3369,6 +3377,7 @@ const out=a[a.indexOf('-o')+1];fs.mkdirSync(path.dirname(out),{recursive:true});
     },
   }));
   process.env.ZCODE_DATA_BASE_DIR = fakeHome;
+  process.env.LAWDESK_ZCODE_HOME = fakeHome; // token-opt 以它定位 ~/.zcode（与 Antigravity 侧 LAWDESK_AG_HOME 对称），不得依赖数据目录变量
   process.env.LAWDESK_AG_HOME = fakeHome;
   try {
     const doc1 = await call('lawdesk_doctor', {});
@@ -3401,6 +3410,7 @@ const out=a[a.indexOf('-o')+1];fs.mkdirSync(path.dirname(out),{recursive:true});
     assert.ok(!fs.existsSync(wl.file));
   } finally {
     if (prevZ === undefined) delete process.env.ZCODE_DATA_BASE_DIR; else process.env.ZCODE_DATA_BASE_DIR = prevZ;
+    delete process.env.LAWDESK_ZCODE_HOME;
     if (prevA === undefined) delete process.env.LAWDESK_AG_HOME; else process.env.LAWDESK_AG_HOME = prevA;
   }
 }

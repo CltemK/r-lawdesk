@@ -39,6 +39,7 @@ import { refreshUpdate, updateState, updateText } from './lib/update.mjs';
 import { PROVIDERS as QUOTA_PROVIDERS, importQuotaAccounts, quotaAccounts, quotaAll, quotaText, saveQuotaAccounts } from './lib/ai-quota.mjs';
 import { checkContract, extractDocxContent } from './lib/contract-check.mjs';
 import { runDeliveryCheck } from './lib/delivery-gate.mjs';
+import { pingCrossReviewRunner, probeCrossReviewRunners, recentCrossReviews, runCrossReview } from './lib/cross-review/index.mjs';
 import { desensitizePack, desensitizeRestore, desensitizeScan } from './lib/desensitize.mjs';
 import { habitConfirm, habitDiffPropose, habitList, habitPromptBlock } from './lib/habits.mjs';
 import { autoSyncProjectDeadlines, feishuAgenda, feishuCalendarStatus, syncDeadlinesToFeishu } from './lib/feishu-calendar.mjs';
@@ -49,7 +50,7 @@ import { checkPdfEncrypted, extractDocxImages, extractQrHints, materialFingerpri
 import { courierAdd, courierDelete, courierList, courierUpdate } from './lib/courier.mjs';
 import { getChecklist, listChecklists, searchChecklists } from './lib/checklists.mjs';
 
-const SERVER_INFO = { name: 'r-lawdesk', version: '1.5.2' };
+const SERVER_INFO = { name: 'r-lawdesk', version: '1.6.0' };
 const PROTOCOL_VERSION = '2024-11-05';
 const BOARD_URI = 'ui://r-lawdesk/board.html';
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -169,7 +170,11 @@ const TOOLS = [
             rules: { type: 'object' },
           },
         },
-        tool_profile: { type: 'string', enum: ['minimal', 'standard', 'full'], description: '模型侧工具档位（写案件库 _lawdesk.json）：minimal 省流 8 工具 / standard 均衡 / full 全量' },
+        tool_profile: { type: 'string', enum: ['minimal', 'standard', 'full'], description: '模型侧工具档位（写案件库 _lawdesk.json）：minimal 省流 10 工具 / standard 均衡 / full 全量' },
+        cross_review: {
+          type: 'object',
+          description: 'L2/L3 异构模型交叉复核配置（公开透明，不含密钥）：enabled 总开关、gate_mode（hard 硬阻断 / soft 软提示 / off 关闭闸门）、tiers（["L2","L3"]）、timeout_sec（{L2,L3}）、routes（zcode 与 antigravity 各自的对向 runner/model_l2/model_l3/prefer_provider/reasoning/fallback_model）',
+        },
       },
     },
   },
@@ -872,7 +877,7 @@ const TOOLS = [
   },
   {
     name: 'delivery_check',
-    description: '交付前硬闸门（WP-02）：校验声称已写入的交付文件是否存在且含预期片段（防假交付）、扫描 FACT-/ISS-/RA-/AA-/【待填】/工具名残留、并核对 matter.json 客户立场防写反。',
+    description: '交付前硬闸门（WP-02）：校验声称已写入的交付文件是否存在且含预期片段（防假交付）、扫描 FACT-/ISS-/RA-/AA-/【待填】/工具名残留、核对 matter.json 客户立场防写反，并在 L2/L3 档位校验当前文件 SHA-256 是否已通过异构模型交叉复核（默认硬阻断，可传 skipCrossReviewReason 显式记录跳过理由）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -880,8 +885,48 @@ const TOOLS = [
         expectedSnippets: { type: 'object', description: '可选：{ 文件路径: 预期关键片段或片段数组 }' },
         matterDir: S('可选：案件根目录绝对路径（用于读取 matter.json 核对立场）'),
         text: S('可选：直接检查纯文本内容'),
+        tier: S('可选：任务档位（L1/L2/L3 或 light/standard/heavy）；传入 L2/L3 时触发异构交叉复核闸门校验', { enum: ['L1', 'L2', 'L3', 'light', 'standard', 'heavy'] }),
+        executor: S('可选：当前执行宿主（zcode / antigravity）；留空自动按当前 MCP 宿主识别', { enum: ['zcode', 'antigravity'] }),
+        skipCrossReviewReason: S('可选：若对向引擎不可用且经律师明确同意跳过交叉复核，填明跳过理由以放行并留痕'),
       },
     },
+  },
+  {
+    name: 'cross_review',
+    description: 'L2/L3 异构模型交叉复核：按工作台「设置 → 交叉复核」的公开透明路由，将正式交付成果（.docx 含修订批注 / .md / .txt）及 matter.json 立场摘要发送给对向引擎（例如 ZCode 执行 → Antigravity CLI 复核；Antigravity 执行 → ZCode CLI 复核；预留 Codex 等引擎接口），在严格只读独立上下文中返回结构化评审意见，并按文件 SHA-256 签发本地复核回执供 delivery_check 闸门核验。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        files: { type: 'array', items: { type: 'string' }, description: '待复核正式交付文件（或目录）绝对路径列表' },
+        tier: S('任务档位：L2（常规正式成果）或 L3（重大正式成果）；L1 直接跳过', { enum: ['L1', 'L2', 'L3', 'light', 'standard', 'heavy'] }),
+        executor: S('可选：当前执行端（zcode / antigravity）；留空由 MCP 宿主自动识别', { enum: ['zcode', 'antigravity'] }),
+        matterDir: S('可选：案件根目录绝对路径（用于读取 matter.json 核对立场与授予只读访问范围）'),
+        taskSummary: S('可选：一句话任务背景与交付目标说明（不贴对话过程，避免锚定偏差）'),
+        referenceFiles: { type: 'array', items: { type: 'string' }, description: '可选：可供复核端只读核对的事实/研判底稿路径列表' },
+        focusAreas: { type: 'array', items: { type: 'string' }, description: '可选：本次重点复核维度（如：金额加总、管辖与时效、违约金条款）' },
+        runner: S('可选：临时覆盖本次复核引擎（antigravity / zcode / codex 等）'),
+        model: S('可选：临时覆盖本次复核模型 ID'),
+        reasoning: S('可选：临时覆盖 ZCode 侧推理强度（low / high / max）', { enum: ['low', 'high', 'max'] }),
+      },
+      required: ['files'],
+    },
+  },
+  {
+    name: 'cross_review_probe',
+    description: '探测本机已安装的交叉复核引擎与可用模型清单、测试连通或查询最近复核记录（设置页用）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: S('probe（默认：探测引擎与模型）/ ping（测试连通）/ recent（查最近复核台账）', { enum: ['probe', 'ping', 'recent'] }),
+        refresh: { type: 'boolean', description: 'probe 时跳过缓存强制重新探测' },
+        runner: S('ping 时目标引擎 ID（antigravity / zcode / codex）'),
+        model: S('ping 时指定模型 ID（留空用首选默认）'),
+        prefer_provider: S('ping 时 ZCode 首选供应商（如 kimi）'),
+        reasoning: S('ping 时推理强度（low / high / max）'),
+        limit: { type: 'number', description: 'recent 时返回条数上限（默认 20）' },
+      },
+    },
+    _meta: APP_ONLY,
   },
   {
     name: 'desensitize_pack',
@@ -1270,8 +1315,10 @@ const TOOLS = [
 // 模型每次请求都要带全部工具说明；面板走 app.callServerTool 按名直调，不受 tools/list 过滤影响。
 // 档位 LAWDESK_TOOL_PROFILE=full | standard（默认）| minimal（也可写案件库根 _lawdesk.json 的 tool_profile）：
 //   standard：常驻 workflow + write；收起 maintenance / danger / inbox；
-//   minimal：仅常驻 workflow（8 个核心工具）；收起 write / maintenance / danger / inbox；
+//   minimal：仅常驻 workflow（10 个核心工具，含交付闸门 delivery_check / cross_review）；收起 write / maintenance / danger / inbox；
 //   full：全部模型工具默认打开（仍可用 lawdesk_tools disable 单独关闭某组）。
+// 交付闸门 delivery_check 与 cross_review 不列入任何分组（即常驻 workflow）：L2/L3 交叉复核硬闸门靠这两个工具触发，
+// 归 write 组会在 minimal 档下被整体收起——设置页显示「已开启（硬阻断）」而模型侧根本调不到，闸门空转。
 const TOOL_GROUPS = {
   // maintenance：管理/维护
   lawdesk_settings: 'maintenance',
@@ -1314,9 +1361,10 @@ const TOOL_GROUPS = {
   reply_style_check: 'inbox',
   reply_preview: 'inbox',
   reply_send: 'inbox',
-  // v1.5–v1.8 升级工具（write 在 standard/full 可见，maintenance 在 full 或面板直调可见；minimal 保持精简 8 工具）
+  // v1.5–v1.8 升级工具（write 在 standard/full 可见，maintenance 在 full 或面板直调可见；minimal 保持精简 10 工具）
+  // 注：delivery_check / cross_review 刻意不在此表——它们是交付闸门，任何档位都必须可见（见上方说明）。
   contract_host_check: 'write',
-  delivery_check: 'write',
+  cross_review_probe: 'maintenance',
   kb_search: 'write',
   kb_read: 'write',
   kb_capture: 'write',
@@ -1683,7 +1731,7 @@ async function handleCall(name, args = {}, { caller = 'app' } = {}) {
           throw new store.UserError('安全限制：云端 OCR 接口地址仅允许在工作台「设置」面板中修改');
         }
       }
-      const has = args.library_root !== undefined || args.default_lawyer !== undefined || args.category_dirs !== undefined || args.allow_cloud_ocr !== undefined || args.ocr !== undefined || args.digest_dir !== undefined || args.wechat_tool_dir !== undefined || args.check_update !== undefined || args.court_verify !== undefined || args.mail !== undefined || args.feishu !== undefined || args.feishu_calendar !== undefined || args.kb_root !== undefined || args.bid_radar !== undefined || args.tool_profile !== undefined;
+      const has = args.library_root !== undefined || args.default_lawyer !== undefined || args.category_dirs !== undefined || args.allow_cloud_ocr !== undefined || args.ocr !== undefined || args.digest_dir !== undefined || args.wechat_tool_dir !== undefined || args.check_update !== undefined || args.court_verify !== undefined || args.mail !== undefined || args.feishu !== undefined || args.feishu_calendar !== undefined || args.kb_root !== undefined || args.bid_radar !== undefined || args.cross_review !== undefined || args.tool_profile !== undefined;
       const cfg = has ? store.setConfig(args) : store.getConfig();
       if (args.tool_profile !== undefined) {
         memOverrides.on.clear();
@@ -1695,8 +1743,13 @@ async function handleCall(name, args = {}, { caller = 'app' } = {}) {
       const digestDir = cfg.digest_dir ? cfg.digest_dir : cfg.digest_dir === '' ? '（已关闭）' : '（未设置——在面板设置页填写产物目录并保存后启用）';
       const ocrLabel = { cloud_paddle: '云端 PaddleOCR', cloud_mineru: '云端 MinerU', local_mineru: '本地 MinerU' };
       const ocrInfo = cfg.ocr || {};
+      const cr = cfg.cross_review || {};
+      const gateLabel = { hard: '硬阻断', soft: '软提示', off: '关闭闸门' };
+      const crSummary = cr.enabled !== false
+        ? `已开启（闸门：${gateLabel[cr.gate_mode] || cr.gate_mode}，档位：${(cr.tiers || []).join('/')}；ZCode→${cr.routes?.zcode?.runner} [L2:${cr.routes?.zcode?.model_l2 || '自动'}, L3:${cr.routes?.zcode?.model_l3 || '自动'}]；Antigravity→${cr.routes?.antigravity?.runner} [${cr.routes?.antigravity?.model_l2 || `首选 ${cr.routes?.antigravity?.prefer_provider || 'kimi'}`} / ${cr.routes?.antigravity?.reasoning || 'high'}]）`
+        : '已关闭';
       return ok(
-        `案件库根目录：${cfg.library_root || '（未设置）'}${cfg.library_root_source === 'env' ? '（来自环境变量 LAWDESK_LIBRARY_ROOT）' : ''}\n四类项目文件夹：\n${dirs}\n默认承办律师：${cfg.default_lawyer || '（未设置）'}\n模型侧工具档位：${cfg.tool_profile || 'standard'}${cfg.tool_profile_source === 'env' ? '（来自环境变量 LAWDESK_TOOL_PROFILE）' : ''}\n文档识别（OCR）：优先 ${ocrLabel[ocrInfo.primary] || ocrInfo.primary || '本地 MinerU'}，允许云端上传：${cfg.allow_cloud_ocr ? '已开启' : '未开启'}，自动回退：${ocrInfo.fallback !== false ? '开' : '关'}，PaddleOCR 令牌：${ocrInfo.paddle?.token_set ? `已配置（${ocrInfo.paddle.token_hint}）` : '未配置'}\n昨日简报产物目录：${digestDir}\n法院送达核验：${cfg.court_verify.set ? `已设置（${cfg.court_verify.type === 'zjhm' ? '证件号' : '手机号'}后四位）` : '未设置'}\n收件邮箱：${cfg.mail.account || 'himalaya 默认账号'} / ${cfg.mail.mailbox}，首次回看 ${cfg.mail.since_days} 天，自动收取${cfg.mail.auto_minutes ? `每 ${cfg.mail.auto_minutes} 分钟（ZCode 开着时；须先手动收过一次）` : '已关'}\n回信署名：${[cfg.mail.signature.name || cfg.default_lawyer, cfg.mail.signature.title, cfg.mail.signature.firm, cfg.mail.signature.phone, cfg.mail.signature.email].filter(Boolean).join(' / ') || '（未设置）'}${cfg.mail.signature.logo ? '，带 logo' : ''}\n飞书 12368 短信群：${cfg.feishu.enabled ? (cfg.feishu.app_id && cfg.feishu.app_secret_set ? `已配置（App ID ${cfg.feishu.app_id}${cfg.feishu.chat_id ? `，群 ${cfg.feishu.chat_id}` : '，群 id 未填'}${cfg.feishu.config_path ? `；另有凭证文件 ${cfg.feishu.config_path}（直接凭证优先）` : ''}）` : cfg.feishu.config_path ? `已配置（凭证文件 ${cfg.feishu.config_path}${cfg.feishu.chat_id ? `，群 ${cfg.feishu.chat_id}` : ''}）` : '未配置（在设置 → 收件里填 App ID 和 App Secret，或用 lawdesk_settings 的 feishu 写入）') : '已停用'}`,
+        `案件库根目录：${cfg.library_root || '（未设置）'}${cfg.library_root_source === 'env' ? '（来自环境变量 LAWDESK_LIBRARY_ROOT）' : ''}\n四类项目文件夹：\n${dirs}\n默认承办律师：${cfg.default_lawyer || '（未设置）'}\n模型侧工具档位：${cfg.tool_profile || 'standard'}${cfg.tool_profile_source === 'env' ? '（来自环境变量 LAWDESK_TOOL_PROFILE）' : ''}\n异构交叉复核：${crSummary}\n文档识别（OCR）：优先 ${ocrLabel[ocrInfo.primary] || ocrInfo.primary || '本地 MinerU'}，允许云端上传：${cfg.allow_cloud_ocr ? '已开启' : '未开启'}，自动回退：${ocrInfo.fallback !== false ? '开' : '关'}，PaddleOCR 令牌：${ocrInfo.paddle?.token_set ? `已配置（${ocrInfo.paddle.token_hint}）` : '未配置'}\n昨日简报产物目录：${digestDir}\n法院送达核验：${cfg.court_verify.set ? `已设置（${cfg.court_verify.type === 'zjhm' ? '证件号' : '手机号'}后四位）` : '未设置'}\n收件邮箱：${cfg.mail.account || 'himalaya 默认账号'} / ${cfg.mail.mailbox}，首次回看 ${cfg.mail.since_days} 天，自动收取${cfg.mail.auto_minutes ? `每 ${cfg.mail.auto_minutes} 分钟（ZCode 开着时；须先手动收过一次）` : '已关'}\n回信署名：${[cfg.mail.signature.name || cfg.default_lawyer, cfg.mail.signature.title, cfg.mail.signature.firm, cfg.mail.signature.phone, cfg.mail.signature.email].filter(Boolean).join(' / ') || '（未设置）'}${cfg.mail.signature.logo ? '，带 logo' : ''}\n飞书 12368 短信群：${cfg.feishu.enabled ? (cfg.feishu.app_id && cfg.feishu.app_secret_set ? `已配置（App ID ${cfg.feishu.app_id}${cfg.feishu.chat_id ? `，群 ${cfg.feishu.chat_id}` : '，群 id 未填'}${cfg.feishu.config_path ? `；另有凭证文件 ${cfg.feishu.config_path}（直接凭证优先）` : ''}）` : cfg.feishu.config_path ? `已配置（凭证文件 ${cfg.feishu.config_path}${cfg.feishu.chat_id ? `，群 ${cfg.feishu.chat_id}` : ''}）` : '未配置（在设置 → 收件里填 App ID 和 App Secret，或用 lawdesk_settings 的 feishu 写入）') : '已停用'}`,
         cfg,
       );
     }
@@ -2297,13 +2350,81 @@ async function handleCall(name, args = {}, { caller = 'app' } = {}) {
         expectedSnippets: args.expectedSnippets,
         matterDir: safeMatterDir,
         text: args.text,
+        tier: args.tier || '',
+        executor: args.executor || '',
+        hostIsAntigravity: ANTIGRAVITY_ARG || hostIsAntigravity,
+        skipCrossReviewReason: args.skipCrossReviewReason || '',
       });
+      const crNote = r.crossReview?.active
+        ? (r.crossReview.skipped
+          ? `；交叉复核：已显式跳过（${r.crossReview.skip_reason}）`
+          : `；交叉复核：已验证 ${r.crossReview.receipts?.length || 0}/${r.summary.checkedFilesCount} 份`)
+        : '';
       return ok(
         r.passed
-          ? `交付前硬闸门通过（核验 ${r.summary.checkedFilesCount} 份文件，0 处阻断错误）`
+          ? `交付前硬闸门通过（核验 ${r.summary.checkedFilesCount} 份文件，0 处阻断错误${crNote}）`
           : `交付前硬闸门拦截：发现 ${r.summary.errorCount} 处错误：\n${r.issues.slice(0, 15).map((i) => `- [${i.category}] ${i.message}`).join('\n')}`,
         r,
       );
+    }
+    case 'cross_review': {
+      const safeFiles = Array.isArray(args.files) ? args.files.map((f) => store.assertSafeReadPath(f, { label: '待复核文件' })) : [];
+      const safeMatterDir = args.matterDir ? store.assertSafeReadPath(args.matterDir, { label: '案卷目录' }) : '';
+      const safeRefs = Array.isArray(args.referenceFiles) ? args.referenceFiles.map((f) => store.assertSafeReadPath(f, { label: '参考底稿' })) : [];
+      const r = await runCrossReview({
+        files: safeFiles,
+        tier: args.tier || 'L2',
+        executor: args.executor || '',
+        hostIsAntigravity: ANTIGRAVITY_ARG || hostIsAntigravity,
+        matterDir: safeMatterDir,
+        taskSummary: args.taskSummary || '',
+        referenceFiles: safeRefs,
+        focusAreas: args.focusAreas || [],
+        runnerOverride: args.runner || '',
+        modelOverride: args.model || '',
+        reasoningOverride: args.reasoning || '',
+      });
+      if (r.skipped) return ok(r.message, r);
+      if (!r.ok) {
+        return ok(`交叉复核未完成（${r.errorCode || 'ERROR'}）：${r.error}${r.hint ? `\n提示：${r.hint}` : ''}`, r);
+      }
+      const verdictText = { pass: '通过', pass_with_minor: '基本通过（含轻量优化建议）', revise_required: '需修改后复验' }[r.verdict] || r.verdict;
+      const lines = [
+        `交叉复核完成 [${r.review_id}]：${verdictText}`,
+        `链路：${r.executor} → ${r.reviewer.label}（${r.reviewer.model}${r.reviewer.reasoning ? ` / ${r.reviewer.reasoning}` : ''}${r.reviewer.used_fallback ? ' · 备用模型' : ''}，用时 ${(r.reviewer.duration_ms / 1000).toFixed(1)}s）`,
+        `总评：${r.summary}`,
+      ];
+      if (r.blocking_issues?.length) {
+        lines.push('', `阻断问题（${r.blocking_issues.length} 项，修改后须重新复核）：`);
+        for (const [idx, b] of r.blocking_issues.entries()) {
+          lines.push(`${idx + 1}. [${b.category}] ${b.location}：${b.problem} → 建议：${b.suggestion}`);
+        }
+      }
+      if (r.minor_suggestions?.length) {
+        lines.push('', `优化建议（${r.minor_suggestions.length} 项）：`);
+        for (const [idx, m] of r.minor_suggestions.slice(0, 8).entries()) {
+          lines.push(`${idx + 1}. ${m.location}：${m.suggestion}`);
+        }
+      }
+      return ok(lines.join('\n'), r);
+    }
+    case 'cross_review_probe': {
+      const act = String(args.action || 'probe').trim().toLowerCase();
+      if (act === 'ping') {
+        const r = await pingCrossReviewRunner({
+          runner: args.runner,
+          model: args.model || '',
+          preferProvider: args.prefer_provider || '',
+          reasoning: args.reasoning || 'high',
+        });
+        return ok(r.ok ? `${r.label} 连通正常（${r.model}，${(r.durationMs / 1000).toFixed(1)}s）` : `${r.label} 连通失败：${r.error}`, r);
+      }
+      if (act === 'recent') {
+        const list = recentCrossReviews(args.limit || 20);
+        return ok(`最近 ${list.length} 条交叉复核记录`, { entries: list });
+      }
+      const r = await probeCrossReviewRunners({ refresh: args.refresh === true });
+      return ok(`已探测 ${r.runners.length} 个复核引擎`, r);
     }
     case 'desensitize_pack': {
       let rawText = args.text;

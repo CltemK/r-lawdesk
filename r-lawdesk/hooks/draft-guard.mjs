@@ -64,18 +64,33 @@ export function isAllowedCloudOcrUpload(cmd, { cloudOcr = false, cloudOcrHosts =
   return hosts.length > 0 && hosts.every((h) => CLOUD_OCR_HOST.test(h) || extra.has(h));
 }
 
+// 交叉复核只读子会话的 MCP 白名单（绝对只读、严禁递归调用 cross_review）
+const CROSS_REVIEW_LAWDESK_ALLOW = new Set([
+  'project_list', 'project_info', 'deadline_rules', 'kb_status', 'kb_search', 'kb_read',
+  'checklist_list', 'checklist_get', 'habit_list', 'contract_host_check',
+]);
+
 /** 判定：返回 '' 放行，否则返回拦截原因。 */
 export function decide(payload, env = process.env, { cloudOcr = false, cloudOcrHosts = [] } = {}) {
-  if (!env.LAWDESK_DRAFT) return '';
+  const isCrossReview = !!env.LAWDESK_CROSS_REVIEW;
+  if (!env.LAWDESK_DRAFT && !isCrossReview) return '';
   const name = String(payload?.tool_name || payload?.toolName || payload?.tool?.name || payload?.name || '');
   const input = payload?.tool_input || payload?.toolInput || payload?.input || payload?.arguments || {};
   const root = env.LAWDESK_DRAFT_ROOT || payload?.cwd || '';
   const prep = !!env.LAWDESK_PREP; // 前置工作会话：提示语里指向小结的「待律师确认或决策的事项」
-  const why = (s) => `【律所工作台】${prep ? '前置工作' : '首轮初稿'}会话不允许${s}。需要的内容请写进${prep ? '小结末尾「待律师确认或决策的事项」' : '初稿末尾「待确认事项」'}，由律师处理。`;
+  const why = (s) => isCrossReview
+    ? `【律所工作台】交叉复核只读会话不允许${s}。请保持严格只读并直接输出评审 JSON。`
+    : `【律所工作台】${prep ? '前置工作' : '首轮初稿'}会话不允许${s}。需要的内容请写进${prep ? '小结末尾「待律师确认或决策的事项」' : '初稿末尾「待确认事项」'}，由律师处理。`;
 
   if (/^mcp__/i.test(name) || name.includes('__')) {
     const shortName = name.split('__').pop();
-    if (/lawdesk/i.test(name)) return LAWDESK_ALLOW.has(shortName) ? '' : why(`调用 ${name}（收发邮件、改收件箱、外部写入或改设置）`);
+    if (isCrossReview && /^cross_review/i.test(shortName)) {
+      return why(`递归调用 ${shortName}`);
+    }
+    if (/lawdesk/i.test(name)) {
+      const allowSet = isCrossReview ? CROSS_REVIEW_LAWDESK_ALLOW : LAWDESK_ALLOW;
+      return allowSet.has(shortName) ? '' : why(`调用 ${name}（收发邮件、改收件箱、外部写入或改设置）`);
+    }
     if (LOGIN_TOOL.test(shortName)) return why(`调用 ${name}（会在律师屏幕上弹登录窗，无人值守没人登录；这项查询跳过，在待确认事项里写明「未登录、未查」）`);
     return SEND_TOOL.test(shortName) ? why(`调用 ${name}（发消息/发邮件）`) : '';
   }
@@ -89,10 +104,12 @@ export function decide(payload, env = process.env, { cloudOcr = false, cloudOcrH
     }
     if (BROWSER_CMD.test(cmd)) return why('在律师屏幕上打开浏览器或网页（后台会话不弹窗；要读网页请用联网检索工具）');
     if (!cloudOcr && CLOUD_OCR_CMD.test(cmd)) return why('用云端 OCR（会把材料上传到 mineru.net，设置里尚未授权；请用本机 mineru）');
+    if (isCrossReview && SHELL_MUTATE.test(cmd)) return why('执行任何修改/删除/写入磁盘的命令');
     if (SHELL_MUTATE.test(cmd) && READONLY_DIR_NAME.test(cmd)) return why('改动原件目录（客户原件、对方提交、法院文件等只读）');
     return '';
   }
   if (WRITE_TOOL.test(name)) {
+    if (isCrossReview) return why(`调用写入工具 ${name}（交叉复核必须保持绝对只读）`);
     const targets = [input.file_path, input.path, input.notebook_path, input.filePath, input.target, input.destination].filter((x) => typeof x === 'string' && x);
     for (const t of targets) {
       if (root && !within(root, t)) return why(`写项目目录以外的文件（${t}）`);
@@ -116,7 +133,7 @@ function readStdin(timeoutMs = 2000) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   let code = 0;
   try {
-    if (process.env.LAWDESK_DRAFT) {
+    if (process.env.LAWDESK_DRAFT || process.env.LAWDESK_CROSS_REVIEW) {
       const raw = await readStdin();
       let payload = {};
       try { payload = raw ? JSON.parse(raw) : {}; } catch { payload = {}; }

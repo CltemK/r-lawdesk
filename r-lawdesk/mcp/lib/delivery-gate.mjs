@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { extractDocxContent } from './contract-check.mjs';
+import { verifyCrossReviewGate } from './cross-review/index.mjs';
 
 const RESIDUE_RULES = [
   {
@@ -224,9 +225,24 @@ function normalizeExpectedSnippets(expectedSnippets) {
  *   expectedSnippets?: Record<string, string | string[]> | Array<{ file: string, snippet: string }>,
  *   matterDir?: string,
  *   text?: string,
+ *   tier?: string,
+ *   executor?: string,
+ *   hostIsAntigravity?: boolean,
+ *   skipCrossReviewReason?: string,
+ *   crossReviewConfig?: object,
  * }} options
  */
-export function runDeliveryCheck({ files = [], expectedSnippets, matterDir, text } = {}) {
+export function runDeliveryCheck({
+  files = [],
+  expectedSnippets,
+  matterDir,
+  text,
+  tier = '',
+  executor = '',
+  hostIsAntigravity = false,
+  skipCrossReviewReason = '',
+  crossReviewConfig = null,
+} = {}) {
   const issues = [];
   const checkedFiles = [];
   const snippetMap = normalizeExpectedSnippets(expectedSnippets);
@@ -343,6 +359,19 @@ export function runDeliveryCheck({ files = [], expectedSnippets, matterDir, text
     checkStance(text, '<inline>', stance, issues);
   }
 
+  // (d) L2/L3 异构模型交叉复核硬闸门（默认硬阻断，可按设置页配置软提示/关闭，或显式传跳过理由）
+  const crossReview = verifyCrossReviewGate({
+    files: checkedFiles,
+    tier,
+    executor,
+    hostIsAntigravity,
+    skipReason: skipCrossReviewReason,
+    configOverride: crossReviewConfig,
+  });
+  if (crossReview.issues?.length) {
+    issues.push(...crossReview.issues);
+  }
+
   const errorCount = issues.filter((i) => i.severity === 'error').length;
   const warningCount = issues.filter((i) => i.severity === 'warning').length;
 
@@ -356,8 +385,12 @@ export function runDeliveryCheck({ files = [], expectedSnippets, matterDir, text
       totalIssues: issues.length,
       checkedFilesCount: checkedFiles.length,
       matterLoaded: Boolean(stance),
+      crossReviewActive: crossReview.active,
+      crossReviewGateMode: crossReview.gate_mode,
+      crossReviewVerifiedCount: crossReview.receipts?.length || 0,
     },
     matterInfo: stance,
+    crossReview,
     checkedFiles,
     issues,
   };

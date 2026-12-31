@@ -11,6 +11,7 @@ import { refresh, render, renderCrumb } from './nav.js';
 import { closeModal, modalHead, openModal } from './modal.js';
 import { quotaSettingsGroups } from './quota.js';
 import { radarSettingsGroups } from './bid-radar.js';
+import { crossReviewSettingsGroups } from './cross-review.js';
 
 const SETUP_GUARD_LINES = [
   '安全与边界要求（务必遵守）：',
@@ -33,6 +34,7 @@ const SECTIONS = [
   ['digest', '每日简报', ICON.mail, '首页「昨日简报」的数据来源'],
   ['radar', '招投标雷达', ICON.radar, 'AlphaLawyer 法律招标开关、关键词过滤与一键刷新'],
   ['habits', '个人改稿习惯', ICON.spark, '从初稿与定稿差异中提炼并管理您的写作偏好（自动注入文书起草）'],
+  ['cross_review', '交叉复核', ICON.shieldCheck, 'L2/L3 正式成果异构模型复核路由、公开透明选模型与交付硬闸门'],
   ['quota', 'AI 额度', ICON.bolt, 'GLM / Kimi / DeepSeek / MiniMax 订阅余额，Key 只存本机'],
   ['about', '关于', ICON.info, '版本与更新、程序完整性检查、数据位置与诊断'],
 ];
@@ -94,6 +96,7 @@ export function renderSetup(force = false) {
     digest: () => digestGroups(cfg),
     radar: () => radarSettingsGroups({ group, row, stat }),
     habits: habitsGroups,
+    cross_review: () => crossReviewSettingsGroups({ group, row, stat }),
     quota: () => quotaSettingsGroups({ group, row }),
     about: () => aboutGroups(cfg),
   })[tab]();
@@ -332,7 +335,7 @@ function inboxAskPrompt() {
 // ---------------------------------------------------------------- 常规
 
 const TOOL_PROFILE_META = [
-  ['minimal', '省流（最省额度）', '日常办案只常驻最核心的 8 项工具；建案、改项、归集、收件与设置时 AI 会自动按需开启，最省额度（较全量约省 87%）'],
+  ['minimal', '省流（最省额度）', '日常办案只常驻最核心的 10 项工具（含交付闸门与交叉复核，任何档位都在）；建案、改项、归集、收件与设置时 AI 会自动按需开启，最省额度（较全量约省 80%）'],
   ['standard', '均衡（默认推荐）', '常驻日常办案与建案、改项、归集能力；收件、法院送达与系统维护按需开启，兼顾省额度与顺手（较全量约省 62%）'],
   ['full', '全量（一步直达）', '对话中始终展开全部 40 项工作台能力，无需按需开启；每轮对话的固定额度消耗稍高'],
 ];
